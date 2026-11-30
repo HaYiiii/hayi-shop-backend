@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Clock;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -85,6 +87,12 @@ class FulfillmentConfigFirstSaveRaceTest {
 			public Optional<BranchFulfillmentConfig> findByBranchIdAndFulfillmentType(UUID branchId,
 					FulfillmentType type) {
 				return Optional.empty();
+			}
+
+			@Override
+			public List<BranchFulfillmentConfig> findByBranchIdInAndFulfillmentType(Collection<UUID> branchIds,
+					FulfillmentType type) {
+				return List.of();
 			}
 
 		};

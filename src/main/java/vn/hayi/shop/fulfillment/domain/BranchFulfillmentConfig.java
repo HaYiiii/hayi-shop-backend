@@ -23,6 +23,7 @@ import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import jakarta.persistence.Version;
 
+import org.hibernate.annotations.BatchSize;
 import org.springframework.data.domain.Persistable;
 
 import vn.hayi.shop.shared.error.DomainException;
@@ -85,10 +86,12 @@ public class BranchFulfillmentConfig implements Persistable<UUID>, BranchOwned {
 	/** Part of the aggregate (AGGREGATE-MAP): changing it bumps {@code version} like any other edit (Decision S1). */
 	@OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
 	@JoinColumn(name = "config_id", nullable = false, updatable = false)
+	@BatchSize(size = 100)
 	private List<WeeklyScheduleEntry> weeklySchedule = new ArrayList<>();
 
 	@OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
 	@JoinColumn(name = "config_id", nullable = false, updatable = false)
+	@BatchSize(size = 100)
 	private List<ScheduleOverride> overrides = new ArrayList<>();
 
 	protected BranchFulfillmentConfig() {

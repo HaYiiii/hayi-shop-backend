@@ -25,6 +25,8 @@ import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 
+import org.hibernate.annotations.BatchSize;
+
 import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.shared.id.UuidV7;
 import vn.hayi.shop.shared.time.BranchTime;
@@ -81,10 +83,12 @@ public class Branch {
 	/** Part of the aggregate (AGGREGATE-MAP): changing it bumps {@code version} like any other edit (Decision Q1). */
 	@OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
 	@JoinColumn(name = "branch_id", nullable = false, updatable = false)
+	@BatchSize(size = 100)
 	private List<BranchBusinessHour> weeklyHours = new ArrayList<>();
 
 	@OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
 	@JoinColumn(name = "branch_id", nullable = false, updatable = false)
+	@BatchSize(size = 100)
 	private List<BranchHourOverride> hourOverrides = new ArrayList<>();
 
 	protected Branch() {

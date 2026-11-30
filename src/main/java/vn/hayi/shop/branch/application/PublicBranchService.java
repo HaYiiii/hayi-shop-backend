@@ -5,6 +5,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -16,6 +17,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import vn.hayi.shop.branch.api.BranchFulfillmentSummary;
+import vn.hayi.shop.branch.api.BranchFulfillmentSummary.OrderingFacts;
 import vn.hayi.shop.branch.api.OpeningInterval;
 import vn.hayi.shop.branch.domain.Branch;
 import vn.hayi.shop.branch.domain.BranchErrorCode;
@@ -60,7 +62,14 @@ public class PublicBranchService {
 			.findByStatusOrderByBranchCode(BranchStatus.ACTIVE).stream()
 			.map(branch -> view(branch, now, false))
 			.toList());
-		return views.stream().map(this::withOrderingFacts).toList();
+		Map<UUID, OrderingFacts> facts = orElse(null, "orderingFacts",
+				() -> this.fulfillment.orderingFacts(views.stream().map(view -> view.branch().branchId()).toList()),
+				null);
+		if (facts == null) {
+			// The batch failed: ask Branch by Branch, so only the failing ones go without ordering facts.
+			return views.stream().map(this::withOrderingFacts).toList();
+		}
+		return views.stream().map(view -> withOrderingFacts(view, facts.get(view.branch().branchId()))).toList();
 	}
 
 	/** @throws DomainException {@code BRANCH_NOT_FOUND} when unknown or not {@code ACTIVE} (U1) */
@@ -83,6 +92,12 @@ public class PublicBranchService {
 				orElse(id, "fulfillmentTypes", () -> this.fulfillment.fulfillmentTypes(id), List.of()),
 				orElse(id, "earliestPickupAt", () -> this.fulfillment.earliestPickupAt(id).orElse(null), null),
 				view.weeklyHours(), view.overrides());
+	}
+
+	private static PublicBranchView withOrderingFacts(PublicBranchView view, OrderingFacts facts) {
+		return new PublicBranchView(view.branch(), view.openNow(), view.todayHours(),
+				(facts != null) ? facts.fulfillmentTypes() : List.of(),
+				(facts != null) ? facts.earliestPickupAt() : null, view.weeklyHours(), view.overrides());
 	}
 
 	private PublicBranchView view(Branch branch, LocalDateTime now, boolean detail) {

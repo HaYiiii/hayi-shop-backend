@@ -1,6 +1,7 @@
 package vn.hayi.shop.branch;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.Mockito.doThrow;
 
 import java.time.LocalTime;
@@ -54,6 +55,8 @@ class PublicBranchesResilienceTest {
 		UUID failing = activeBranch();
 		doThrow(new IllegalStateException("probe")).when(this.summary).earliestPickupAt(failing);
 		doThrow(new IllegalStateException("probe")).when(this.summary).fulfillmentTypes(failing);
+		// The list asks for every Branch at once first; when that fails, it falls back to one Branch at a time.
+		doThrow(new IllegalStateException("probe")).when(this.summary).orderingFacts(anyCollection());
 
 		MockHttpServletResponse list = this.mvc.perform(MockMvcRequestBuilders.get("/api/public/v1/branches"))
 			.andReturn()

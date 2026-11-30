@@ -2,6 +2,7 @@ package vn.hayi.shop.fulfillment.infrastructure;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +46,33 @@ class JdbcSlotUsage implements SlotUsage {
 					new UsedCapacity(rs.getInt("used_orders"), rs.getInt("used_items"))))
 			.list()
 			.forEach(entry -> used.put(entry.getKey(), entry.getValue()));
+		return used;
+	}
+
+	@Override
+	public Map<UUID, Map<SlotKey, UsedCapacity>> between(Collection<UUID> branchIds, FulfillmentType type,
+			LocalDate from, LocalDate to) {
+		Map<UUID, Map<SlotKey, UsedCapacity>> used = new HashMap<>();
+		if (branchIds.isEmpty()) {
+			return used;
+		}
+		this.jdbc.sql("""
+				SELECT branch_id, slot_date, CAST(slot_start_time AS CHAR) AS slot_start, used_orders, used_items
+				FROM ful_slot_capacity
+				WHERE branch_id IN (:branchIds) AND fulfillment_type = :type AND slot_date BETWEEN :from AND :to
+				""")
+			.param("branchIds", branchIds.stream().map(UuidBinary::toBytes).toList())
+			.param("type", type.name())
+			.param("from", from)
+			.param("to", to)
+			.query((rs, row) -> {
+				used.computeIfAbsent(UuidBinary.fromBytes(rs.getBytes("branch_id")), id -> new HashMap<>())
+					.put(new SlotKey(rs.getObject("slot_date", LocalDate.class),
+							LocalTime.parse(rs.getString("slot_start"))),
+							new UsedCapacity(rs.getInt("used_orders"), rs.getInt("used_items")));
+				return row;
+			})
+			.list();
 		return used;
 	}
 

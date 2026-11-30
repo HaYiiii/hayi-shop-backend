@@ -5,6 +5,8 @@ import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -117,6 +119,26 @@ public class BranchHoursService implements BranchOpeningHours {
 		return this.branches.findById(branchId)
 			.map(branch -> branch.openingHoursOn(date).stream().map(BranchHoursService::interval).toList())
 			.orElse(List.of());
+	}
+
+	/** One query for the Branches, one per collection of hours thanks to their batch fetching. */
+	@Override
+	@Transactional(readOnly = true)
+	public Map<UUID, Map<LocalDate, List<OpeningInterval>>> between(Collection<UUID> branchIds, LocalDate from,
+			LocalDate to) {
+		if (branchIds.isEmpty()) {
+			return Map.of();
+		}
+		List<LocalDate> dates = from.datesUntil(to.plusDays(1)).toList();
+		Map<UUID, Map<LocalDate, List<OpeningInterval>>> hours = new HashMap<>();
+		for (Branch branch : this.branches.findByIdInOrderByBranchCode(branchIds)) {
+			Map<LocalDate, List<OpeningInterval>> byDate = new HashMap<>();
+			for (LocalDate date : dates) {
+				byDate.put(date, branch.openingHoursOn(date).stream().map(BranchHoursService::interval).toList());
+			}
+			hours.put(branch.getId(), byDate);
+		}
+		return hours;
 	}
 
 	@Override
