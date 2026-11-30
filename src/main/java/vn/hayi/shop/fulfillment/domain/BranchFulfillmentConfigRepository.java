@@ -1,5 +1,7 @@
 package vn.hayi.shop.fulfillment.domain;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -11,5 +13,7 @@ public interface BranchFulfillmentConfigRepository extends Repository<BranchFulf
 	BranchFulfillmentConfig saveAndFlush(BranchFulfillmentConfig config);
 
 	Optional<BranchFulfillmentConfig> findByBranchIdAndFulfillmentType(UUID branchId, FulfillmentType type);
+
+	List<BranchFulfillmentConfig> findByBranchIdInAndFulfillmentType(Collection<UUID> branchIds, FulfillmentType type);
 
 }

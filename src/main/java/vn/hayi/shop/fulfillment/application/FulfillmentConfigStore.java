@@ -1,9 +1,13 @@
 package vn.hayi.shop.fulfillment.application;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -37,6 +41,15 @@ class FulfillmentConfigStore {
 
 	Optional<BranchFulfillmentConfig> find(UUID branchId, FulfillmentType type) {
 		return this.configs.findByBranchIdAndFulfillmentType(branchId, type);
+	}
+
+	/** The saved configs of {@code type} by Branch; a Branch without one is absent. */
+	Map<UUID, BranchFulfillmentConfig> findAll(Collection<UUID> branchIds, FulfillmentType type) {
+		if (branchIds.isEmpty()) {
+			return Map.of();
+		}
+		return this.configs.findByBranchIdInAndFulfillmentType(branchIds, type).stream()
+			.collect(Collectors.toMap(BranchFulfillmentConfig::getBranchId, Function.identity()));
 	}
 
 	/** The saved config, or a new default one that is only stored when {@link #save} is called. */

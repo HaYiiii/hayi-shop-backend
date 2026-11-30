@@ -1,7 +1,9 @@
 package vn.hayi.shop.branch.api;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -16,5 +18,20 @@ public interface BranchFulfillmentSummary {
 
 	/** Start of the earliest slot a customer can still book with the default horizon; empty if there is none. */
 	Optional<Instant> earliestPickupAt(UUID branchId);
+
+	/**
+	 * {@link #fulfillmentTypes} and {@link #earliestPickupAt} of many {@code ACTIVE} Branches with a fixed number of
+	 * queries, whatever their number (BE #126); every Branch asked for is in the result.
+	 */
+	Map<UUID, OrderingFacts> orderingFacts(Collection<UUID> branchIds);
+
+	/** @param earliestPickupAt {@code null} when there is no bookable slot */
+	record OrderingFacts(List<String> fulfillmentTypes, Instant earliestPickupAt) {
+
+		public OrderingFacts {
+			fulfillmentTypes = List.copyOf(fulfillmentTypes);
+		}
+
+	}
 
 }

@@ -2,7 +2,9 @@ package vn.hayi.shop.branch.api;
 
 import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -17,6 +19,13 @@ public interface BranchOpeningHours {
 	 * Branch.
 	 */
 	List<OpeningInterval> on(UUID branchId, LocalDate date);
+
+	/**
+	 * {@link #on} for each of {@code branchIds} and each date from {@code from} to {@code to} (both included), with a
+	 * fixed number of queries (BE #126). An unknown Branch is absent; a closed date maps to an empty list.
+	 */
+	Map<UUID, Map<LocalDate, List<OpeningInterval>>> between(Collection<UUID> branchIds, LocalDate from,
+			LocalDate to);
 
 	/**
 	 * The weekly schedule of {@code day}, ignoring date overrides, sorted by opening time; for checking other weekly
