@@ -17,6 +17,8 @@ public enum ErrorKind {
 	PRECONDITION_REQUIRED,
 	BUSINESS_RULE,
 	TOO_MANY_REQUESTS,
+	/** A dependency needed to answer correctly is not available; nothing was changed. */
+	SERVICE_UNAVAILABLE,
 	INTERNAL
 
 }

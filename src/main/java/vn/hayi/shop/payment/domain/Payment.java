@@ -1,0 +1,118 @@
+package vn.hayi.shop.payment.domain;
+
+import java.time.Instant;
+import java.util.UUID;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
+
+import vn.hayi.shop.shared.id.UuidV7;
+
+/**
+ * The payment obligation of one Order (Payment §9.5–§9.6, ERD 09). The amount is committed from the Order; Payment
+ * never reprices. S5 only opens {@code PAY_AT_STORE} payments: nothing to prepay, {@code UNPAID}.
+ */
+@Entity
+@Table(name = "pay_payment")
+public class Payment {
+
+	@Id
+	private UUID id;
+
+	@Column(updatable = false)
+	private UUID orderId;
+
+	@Column(updatable = false)
+	private UUID branchId;
+
+	@Column(updatable = false)
+	private UUID payerCustomerId;
+
+	@Enumerated(EnumType.STRING)
+	@Column(updatable = false)
+	private PaymentMethod paymentMethod;
+
+	private String prepaymentRequirement;
+
+	@Column(updatable = false)
+	private long payableAmount;
+
+	private long requiredPrepaymentAmount;
+
+	private long paidAmount;
+
+	private long refundedAmount;
+
+	@Enumerated(EnumType.STRING)
+	private SettlementStatus settlementStatus;
+
+	private String workflowState;
+
+	private Instant paymentDueAt;
+
+	private Instant cancelledAt;
+
+	@Column(updatable = false)
+	private Instant createdAt;
+
+	private Instant updatedAt;
+
+	@Version
+	private long version;
+
+	protected Payment() {
+	}
+
+	/** Payment §9.6: pay at the store, nothing required beforehand. */
+	public static Payment payAtStore(UUID orderId, UUID branchId, UUID payerCustomerId, long payableAmount,
+			Instant now) {
+		Payment payment = new Payment();
+		payment.id = UuidV7.generate();
+		payment.orderId = orderId;
+		payment.branchId = branchId;
+		payment.payerCustomerId = payerCustomerId;
+		payment.paymentMethod = PaymentMethod.PAY_AT_STORE;
+		payment.prepaymentRequirement = "NOT_REQUIRED";
+		payment.payableAmount = payableAmount;
+		payment.requiredPrepaymentAmount = 0;
+		payment.settlementStatus = SettlementStatus.UNPAID;
+		payment.workflowState = "NONE";
+		payment.createdAt = now;
+		payment.updatedAt = now;
+		return payment;
+	}
+
+	public UUID getId() {
+		return this.id;
+	}
+
+	public UUID getOrderId() {
+		return this.orderId;
+	}
+
+	public PaymentMethod getPaymentMethod() {
+		return this.paymentMethod;
+	}
+
+	public long getPayableAmount() {
+		return this.payableAmount;
+	}
+
+	public long getRequiredPrepaymentAmount() {
+		return this.requiredPrepaymentAmount;
+	}
+
+	public SettlementStatus getSettlementStatus() {
+		return this.settlementStatus;
+	}
+
+	public Instant getPaymentDueAt() {
+		return this.paymentDueAt;
+	}
+
+}

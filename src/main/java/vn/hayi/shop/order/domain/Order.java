@@ -1,0 +1,261 @@
+package vn.hayi.shop.order.domain;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.OneToMany;
+import jakarta.persistence.OrderBy;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
+import jakarta.persistence.Version;
+
+import org.hibernate.annotations.BatchSize;
+import org.hibernate.annotations.JdbcType;
+import org.hibernate.type.descriptor.jdbc.LocalTimeJdbcType;
+import org.springframework.data.domain.Persistable;
+
+import vn.hayi.shop.shared.error.DomainException;
+
+/**
+ * A Customer's order at one Branch (Order §7.1–§7.5, ERD 07), created {@code PENDING} by Create Order (T1) with a full
+ * snapshot of the items, prices, slot and recipient. The amounts never change after creation (amendments come in
+ * Phase 2); the payment state lives in Payment.
+ */
+@Entity(name = "SalesOrder") // "Order" is a JPQL keyword
+@Table(name = "ord_order")
+public class Order implements Persistable<UUID> {
+
+	@Id
+	private UUID id;
+
+	@Column(updatable = false)
+	private String orderCode;
+
+	@Column(updatable = false)
+	private String orderType;
+
+	@Column(updatable = false)
+	private String source;
+
+	@Column(updatable = false)
+	private UUID customerId;
+
+	@Column(updatable = false)
+	private UUID branchId;
+
+	@Enumerated(EnumType.STRING)
+	private OrderStatus status;
+
+	private String fulfillmentType;
+
+	private String fulfillmentTiming;
+
+	private LocalDate requestedDate;
+
+	/** Wall-clock times: bound as {@code LocalTime}, never shifted by {@code hibernate.jdbc.time_zone}. */
+	@JdbcType(LocalTimeJdbcType.class)
+	@Column(name = "slot_start_time")
+	private LocalTime slotStart;
+
+	@JdbcType(LocalTimeJdbcType.class)
+	@Column(name = "slot_end_time")
+	private LocalTime slotEnd;
+
+	private Instant requestedStartAt;
+
+	private UUID capacityClaimId;
+
+	private String recipientName;
+
+	private String recipientPhone;
+
+	private String customerNote;
+
+	private long grossProductSubtotal;
+
+	private long productDiscountTotal;
+
+	private long orderDiscountTotal;
+
+	private long deliveryFee;
+
+	private long deliveryDiscountTotal;
+
+	private long grandTotal;
+
+	/** Decision BA1: slot start − the PICKUP cancel cutoff, fixed at creation; {@code null} = no cutoff. */
+	private Instant selfCancelDeadline;
+
+	private int currentRevisionNo;
+
+	private Instant placedAt;
+
+	private Instant createdAt;
+
+	private Instant updatedAt;
+
+	@Version
+	private long version;
+
+	@OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
+	@JoinColumn(name = "order_id", nullable = false, updatable = false)
+	@OrderBy("lineNo ASC")
+	@BatchSize(size = 100)
+	private List<OrderItem> items = new ArrayList<>();
+
+	@OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
+	@JoinColumn(name = "order_id", nullable = false, updatable = false)
+	@OrderBy("occurredAt ASC")
+	@BatchSize(size = 100)
+	private List<OrderStatusChange> timeline = new ArrayList<>();
+
+	@Transient
+	private boolean isNew;
+
+	protected Order() {
+	}
+
+	/**
+	 * What a new PICKUP order is made of; amounts in VND.
+	 * @param slotStart the claimed slot, Branch local time, with {@code requestedStartAt} its instant
+	 */
+	public record Placement(UUID orderId, String orderCode, UUID customerId, UUID branchId, LocalDate requestedDate,
+			LocalTime slotStart, LocalTime slotEnd, Instant requestedStartAt, UUID capacityClaimId,
+			String recipientName, String recipientPhone, String customerNote, List<OrderItem> items,
+			Instant selfCancelDeadline) {
+	}
+
+	/**
+	 * A {@code PENDING} order from the Customer's web checkout, its first timeline step written (Order §7.4). No
+	 * discount or delivery fee yet (S11, PICKUP only): the grand total is the items' gross.
+	 * @throws DomainException {@code CHECKOUT_BLOCKED} without items
+	 */
+	public static Order placePickup(Placement placement, UUID userId, Instant now) {
+		if (placement.items().isEmpty()) {
+			throw new DomainException(OrderErrorCode.CHECKOUT_BLOCKED, "An Order needs at least one item");
+		}
+		Order order = new Order();
+		order.id = placement.orderId();
+		order.orderCode = placement.orderCode();
+		order.orderType = "INDIVIDUAL";
+		order.source = "CUSTOMER_WEB";
+		order.customerId = placement.customerId();
+		order.branchId = placement.branchId();
+		order.status = OrderStatus.PENDING;
+		order.fulfillmentType = "PICKUP";
+		order.fulfillmentTiming = "SCHEDULED";
+		order.requestedDate = placement.requestedDate();
+		order.slotStart = placement.slotStart();
+		order.slotEnd = placement.slotEnd();
+		order.requestedStartAt = placement.requestedStartAt();
+		order.capacityClaimId = placement.capacityClaimId();
+		order.recipientName = placement.recipientName();
+		order.recipientPhone = placement.recipientPhone();
+		order.customerNote = placement.customerNote();
+		order.items.addAll(placement.items());
+		order.grossProductSubtotal = order.items.stream().mapToLong(OrderItem::getGrossLineTotal).sum();
+		order.grandTotal = order.grossProductSubtotal;
+		order.selfCancelDeadline = placement.selfCancelDeadline();
+		order.placedAt = now;
+		order.createdAt = now;
+		order.updatedAt = now;
+		order.timeline
+			.add(OrderStatusChange.byUser(null, OrderStatus.PENDING, "CreateOrder", userId, "CUSTOMER", null, now));
+		order.isNew = true;
+		return order;
+	}
+
+	@Override
+	public UUID getId() {
+		return this.id;
+	}
+
+	@Override
+	public boolean isNew() {
+		return this.isNew;
+	}
+
+	@PostPersist
+	@PostLoad
+	void markNotNew() {
+		this.isNew = false;
+	}
+
+	public String getOrderCode() {
+		return this.orderCode;
+	}
+
+	public UUID getCustomerId() {
+		return this.customerId;
+	}
+
+	public UUID getBranchId() {
+		return this.branchId;
+	}
+
+	public OrderStatus getStatus() {
+		return this.status;
+	}
+
+	public LocalDate getRequestedDate() {
+		return this.requestedDate;
+	}
+
+	public LocalTime getSlotStart() {
+		return this.slotStart;
+	}
+
+	public LocalTime getSlotEnd() {
+		return this.slotEnd;
+	}
+
+	public Instant getRequestedStartAt() {
+		return this.requestedStartAt;
+	}
+
+	public String getRecipientName() {
+		return this.recipientName;
+	}
+
+	public String getRecipientPhone() {
+		return this.recipientPhone;
+	}
+
+	public long getGrandTotal() {
+		return this.grandTotal;
+	}
+
+	public Instant getSelfCancelDeadline() {
+		return this.selfCancelDeadline;
+	}
+
+	public Instant getPlacedAt() {
+		return this.placedAt;
+	}
+
+	public long getVersion() {
+		return this.version;
+	}
+
+	public List<OrderItem> getItems() {
+		return List.copyOf(this.items);
+	}
+
+	public List<OrderStatusChange> getTimeline() {
+		return List.copyOf(this.timeline);
+	}
+
+}

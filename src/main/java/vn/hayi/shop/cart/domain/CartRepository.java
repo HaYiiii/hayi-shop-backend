@@ -6,6 +6,7 @@ import java.util.UUID;
 import jakarta.persistence.LockModeType;
 
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 
@@ -34,5 +35,20 @@ public interface CartRepository extends Repository<Cart, UUID> {
 	@Lock(LockModeType.PESSIMISTIC_WRITE)
 	@Query("select c from Cart c where c.customerId = :customerId and c.branchId = :branchId and c.status = vn.hayi.shop.cart.domain.CartStatus.ACTIVE")
 	Optional<Cart> findActiveLocked(UUID customerId, UUID branchId);
+
+	/**
+	 * Moves the version of a Cart that Create Order is placing, inside the Order's transaction (review of PR #131): a
+	 * second create of the same Cart, waiting on the lock, then sees another version and answers {@code CART_CHANGED};
+	 * a rolled-back Order leaves the version as it was.
+	 * @return 1, or 0 when the Cart is no longer at {@code version}
+	 */
+	@Modifying(flushAutomatically = true)
+	@Query("update Cart c set c.version = c.version + 1 where c.id = :id and c.version = :version")
+	int reserve(UUID id, long version);
+
+	/** Locks one Cart by id whatever its status, for turning it {@code CONVERTED} (Decision BA4). */
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@Query("select c from Cart c where c.id = :id")
+	Optional<Cart> findByIdLocked(UUID id);
 
 }
