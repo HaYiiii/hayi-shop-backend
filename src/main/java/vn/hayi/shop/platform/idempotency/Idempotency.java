@@ -14,12 +14,14 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.JsonNode;
@@ -59,14 +61,21 @@ public class Idempotency {
 
 	private final Clock clock;
 
-	private final TransactionTemplate own;
+	static final int CLAIM_ATTEMPTS = 3;
+
+	private final PlatformTransactionManager transactions;
+
+	/** Short own transactions for the claim and its release; they read only committed rows. */
+	private final TransactionTemplate claims;
 
 	Idempotency(JdbcClient jdbc, JsonMapper mapper, Clock clock, PlatformTransactionManager transactions) {
 		this.jdbc = jdbc;
 		this.mapper = mapper;
 		this.clock = clock;
-		this.own = new TransactionTemplate(transactions);
-		this.own.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+		this.transactions = transactions;
+		this.claims = new TransactionTemplate(transactions);
+		this.claims.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+		this.claims.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
 	}
 
 	/**
@@ -78,13 +87,26 @@ public class Idempotency {
 	 */
 	public <T> ResponseEntity<T> execute(IdempotentRequest request, Class<T> bodyType, UnaryOperator<T> snapshotBody,
 			Supplier<ResponseEntity<T>> command) {
-		Claim claim = this.own.execute(status -> claim(request));
+		return execute(request, Isolation.DEFAULT, bodyType, snapshotBody, command);
+	}
+
+	/**
+	 * As {@link #execute(IdempotentRequest, Class, UnaryOperator, Supplier)}, the command's transaction running with
+	 * {@code isolation}. The command joins that transaction, so an isolation on its own {@code @Transactional} is
+	 * ignored: a command that needs one (Cart writes need {@code READ_COMMITTED}) passes it here.
+	 */
+	public <T> ResponseEntity<T> execute(IdempotentRequest request, Isolation isolation, Class<T> bodyType,
+			UnaryOperator<T> snapshotBody, Supplier<ResponseEntity<T>> command) {
+		Claim claim = claimWithRetry(request);
 		if (claim.snapshot() != null) {
 			return replay(claim.snapshot(), bodyType);
 		}
+		TransactionTemplate commandTransaction = new TransactionTemplate(this.transactions);
+		commandTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+		commandTransaction.setIsolationLevel(isolation.value());
 		ResponseEntity<T> response;
 		try {
-			response = this.own.execute(status -> {
+			response = commandTransaction.execute(status -> {
 				ResponseEntity<T> answer = command.get();
 				if (answer.getStatusCode().is2xxSuccessful()) {
 					complete(claim.id(), answer, snapshotBody);
@@ -93,13 +115,36 @@ public class Idempotency {
 			});
 		}
 		catch (RuntimeException | Error ex) {
-			release(claim.id());
+			try {
+				release(claim.id());
+			}
+			catch (RuntimeException releaseFailure) {
+				ex.addSuppressed(releaseFailure);
+			}
 			throw ex;
 		}
 		if (!response.getStatusCode().is2xxSuccessful()) {
 			release(claim.id());
 		}
 		return response;
+	}
+
+	/**
+	 * Claims in a short {@code READ_COMMITTED} transaction. Requests racing on one key can still deadlock in InnoDB
+	 * (a duplicate-key insert holds a shared lock on the existing row); the loser of a deadlock tries again, and after
+	 * {@link #CLAIM_ATTEMPTS} it is told the first request is still running, never a {@code 500}.
+	 */
+	private Claim claimWithRetry(IdempotentRequest request) {
+		for (int attempt = 1;; attempt++) {
+			try {
+				return this.claims.execute(status -> claim(request));
+			}
+			catch (PessimisticLockingFailureException ex) {
+				if (attempt >= CLAIM_ATTEMPTS) {
+					return inProgress();
+				}
+			}
+		}
 	}
 
 	/** Either a new claim ({@code id}) or the response to replay ({@code snapshot}). */
@@ -127,6 +172,7 @@ public class Idempotency {
 		if (!row.expiresAt().isAfter(now)) {
 			return takeOver(row, id, request, now);
 		}
+		// AY3: the fingerprint is method + path + body; If-Match is not part of it.
 		if (!row.fingerprint().equals(request.fingerprint())) {
 			throw new DomainException(CommonErrorCode.IDEMPOTENCY_KEY_REUSED,
 					"Key " + request.key() + " was used for another request in " + request.scope());
@@ -140,8 +186,20 @@ public class Idempotency {
 		return takeOver(row, id, request, now);
 	}
 
+	/**
+	 * Replaces an expired record or a stale claim. The delete re-checks the condition, so of two requests taking over
+	 * the same row only one deletes it; the other then finds the key taken.
+	 */
 	private Claim takeOver(Row row, UUID id, IdempotentRequest request, Instant now) {
-		this.jdbc.sql("DELETE FROM plt_idempotency_record WHERE id = ?").param(UuidBinary.toBytes(row.id())).update();
+		int deleted = this.jdbc.sql("""
+				DELETE FROM plt_idempotency_record
+				WHERE id = ? AND (expires_at <= ? OR (status = 'IN_PROGRESS' AND created_at <= ?))
+				""")
+			.params(UuidBinary.toBytes(row.id()), utc(now), utc(now.minus(STALE_CLAIM)))
+			.update();
+		if (deleted != 1) {
+			return inProgress();
+		}
 		return insert(id, request, now) ? new Claim(id, null) : inProgress();
 	}
 
@@ -174,7 +232,6 @@ public class Idempotency {
 				  expires_at
 				FROM plt_idempotency_record
 				WHERE scope = ? AND actor_ref = ? AND idem_key = ?
-				FOR UPDATE
 				""")
 			.params(request.scope(), UuidBinary.toBytes(request.actor()), request.key().toString())
 			.query((rs, rowNum) -> new Row(UuidBinary.fromBytes(rs.getBytes("id")), rs.getString("request_fingerprint"),
@@ -209,7 +266,7 @@ public class Idempotency {
 	}
 
 	private void release(UUID id) {
-		this.own.executeWithoutResult(status -> this.jdbc
+		this.claims.executeWithoutResult(status -> this.jdbc
 			.sql("DELETE FROM plt_idempotency_record WHERE id = ? AND status = 'IN_PROGRESS'")
 			.param(UuidBinary.toBytes(id))
 			.update());

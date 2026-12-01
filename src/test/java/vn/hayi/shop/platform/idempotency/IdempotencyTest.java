@@ -7,9 +7,14 @@ import java.net.URI;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.UnaryOperator;
@@ -22,6 +27,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.transaction.annotation.Isolation;
 
 import tools.jackson.databind.json.JsonMapper;
 import vn.hayi.shop.MutableClock;
@@ -116,6 +122,43 @@ class IdempotencyTest {
 
 		assertThat(runs).hasValue(1);
 		assertThat(refused).hasValue(1);
+	}
+
+	/** Review of PR #130: a duplicate-key insert plus a locking read deadlocked under a burst of replays. */
+	@Test
+	void eightConcurrentReplaysOfACompletedKeyAllReplay() throws Exception {
+		IdempotentRequest request = request("burst");
+		this.idempotency.execute(request, Body.class, UnaryOperator.identity(),
+				() -> ResponseEntity.ok(new Body("done")));
+
+		Burst burst = burst(request, 8, 0);
+
+		assertThat(burst.unexpected()).isEmpty();
+		assertThat(burst.replayed()).hasValue(8);
+		assertThat(burst.runs()).hasValue(0);
+	}
+
+	/** Review of PR #130: eight first requests at once run the command once; the others are told to retry. */
+	@Test
+	void eightConcurrentFirstRequestsRunOnceAndNeverFail() throws Exception {
+		for (int round = 0; round < 5; round++) {
+			Burst burst = burst(request("round " + round), 8, 200);
+
+			assertThat(burst.unexpected()).as("round %d", round).isEmpty();
+			assertThat(burst.runs()).as("round %d", round).hasValue(1);
+			assertThat(burst.refused().get() + burst.replayed().get()).as("round %d", round).isEqualTo(7);
+		}
+	}
+
+	@Test
+	void theCommandRunsWithTheIsolationItAsksFor() {
+		ResponseEntity<Body> response = this.idempotency.execute(request("isolation"), Isolation.READ_COMMITTED,
+				Body.class, UnaryOperator.identity(), () -> ResponseEntity.ok(new Body(this.jdbc
+					.sql("SELECT @@transaction_isolation")
+					.query(String.class)
+					.single())));
+
+		assertThat(response.getBody()).isEqualTo(new Body("READ-COMMITTED"));
 	}
 
 	@Test
@@ -217,6 +260,49 @@ class IdempotencyTest {
 					ex -> assertThat(ex.code()).isEqualTo(CommonErrorCode.IDEMPOTENCY_KEY_REQUIRED));
 		}
 		assertThat(runs).hasValue(0);
+	}
+
+	private record Burst(AtomicInteger runs, AtomicInteger replayed, AtomicInteger refused,
+			List<Throwable> unexpected) {
+	}
+
+	/** {@code threads} calls with one key released together; each command takes {@code workMillis}. */
+	private Burst burst(IdempotentRequest request, int threads, long workMillis) throws Exception {
+		Burst burst = new Burst(new AtomicInteger(), new AtomicInteger(), new AtomicInteger(),
+				new CopyOnWriteArrayList<>());
+		ExecutorService pool = Executors.newFixedThreadPool(threads);
+		try {
+			CountDownLatch start = new CountDownLatch(1);
+			List<CompletableFuture<Void>> calls = new ArrayList<>();
+			for (int i = 0; i < threads; i++) {
+				calls.add(CompletableFuture.runAsync(() -> {
+					await(start);
+					try {
+						ResponseEntity<Body> response = this.idempotency.execute(request, Body.class,
+								UnaryOperator.identity(), () -> {
+									burst.runs().incrementAndGet();
+									sleep(workMillis);
+									return ResponseEntity.ok(new Body("ran"));
+								});
+						if ("true".equals(response.getHeaders().getFirst(Idempotency.REPLAYED_HEADER))) {
+							burst.replayed().incrementAndGet();
+						}
+					}
+					catch (ThrottledException ex) {
+						burst.refused().incrementAndGet();
+					}
+					catch (Throwable ex) {
+						burst.unexpected().add(ex);
+					}
+				}, pool));
+			}
+			start.countDown();
+			CompletableFuture.allOf(calls.toArray(CompletableFuture[]::new)).get(60, TimeUnit.SECONDS);
+		}
+		finally {
+			pool.shutdown();
+		}
+		return burst;
 	}
 
 	private static IdempotentRequest request(String body) {

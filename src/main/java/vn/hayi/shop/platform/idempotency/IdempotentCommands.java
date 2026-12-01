@@ -11,6 +11,7 @@ import jakarta.servlet.http.HttpServletRequest;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Isolation;
 
 import tools.jackson.databind.json.JsonMapper;
 import vn.hayi.shop.platform.security.AuthenticatedSession;
@@ -20,7 +21,8 @@ import vn.hayi.shop.shared.error.DomainException;
 
 /**
  * What a controller calls to make a command idempotent with the request's {@code Idempotency-Key} (API README §7):
- * the actor is the signed-in user, the fingerprint covers the method, the path and the parsed body (Decision AY3).
+ * the actor is the signed-in user, the fingerprint covers the method, the path and the parsed body (Decision AY3) —
+ * not {@code If-Match} or other headers.
  */
 @Component
 public class IdempotentCommands {
@@ -61,11 +63,21 @@ public class IdempotentCommands {
 	/** @throws DomainException {@code 428 IDEMPOTENCY_KEY_REQUIRED} without a key */
 	public <T> ResponseEntity<T> required(String scope, String key, Object body, Class<T> bodyType,
 			Supplier<ResponseEntity<T>> command) {
+		return required(scope, key, body, bodyType, Isolation.DEFAULT, command);
+	}
+
+	/**
+	 * As {@link #required(String, String, Object, Class, Supplier)}, the command running in a transaction with
+	 * {@code isolation} (see {@link Idempotency#execute(IdempotentRequest, Isolation, Class, UnaryOperator, Supplier)}).
+	 */
+	public <T> ResponseEntity<T> required(String scope, String key, Object body, Class<T> bodyType,
+			Isolation isolation, Supplier<ResponseEntity<T>> command) {
 		UUID parsed = parse(key);
 		if (parsed == null) {
 			throw new DomainException(CommonErrorCode.IDEMPOTENCY_KEY_REQUIRED, "Idempotency-Key missing in " + scope);
 		}
-		return this.idempotency.execute(request(scope, parsed, body), bodyType, UnaryOperator.identity(), command);
+		return this.idempotency.execute(request(scope, parsed, body), isolation, bodyType, UnaryOperator.identity(),
+				command);
 	}
 
 	private IdempotentRequest request(String scope, UUID key, Object body) {
