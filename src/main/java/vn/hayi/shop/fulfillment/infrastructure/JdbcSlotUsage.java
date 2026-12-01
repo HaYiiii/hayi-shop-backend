@@ -126,6 +126,43 @@ class JdbcSlotUsage implements SlotUsage {
 	}
 
 	@Override
+	public boolean release(UUID claimId, UUID orderId, String reason, Instant now) {
+		LocalDateTime at = LocalDateTime.ofInstant(now, ZoneOffset.UTC);
+		byte[] claim = UuidBinary.toBytes(claimId);
+		// Plain read by primary key: no lock. The slot it points to never changes.
+		List<Map<String, Object>> found = this.jdbc.sql("""
+				SELECT slot_capacity_id, orders_count, items_count FROM ful_capacity_claim
+				WHERE id = ? AND order_id = ?
+				""").params(claim, UuidBinary.toBytes(orderId)).query().listOfRows();
+		if (found.isEmpty()) {
+			return false;
+		}
+		Map<String, Object> row = found.getFirst();
+		// Same lock order as claim(): the slot row first, then the claim row; both by primary key, so no gap locks
+		// (PR #135 review: the other order deadlocked a concurrent Create Order).
+		this.jdbc.sql("SELECT id FROM ful_slot_capacity WHERE id = ? FOR UPDATE")
+			.params(row.get("slot_capacity_id"))
+			.query(byte[].class)
+			.list();
+		int released = this.jdbc.sql("""
+				UPDATE ful_capacity_claim SET status = 'RELEASED', released_at = ?, release_reason = ?
+				WHERE id = ? AND status = 'ACTIVE'
+				""").params(at, reason, claim).update();
+		if (released == 0) {
+			return false;
+		}
+		this.jdbc.sql("""
+				UPDATE ful_slot_capacity
+				SET used_orders = GREATEST(used_orders - ?, 0), used_items = GREATEST(used_items - ?, 0),
+				  updated_at = ?, version = version + 1
+				WHERE id = ?
+				""")
+			.params(row.get("orders_count"), row.get("items_count"), at, row.get("slot_capacity_id"))
+			.update();
+		return true;
+	}
+
+	@Override
 	public List<ClaimedSlot> claimedFrom(UUID branchId, FulfillmentType type, LocalDate from) {
 		return this.jdbc.sql("""
 				SELECT slot_date, CAST(slot_start_time AS CHAR) AS slot_start, CAST(slot_end_time AS CHAR) AS slot_end,

@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import vn.hayi.shop.cart.api.CheckoutPreview;
 import vn.hayi.shop.identity.api.CustomerContacts;
+import vn.hayi.shop.order.application.CancelOrderService;
 import vn.hayi.shop.order.application.CreateOrderService;
 import vn.hayi.shop.order.application.CustomerOrderQueries;
 import vn.hayi.shop.order.application.PricingAckRequiredException;
@@ -24,6 +25,8 @@ import vn.hayi.shop.platform.security.AuthenticatedSession;
 import vn.hayi.shop.platform.web.InvalidFieldsException;
 import vn.hayi.shop.platform.web.VersionTags;
 import vn.hayi.shop.platform.web.spec.customer.api.OrdersApi;
+import vn.hayi.shop.shared.concurrency.ExpectedVersion;
+import vn.hayi.shop.platform.web.spec.customer.model.CancelOrderRequestDto;
 import vn.hayi.shop.platform.web.spec.customer.model.CheckoutTotalsDto;
 import vn.hayi.shop.platform.web.spec.customer.model.CreateOrderRequestDto;
 import vn.hayi.shop.platform.web.spec.customer.model.CreateOrderRequestFulfillmentDto;
@@ -61,12 +64,15 @@ class CustomerOrderController implements OrdersApi {
 
 	private final CustomerOrderQueries queries;
 
+	private final CancelOrderService cancellations;
+
 	CustomerOrderController(CreateOrderService orders, CustomerContacts contacts, IdempotentCommands idempotent,
-			CustomerOrderQueries queries) {
+			CustomerOrderQueries queries, CancelOrderService cancellations) {
 		this.orders = orders;
 		this.contacts = contacts;
 		this.idempotent = idempotent;
 		this.queries = queries;
+		this.cancellations = cancellations;
 	}
 
 	@Override
@@ -112,6 +118,22 @@ class CustomerOrderController implements OrdersApi {
 		return ResponseEntity.ok(new OrderSummaryPageDto(
 				page.items().stream().map(CustomerOrderController::toDto).toList(),
 				new OrderSummaryPagePageDto(size).nextCursor(OrderCursor.encode(page.next()))));
+	}
+
+	@Override
+	public ResponseEntity<OrderDetailDto> cancelMyOrder(UUID orderId, CancelOrderRequestDto body, String xCsrfToken,
+			String ifMatch, String idempotencyKey) {
+		ExpectedVersion expected = VersionTags.optional(ifMatch);
+		String reasonText = (body.getReasonText() != null && !body.getReasonText().isBlank())
+				? body.getReasonText().strip() : null;
+		UUID userId = AuthenticatedSession.require().userId();
+		// Slot writes run READ_COMMITTED, as in T1; with a key the command joins the idempotency transaction.
+		return this.idempotent.optional("ORDER_CANCEL", idempotencyKey, body, OrderDetailDto.class,
+				Isolation.READ_COMMITTED, () -> {
+					this.cancellations.cancel(userId, orderId, expected, body.getReasonCode().getValue(), reasonText);
+					CustomerOrderQueries.Detail order = this.queries.detail(userId, orderId);
+					return ResponseEntity.ok().eTag(VersionTags.of(order.version())).body(toDto(order));
+				});
 	}
 
 	@Override

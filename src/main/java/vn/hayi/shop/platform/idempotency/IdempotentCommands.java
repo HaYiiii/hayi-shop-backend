@@ -60,6 +60,20 @@ public class IdempotentCommands {
 		return this.idempotency.execute(request(scope, parsed, body), bodyType, snapshotBody, command);
 	}
 
+	/**
+	 * As {@link #optional(String, String, Object, Class, Supplier)}; with a key the command runs in a transaction
+	 * with {@code isolation}, without one it runs as is (its own transaction decides).
+	 */
+	public <T> ResponseEntity<T> optional(String scope, String key, Object body, Class<T> bodyType,
+			Isolation isolation, Supplier<ResponseEntity<T>> command) {
+		UUID parsed = parse(key);
+		if (parsed == null) {
+			return command.get();
+		}
+		return this.idempotency.execute(request(scope, parsed, body), isolation, bodyType, UnaryOperator.identity(),
+				command);
+	}
+
 	/** @throws DomainException {@code 428 IDEMPOTENCY_KEY_REQUIRED} without a key */
 	public <T> ResponseEntity<T> required(String scope, String key, Object body, Class<T> bodyType,
 			Supplier<ResponseEntity<T>> command) {

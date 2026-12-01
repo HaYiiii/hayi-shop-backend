@@ -27,6 +27,14 @@ public interface SlotUsage {
 	Optional<UUID> claim(UUID branchId, FulfillmentType type, LocalDate date, TimeWindow slot, int items,
 			Integer maxOrders, Integer maxItems, UUID orderId, Instant now);
 
+	/**
+	 * Marks the Order's claim {@code claimId} {@code RELEASED} with {@code reason} and takes what it held off the slot
+	 * counter (never below 0). Locks the slot row, then the claim row, both by primary key, in the same order as
+	 * {@link #claim}; the claim is flipped by a conditional update, so two releases cannot both decrement.
+	 * @return {@code false} when the claim is not this Order's or no longer {@code ACTIVE}
+	 */
+	boolean release(UUID claimId, UUID orderId, String reason, Instant now);
+
 	/** Counter rows from {@code from} on with at least one order or item claimed, by date then start. */
 	List<ClaimedSlot> claimedFrom(UUID branchId, FulfillmentType type, LocalDate from);
 

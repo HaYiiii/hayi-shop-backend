@@ -669,6 +669,58 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /orders/{orderId}/cancel:
+    parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Orders]
+      operationId: cancelMyOrder
+      summary: Cancel one of the caller's Orders
+      description: |
+        Self-cancel (API 04 §2, Order §7.6): `PENDING`, or `CONFIRMED` before `selfCancelDeadline` (`null` = no
+        cutoff); anything else, including an Order already cancelled → `409 ORDER_SELF_CANCEL_NOT_ALLOWED`. The whole
+        Order is cancelled in one transaction with its consequences (AGGREGATE-MAP T5): the slot is released, a
+        Payment with nothing collected becomes `CANCELLED`, the timeline records `CANCELLED`, `OrderCancelled` is
+        published and the cancellation is audited. Promotion usage is restored from S11; collected money gets a Refund
+        from S8 (Decision G6). `reasonCode` ∈ {`CHANGED_MIND`, `OTHER`}, `reasonText` ≤ 500 (Decision BA2); wrong →
+        `400`. `If-Match` is optional (API README §8, O5): stale → `412 VERSION_CONFLICT`; without it, losing to a
+        concurrent change → `409 CONCURRENT_MODIFICATION`. Another Customer's Order → `404 ORDER_NOT_FOUND`. Answers
+        the cancelled Order. `Idempotency-Key` is optional (API README §7): the same key and request replay the first
+        `200`. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IfMatchOptional'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CancelOrderRequest' }
+      responses:
+        '200':
+          description: The cancelled Order.
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderDetail' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`ORDER_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`ORDER_SELF_CANCEL_NOT_ALLOWED`, `CONCURRENT_MODIFICATION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS` (with `Retry-After`)'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
 components:
   securitySchemes:
     accessCookie:
@@ -696,6 +748,17 @@ components:
         the first `2xx` with `Idempotent-Replayed: true`; with a different request → `409 IDEMPOTENCY_KEY_REUSED`;
         while the first is still running → `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After: 1`. An error is not kept: the
         same key runs again.
+      schema: { type: string, maxLength: 64 }
+    IdempotencyKeyOptional:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Optional (API README §7, Decision AY): a UUID (else `400 VALIDATION_FAILED`). The same key with the same
+        request within 24 h replays the first `2xx` status, headers and body with `Idempotent-Replayed: true`, without
+        running the command again; with a different request → `409 IDEMPOTENCY_KEY_REUSED`; while the first is still
+        running → `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After: 1`. An error response is not kept: the same key runs
+        again.
       schema: { type: string, maxLength: 64 }
     CsrfHeader:
       name: X-CSRF-Token
@@ -1332,6 +1395,12 @@ components:
       properties:
         status: { $ref: '#/components/schemas/OrderStatus' }
         at: { type: string, format: date-time }
+    CancelOrderRequest:
+      type: object
+      required: [reasonCode]
+      properties:
+        reasonCode: { type: string, enum: [CHANGED_MIND, OTHER] }
+        reasonText: { type: [string, 'null'], maxLength: 500 }
     OrderDetail:
       type: object
       required: [orderId, orderCode, orderType, source, branch, status, fulfillment, recipient, customerNote, items,

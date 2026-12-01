@@ -70,6 +70,12 @@ class SlotClaimService implements SlotClaims {
 		return new SlotClaim(claimId, slot.end(), cutoff);
 	}
 
+	@Override
+	@Transactional(propagation = Propagation.MANDATORY)
+	public boolean releaseForCancellation(UUID claimId, UUID orderId) {
+		return this.usage.release(claimId, orderId, "CANCELLED", this.clock.instant());
+	}
+
 	private static DomainException full(UUID branchId, LocalDate date, LocalTime slotStart) {
 		return new DomainException(FulfillmentErrorCode.SLOT_FULL,
 				"Slot " + date + " " + slotStart + " at " + branchId + " cannot be claimed");

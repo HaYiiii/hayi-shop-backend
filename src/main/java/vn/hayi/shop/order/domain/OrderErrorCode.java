@@ -8,6 +8,8 @@ public enum OrderErrorCode implements ErrorCode {
 
 	/** No such Order, or not the caller's (API README §3.2): both answer the same. */
 	ORDER_NOT_FOUND(ErrorKind.NOT_FOUND),
+	/** Order §7.6: too late, or not in a state the Customer may cancel (API 04 §2). */
+	ORDER_SELF_CANCEL_NOT_ALLOWED(ErrorKind.CONFLICT),
 
 	/** A {@code BLOCKING} checkout issue; the Problem carries {@code issues[]}. */
 	CHECKOUT_BLOCKED(ErrorKind.BUSINESS_RULE),
