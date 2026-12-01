@@ -1,5 +1,7 @@
 package vn.hayi.shop.branch.api;
 
+import java.util.Collection;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -24,5 +26,14 @@ public interface BranchDirectory {
 	 * @throws vn.hayi.shop.shared.error.DomainException {@code BRANCH_NOT_FOUND}
 	 */
 	void requireActive(UUID branchId);
+
+	/**
+	 * The current name and time zone of each known Branch, in any status, read at once (an Order's Branch stays
+	 * visible to its Customer after it closes). Unknown ids are left out.
+	 */
+	Map<UUID, BranchLabel> labels(Collection<UUID> branchIds);
+
+	record BranchLabel(UUID branchId, String name, String timezone) {
+	}
 
 }

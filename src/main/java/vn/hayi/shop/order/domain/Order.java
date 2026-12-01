@@ -178,9 +178,66 @@ public class Order implements Persistable<UUID> {
 		return order;
 	}
 
+	/**
+	 * Order §7.6, Decision BA1: the Customer may cancel a {@code PENDING} order, or a {@code CONFIRMED} one before
+	 * {@code selfCancelDeadline} ({@code null} = no cutoff); never once it is {@code PREPARING} or later.
+	 */
+	public boolean selfCancellable(Instant now) {
+		return switch (this.status) {
+			case PENDING -> true;
+			case CONFIRMED -> this.selfCancelDeadline == null || now.isBefore(this.selfCancelDeadline);
+			default -> false;
+		};
+	}
+
 	@Override
 	public UUID getId() {
 		return this.id;
+	}
+
+	public String getOrderType() {
+		return this.orderType;
+	}
+
+	public String getSource() {
+		return this.source;
+	}
+
+	public String getFulfillmentType() {
+		return this.fulfillmentType;
+	}
+
+	public String getFulfillmentTiming() {
+		return this.fulfillmentTiming;
+	}
+
+	public String getCustomerNote() {
+		return this.customerNote;
+	}
+
+	public long getGrossProductSubtotal() {
+		return this.grossProductSubtotal;
+	}
+
+	public long getProductDiscountTotal() {
+		return this.productDiscountTotal;
+	}
+
+	public long getOrderDiscountTotal() {
+		return this.orderDiscountTotal;
+	}
+
+	public long getDeliveryFee() {
+		return this.deliveryFee;
+	}
+
+	public long getDeliveryDiscountTotal() {
+		return this.deliveryDiscountTotal;
+	}
+
+	/** The sum of the items' quantities (API 04 §2). */
+	public int getItemCount() {
+		return this.items.stream().mapToInt(OrderItem::getQuantity).sum();
 	}
 
 	@Override
