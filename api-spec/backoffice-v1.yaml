@@ -416,10 +416,12 @@ paths:
       summary: Activate a DRAFT or INACTIVE Branch
       description: |
         `BRANCH_MANAGE` at that Branch. `DRAFT/INACTIVE → ACTIVE` (Branch §4.3); sets `activatedAt` to now.
-        Any other status → `409 BRANCH_INVALID_TRANSITION`. Optional `If-Match`. Audited. Requires `X-CSRF-Token`.
+        Any other status → `409 BRANCH_INVALID_TRANSITION`. Optional `If-Match`. Optional `Idempotency-Key`: a replay
+        neither transitions nor audits again. Audited. Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
       responses:
         '200':
           description: The Branch after the transition.
@@ -428,6 +430,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Branch' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -443,10 +446,11 @@ paths:
       description: |
         `BRANCH_MANAGE` at that Branch. `ACTIVE → INACTIVE` (Branch §4.3). Blocked while other modules report open
         commitments → `409 BRANCH_HAS_OPEN_COMMITMENTS` with `conflicts[]` (Decision P3). Optional `If-Match`.
-        Audited. Requires `X-CSRF-Token`.
+        Optional `Idempotency-Key`: a replay neither transitions nor audits again. Audited. Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
       responses:
         '200':
           description: The Branch after the transition.
@@ -455,6 +459,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Branch' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -470,10 +475,13 @@ paths:
       description: |
         `BRANCH_MANAGE` at that Branch **with a fresh step-up** (missing → `403 STEP_UP_REQUIRED`, Decision P4).
         `DRAFT/ACTIVE/INACTIVE → CLOSED`, terminal; sets `closedAt`. Blocked by open commitments like deactivate.
-        Optional `If-Match`. Audited. Requires `X-CSRF-Token`.
+        Optional `If-Match`. Optional `Idempotency-Key`: a replay neither transitions nor audits again; after
+        `403 STEP_UP_REQUIRED` the client steps up and resends the same key (API 01 §8). Audited. Requires
+        `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
       responses:
         '200':
           description: The Branch after the transition.
@@ -482,6 +490,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Branch' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -2060,9 +2069,12 @@ paths:
         assignments → `422 ASSIGNMENT_PRIMARY_CONFLICT`, two at one Branch → `422 ASSIGNMENT_DUPLICATE_ACTIVE`, unknown
         Branch → `404 BRANCH_NOT_FOUND`, closed → `409 BRANCH_INVALID_TRANSITION`. `INVITATION` →
         `422 STAFF_INVITATION_UNAVAILABLE`. A new User gets a temporary password, returned once and never logged; it
-        must be changed at first login (K3). No `Idempotency-Key` yet (S5). Audited. Requires `X-CSRF-Token`.
+        must be changed at first login (K3). Optional `Idempotency-Key`: a replay returns the first `201` and body but
+        `temporaryPassword: null`, as the password is never stored (Decision AY2); a lost first response is recovered
+        with `POST /staff/{staffId}/reset-password`. Audited. Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
       requestBody:
         required: true
         content:
@@ -2519,6 +2531,17 @@ components:
       description: |
         `"v{version}"` from the last `ETag` (API README §8). Required by the server on config edits: missing →
         `428 PRECONDITION_REQUIRED`; any other version, weak tag or `*` → `412 VERSION_CONFLICT`.
+      schema: { type: string, maxLength: 64 }
+    IdempotencyKeyOptional:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Optional (API README §7, Decision AY): a UUID (else `400 VALIDATION_FAILED`). The same key with the same
+        request within 24 h replays the first `2xx` status, headers and body with `Idempotent-Replayed: true`, without
+        running the command again; with a different request → `409 IDEMPOTENCY_KEY_REUSED`; while the first is still
+        running → `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After: 1`. An error response is not kept: the same key runs
+        again (e.g. after `403 STEP_UP_REQUIRED`).
       schema: { type: string, maxLength: 64 }
     IfMatchOptional:
       name: If-Match
@@ -2978,7 +3001,7 @@ components:
         staffId: { type: string, format: uuid }
         userId: { type: string, format: uuid }
         linkedExistingUser: { type: boolean }
-        temporaryPassword: { type: [string, 'null'], description: 'Shown once, for a new User only.' }
+        temporaryPassword: { type: [string, 'null'], description: 'Shown once, for a new User only; `null` on an `Idempotency-Key` replay.' }
         mfaEnrollmentRequired: { type: boolean }
     StaffAssignment:
       type: object

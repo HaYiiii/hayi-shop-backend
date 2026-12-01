@@ -16,6 +16,12 @@ public enum CommonErrorCode implements ErrorCode {
 	VERSION_CONFLICT(ErrorKind.PRECONDITION_FAILED),
 	CONCURRENT_MODIFICATION(ErrorKind.CONFLICT),
 	PRECONDITION_REQUIRED(ErrorKind.PRECONDITION_REQUIRED),
+	/** API README §7: a command that needs {@code Idempotency-Key} was sent without one. */
+	IDEMPOTENCY_KEY_REQUIRED(ErrorKind.PRECONDITION_REQUIRED),
+	/** API README §7: the key was used before for a different request. */
+	IDEMPOTENCY_KEY_REUSED(ErrorKind.CONFLICT),
+	/** API README §7: the first request with this key is still running; sent with {@code Retry-After}. */
+	IDEMPOTENCY_IN_PROGRESS(ErrorKind.CONFLICT),
 	RATE_LIMITED(ErrorKind.TOO_MANY_REQUESTS),
 	INTERNAL_ERROR(ErrorKind.INTERNAL);
 

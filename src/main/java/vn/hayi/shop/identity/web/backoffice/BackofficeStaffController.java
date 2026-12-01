@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 import vn.hayi.shop.identity.application.OtpService;
 import vn.hayi.shop.identity.application.StaffProvisioningService;
 import vn.hayi.shop.identity.application.StaffQueryService;
+import vn.hayi.shop.platform.idempotency.IdempotentCommands;
 import vn.hayi.shop.platform.security.AuthenticatedSession;
 import vn.hayi.shop.platform.security.ClientInfo;
 import vn.hayi.shop.platform.security.Permission;
@@ -42,17 +43,32 @@ class BackofficeStaffController implements StaffApi {
 
 	private final HttpServletRequest request;
 
+	private final IdempotentCommands idempotent;
+
 	BackofficeStaffController(StaffProvisioningService provisioning, StaffQueryService queries,
-			HttpServletRequest request) {
+			HttpServletRequest request, IdempotentCommands idempotent) {
 		this.provisioning = provisioning;
 		this.queries = queries;
 		this.request = request;
+		this.idempotent = idempotent;
 	}
 
+	/**
+	 * An {@code Idempotency-Key} replay returns the first {@code 201} and body with {@code temporaryPassword: null}:
+	 * the password is shown once and never stored (Decision AY2).
+	 */
 	@Override
 	@RequiresPermission(Permission.STAFF_MANAGE)
 	@RequiresStepUp
-	public ResponseEntity<StaffCreatedDto> createStaff(StaffCreateRequestDto body, String xCsrfToken) {
+	public ResponseEntity<StaffCreatedDto> createStaff(StaffCreateRequestDto body, String xCsrfToken,
+			String idempotencyKey) {
+		return this.idempotent.optional("STAFF_CREATE", idempotencyKey, body, StaffCreatedDto.class,
+				created -> new StaffCreatedDto(created.getStaffId(), created.getUserId(),
+						created.getLinkedExistingUser(), null, created.getMfaEnrollmentRequired()),
+				() -> create(body));
+	}
+
+	private ResponseEntity<StaffCreatedDto> create(StaffCreateRequestDto body) {
 		List<InvalidFieldsException.Violation> violations = new ArrayList<>();
 		String phone = null;
 		if (body.getLoginPhone() != null) {

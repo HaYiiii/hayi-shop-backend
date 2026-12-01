@@ -291,6 +291,38 @@ class StaffProvisioningTest {
 				(email != null) ? "\"" + email + "\"" : "null", assignments, roles, mode);
 	}
 
+	/** BE #122, Decision AY2: the replay is the first 201 without the temporary password, which is never stored. */
+	@Test
+	void resendingWithTheSameIdempotencyKeyReplaysWithoutTheTemporaryPassword() throws Exception {
+		String json = body(code(), null, IdentityFixtures.uniqueEmail(),
+				"[" + assignment(this.branch, "PRIMARY") + "]", "[" + role(this.branch, "BARISTA") + "]",
+				"TEMPORARY_PASSWORD");
+		String key = UUID.randomUUID().toString();
+
+		MockHttpServletResponse first = createWithKey(json, key);
+		MockHttpServletResponse replay = createWithKey(json, key);
+
+		assertThat(first.getStatus()).as(first.getContentAsString()).isEqualTo(201);
+		String temporary = JsonPath.read(first.getContentAsString(), "$.temporaryPassword");
+		assertThat(temporary).isNotBlank();
+		assertThat(replay.getStatus()).as(replay.getContentAsString()).isEqualTo(201);
+		assertThat(replay.getHeader("Idempotent-Replayed")).isEqualTo("true");
+		assertThat(replay.getHeader("Location")).isEqualTo(first.getHeader("Location"));
+		String staffId = JsonPath.read(first.getContentAsString(), "$.staffId");
+		assertThat(JsonPath.<String>read(replay.getContentAsString(), "$.staffId")).isEqualTo(staffId);
+		assertThat(JsonPath.<Object>read(replay.getContentAsString(), "$.temporaryPassword")).isNull();
+		assertThat(audits("STAFF_CREATE", staffId)).isEqualTo(1);
+		String stored = this.jdbc.sql("SELECT CAST(response_snapshot AS CHAR) FROM plt_idempotency_record"
+				+ " WHERE idem_key = ?").param(key).query(String.class).single();
+		assertThat(stored).doesNotContain(temporary);
+	}
+
+	private MockHttpServletResponse createWithKey(String json, String key) throws Exception {
+		return this.auth.perform(post(STAFF).contentType(MediaType.APPLICATION_JSON)
+			.header("Idempotency-Key", key)
+			.content(json), this.owner, true);
+	}
+
 	private MockHttpServletResponse create(String json) throws Exception {
 		return createAs(this.owner, json);
 	}
