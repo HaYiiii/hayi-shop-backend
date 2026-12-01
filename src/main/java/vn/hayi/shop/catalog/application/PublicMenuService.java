@@ -167,12 +167,13 @@ public class PublicMenuService {
 	}
 
 	/**
-	 * One menu Product in detail (Decision AI): a UUID is an id, anything else a slug.
+	 * One menu Product in detail (Decision AI): a UUID is an id, anything else a slug. Availability is evaluated at
+	 * {@code at} ({@code null} = now), as in the menu (API 02 §2.4, AK2–AK3).
 	 * @throws vn.hayi.shop.shared.error.DomainException {@code BRANCH_NOT_FOUND}, or {@code CATALOG_PRODUCT_NOT_FOUND}
 	 * unless the Product is on the Branch's menu (AH1)
 	 */
 	@Transactional(readOnly = true)
-	public ProductDetail product(UUID branchId, String productIdOrSlug) {
+	public ProductDetail product(UUID branchId, String productIdOrSlug, Instant at) {
 		this.branches.requireActive(branchId);
 		Optional<Product> found = asUuid(productIdOrSlug).map(this.products::findById)
 			.orElseGet(() -> this.products.findBySlug(productIdOrSlug));
@@ -183,7 +184,8 @@ public class PublicMenuService {
 		this.optionListings.findByIdBranchId(branchId)
 			.forEach(option -> optionListings.put(option.getOptionItemId(), option));
 		BranchOffer offer = BranchOffer
-			.of(product, listing, groupsOf(List.of(product)), optionListings, local(this.clock.instant()))
+			.of(product, listing, groupsOf(List.of(product)), optionListings,
+					local((at != null) ? at : this.clock.instant()))
 			.orElseThrow(() -> notFound(productIdOrSlug));
 		List<ProductImage> productImages = product.getImages();
 		Map<UUID, String> urls = this.images

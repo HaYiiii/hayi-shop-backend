@@ -87,8 +87,10 @@ class PublicMenuController implements PublicMenuApi {
 	}
 
 	@Override
-	public ResponseEntity<PublicProductDetailDto> getBranchProduct(UUID branchId, String productIdOrSlug) {
-		PublicMenuService.ProductDetail product = this.menus.product(branchId, productIdOrSlug);
+	public ResponseEntity<PublicProductDetailDto> getBranchProduct(UUID branchId, String productIdOrSlug,
+			OffsetDateTime at) {
+		PublicMenuService.ProductDetail product = this.menus.product(branchId, productIdOrSlug,
+				(at != null) ? at.toInstant() : null);
 		return ResponseEntity.ok()
 			.cacheControl(THIRTY_SECONDS)
 			.body(new PublicProductDetailDto(product.productId(), product.slug(), product.name(),

@@ -108,7 +108,9 @@ paths:
         `404 CATALOG_PRODUCT_NOT_FOUND`; Branch unknown or not `ACTIVE` → `404 BRANCH_NOT_FOUND`. Variant prices
         include the Branch price; option prices take the first of Branch → Product override → library price; items
         hidden on the Product do not appear. A default option that is out keeps `isDefaultSelected` (no silent
-        substitute, Decision F). `Cache-Control: public, max-age=30`.
+        substitute, Decision F). `availability` is evaluated at `at` (ISO instant, default now, `Asia/Ho_Chi_Minh`),
+        the same way as the menu: outside the selling schedule the Product and every Variant are
+        `OUTSIDE_SELLING_HOURS`, after `PAUSED` and `SOLD_OUT` (API 02 §2.4, AK2–AK3). `Cache-Control: public, max-age=30`.
       security: []
       parameters:
         - name: branchId
@@ -119,6 +121,11 @@ paths:
           in: path
           required: true
           schema: { type: string, maxLength: 160 }
+        - name: at
+          in: query
+          required: false
+          description: When the order would be fulfilled; malformed → `400`.
+          schema: { type: string, format: date-time }
       responses:
         '429': { $ref: '#/components/responses/RateLimited' }
         '200':
@@ -128,6 +135,11 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PublicProductDetail' }
+        '400':
+          description: '`VALIDATION_FAILED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
         '404':
           description: '`BRANCH_NOT_FOUND` or `CATALOG_PRODUCT_NOT_FOUND`'
           content:
