@@ -222,6 +222,32 @@ class SellingScheduleTest {
 		assertThat(availability(menu("?at=" + MONDAY_9AM), paused.id)).isEqualTo("PAUSED");
 	}
 
+	/** BE #132: the detail is evaluated at {@code at} like the menu (API 02 §2.4, AK2–AK3). */
+	@Test
+	void theDetailAtAnAskedTimeMatchesTheMenuAtThatTime() throws Exception {
+		Product breakfast = listed();
+		schedules(breakfast, "{\"startDate\": null, \"endDate\": null, \"windows\": "
+				+ "[{\"dayOfWeek\": null, \"start\": \"07:00\", \"end\": \"10:00\"}]}");
+
+		for (String at : List.of(MONDAY_9AM, "2030-01-07T03:00:00Z")) {
+			String detail = productDetail(breakfast.id + "?at=" + at);
+			assertThat(JsonPath.<String>read(detail, "$.availability")).as(at)
+				.isEqualTo(availability(menu("?at=" + at), breakfast.id));
+		}
+		String atTen = productDetail(breakfast.id + "?at=2030-01-07T03:00:00Z");
+		assertThat(JsonPath.<String>read(atTen, "$.availability")).isEqualTo("OUTSIDE_SELLING_HOURS");
+		assertThat(JsonPath.<List<String>>read(atTen, "$.variants[*].availability"))
+			.containsOnly("OUTSIDE_SELLING_HOURS");
+		assertThat(JsonPath.<String>read(productDetail(breakfast.id + "?at=" + MONDAY_9AM), "$.availability"))
+			.isEqualTo("AVAILABLE");
+
+		MockHttpServletResponse malformed = this.mvc
+			.perform(get("/api/public/v1/branches/" + this.branch + "/products/" + breakfast.id + "?at=tomorrow"))
+			.andReturn()
+			.getResponse();
+		assertProblem(malformed, 400, "VALIDATION_FAILED");
+	}
+
 	@Test
 	void theDetailStopsEverySizeOutsideHoursAndSummarisesTheSchedules() throws Exception {
 		this.clock.freeze();
