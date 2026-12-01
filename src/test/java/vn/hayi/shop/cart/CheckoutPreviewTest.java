@@ -131,6 +131,8 @@ class CheckoutPreviewTest {
 
 	boolean dayOpen = true;
 
+	boolean pickupEnabled = true;
+
 	String horizonViolation;
 
 	UUID branch;
@@ -243,6 +245,22 @@ class CheckoutPreviewTest {
 		assertThat(notASlot.getStatus()).as(notASlot.getContentAsString()).isEqualTo(400);
 	}
 
+	/** Review of #128: a Branch without PICKUP is not a closed date; only horizon violations become issues. */
+	@Test
+	void pickupTurnedOffIsNotAvailableAndAnUnexpectedSlotViolationIsNotHidden() throws Exception {
+		add(1);
+
+		this.pickupEnabled = false;
+		this.dayOpen = false;
+		assertBlockedBy(preview(scheduled("09:30")), "FULFILLMENT_TYPE_NOT_AVAILABLE");
+		this.pickupEnabled = true;
+		this.dayOpen = true;
+		this.horizonViolation = "BELOW_ONE";
+		MockHttpServletResponse unexpected = preview(scheduled("09:30"));
+		assertThat(unexpected.getStatus()).as(unexpected.getContentAsString()).isEqualTo(400);
+		assertThat(JsonPath.<String>read(unexpected.getContentAsString(), "$.code")).isEqualTo("VALIDATION_FAILED");
+	}
+
 	@Test
 	void theFingerprintStaysForTheSameCartAndInputAndChangesWithAnyOfThem() throws Exception {
 		add(1);
@@ -334,7 +352,8 @@ class CheckoutPreviewTest {
 		List<PickupSlot> day = this.dayOpen
 				? List.of(new PickupSlot(LocalTime.of(9, 30), LocalTime.of(10, 0), this.slotStatus, 10, null, 0, 0))
 				: List.of();
-		return new SlotCalendar(query.branchId(), List.of(new SlotDay(query.fromDate(), this.dayOpen, day)));
+		return new SlotCalendar(query.branchId(), List.of(new SlotDay(query.fromDate(), this.dayOpen, day)),
+				this.pickupEnabled);
 	}
 
 	// --- helpers --------------------------------------------------------------------------------------------------

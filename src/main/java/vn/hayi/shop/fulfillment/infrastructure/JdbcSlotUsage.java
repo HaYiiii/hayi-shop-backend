@@ -1,11 +1,15 @@
 package vn.hayi.shop.fulfillment.infrastructure;
 
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneOffset;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -18,6 +22,7 @@ import vn.hayi.shop.fulfillment.domain.SlotUsage;
 import vn.hayi.shop.fulfillment.domain.TimeWindow;
 import vn.hayi.shop.fulfillment.domain.UsedCapacity;
 import vn.hayi.shop.platform.persistence.UuidBinary;
+import vn.hayi.shop.shared.id.UuidV7;
 
 /**
  * Reads {@code ful_slot_capacity} with plain SQL, as counters are (SOURCE-STRUCTURE §2.6). Times are read as text so
@@ -74,6 +79,50 @@ class JdbcSlotUsage implements SlotUsage {
 			})
 			.list();
 		return used;
+	}
+
+	@Override
+	public Optional<UUID> claim(UUID branchId, FulfillmentType type, LocalDate date, TimeWindow slot, int items,
+			Integer maxOrders, Integer maxItems, UUID orderId, Instant now) {
+		LocalDateTime at = LocalDateTime.ofInstant(now, ZoneOffset.UTC);
+		byte[] branch = UuidBinary.toBytes(branchId);
+		String start = slot.start().toString();
+		this.jdbc.sql("""
+				INSERT INTO ful_slot_capacity (id, branch_id, fulfillment_type, slot_date, slot_start_time, slot_end_time,
+				  used_orders, used_items, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)
+				ON DUPLICATE KEY UPDATE id = id
+				""")
+			.params(UuidBinary.toBytes(UuidV7.generate()), branch, type.name(), date, start, slot.end().toString(), at)
+			.update();
+		int claimed = this.jdbc.sql("""
+				UPDATE ful_slot_capacity
+				SET used_orders = used_orders + 1, used_items = used_items + ?, updated_at = ?, version = version + 1
+				WHERE branch_id = ? AND fulfillment_type = ? AND slot_date = ? AND slot_start_time = ?
+				  AND (? IS NULL OR used_orders + 1 <= ?)
+				  AND (? IS NULL OR used_items + ? <= ?)
+				""")
+			.params(items, at, branch, type.name(), date, start, maxOrders, maxOrders, maxItems, items, maxItems)
+			.update();
+		if (claimed == 0) {
+			return Optional.empty();
+		}
+		byte[] capacityId = this.jdbc.sql("""
+				SELECT id FROM ful_slot_capacity
+				WHERE branch_id = ? AND fulfillment_type = ? AND slot_date = ? AND slot_start_time = ?
+				""")
+			.params(branch, type.name(), date, start)
+			.query(byte[].class)
+			.single();
+		UUID claimId = UuidV7.generate();
+		this.jdbc.sql("""
+				INSERT INTO ful_capacity_claim (id, slot_capacity_id, order_id, orders_count, items_count, status,
+				  claimed_at)
+				VALUES (?, ?, ?, 1, ?, 'ACTIVE', ?)
+				""")
+			.params(UuidBinary.toBytes(claimId), capacityId, UuidBinary.toBytes(orderId), items, at)
+			.update();
+		return Optional.of(claimId);
 	}
 
 	@Override

@@ -53,6 +53,9 @@ public class Cart {
 
 	private String couponCode;
 
+	/** The Order placed from this Cart, once {@code CONVERTED} (Cart & Pricing §6.10, Decision BA4). */
+	private UUID convertedOrderId;
+
 	@Column(updatable = false)
 	private Instant createdAt;
 
@@ -212,6 +215,21 @@ public class Cart {
 
 	/** The outcome of {@link #edit}: {@code cartItemId} is the item that remains. */
 	public record Edited(UUID cartItemId, boolean merged) {
+	}
+
+	/**
+	 * {@code ACTIVE → CONVERTED} after the Order placed from this Cart committed (Decision BA4). Idempotent: a Cart that
+	 * is no longer {@code ACTIVE} is left alone.
+	 * @return whether the Cart changed
+	 */
+	public boolean convert(UUID orderId, Instant now) {
+		if (this.status != CartStatus.ACTIVE) {
+			return false;
+		}
+		this.status = CartStatus.CONVERTED;
+		this.convertedOrderId = orderId;
+		this.updatedAt = now;
+		return true;
 	}
 
 	public UUID getId() {

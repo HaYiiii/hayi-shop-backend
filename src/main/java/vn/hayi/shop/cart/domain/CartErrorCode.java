@@ -13,7 +13,9 @@ public enum CartErrorCode implements ErrorCode {
 	/** A new item when the Cart already holds {@link Cart#MAX_ITEMS}. */
 	CART_ITEM_LIMIT(ErrorKind.BUSINESS_RULE),
 	/** The item is not in the caller's Cart. */
-	CART_ITEM_NOT_FOUND(ErrorKind.NOT_FOUND);
+	CART_ITEM_NOT_FOUND(ErrorKind.NOT_FOUND),
+	/** Create Order: the Cart is not at the {@code cartVersion} the Customer previewed, or is gone (API 03 §3). */
+	CART_CHANGED(ErrorKind.CONFLICT);
 
 	private final ErrorKind kind;
 

@@ -35,4 +35,9 @@ public interface CartRepository extends Repository<Cart, UUID> {
 	@Query("select c from Cart c where c.customerId = :customerId and c.branchId = :branchId and c.status = vn.hayi.shop.cart.domain.CartStatus.ACTIVE")
 	Optional<Cart> findActiveLocked(UUID customerId, UUID branchId);
 
+	/** Locks one Cart by id whatever its status, for turning it {@code CONVERTED} (Decision BA4). */
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@Query("select c from Cart c where c.id = :id")
+	Optional<Cart> findByIdLocked(UUID id);
+
 }

@@ -1,4 +1,4 @@
-package vn.hayi.shop.cart.application;
+package vn.hayi.shop.cart.api;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -6,8 +6,9 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * A priced PICKUP checkout of one Cart (API 03 §2, Decision AZ): nothing is claimed or written. Discounts and the
- * delivery fee are always 0 in S4 (no Promotion until S11, PICKUP only).
+ * A priced PICKUP checkout of one Cart (API 03 §2, Decision AZ), the {@code CheckoutPricingResult}: the preview
+ * answers it, and Create Order (S5) prices again the same way. Discounts and the delivery fee are always 0 until S11
+ * (no Promotion, PICKUP only).
  */
 public record CheckoutPreview(PricingResult pricingResult, String fingerprint, long cartVersion, List<Line> lines,
 		Totals totals, Fulfillment fulfillment, Recipient recipient, PaymentOption payment,
@@ -61,6 +62,17 @@ public record CheckoutPreview(PricingResult pricingResult, String fingerprint, l
 	}
 
 	public record Recipient(String name, String phone) {
+	}
+
+	/**
+	 * The checkout input, already checked by the web layer.
+	 * @param scheduled {@code SCHEDULED} timing, with {@code requestedDate} and {@code slotStart}; {@code false} for
+	 * {@code ASAP}, which is not offered yet
+	 * @param recipient the phone in E.164; {@code null} for the profile's
+	 * @param paymentMethod {@code null} for {@code PAY_AT_STORE}
+	 */
+	public record Request(boolean scheduled, LocalDate requestedDate, LocalTime slotStart, Recipient recipient,
+			String paymentMethod) {
 	}
 
 	public record PaymentOption(String method, String prepaymentRequirement, long requiredPrepaymentAmount,

@@ -82,15 +82,16 @@ class SlotResolver implements PickupSlots {
 		int dayCount = (query.days() != null) ? query.days()
 				: Math.min(SlotQuery.DEFAULT_DAYS, settings.maxAdvanceDays());
 		List<SlotDay> days = new ArrayList<>();
+		boolean enabled = config.isPresent() && settings.enabled();
 		if (query.days() == null && dayCount == 0 && !from.isBefore(today)) {
 			// No bookable day at all (maxAdvanceDays = 0) and none asked for explicitly (Decision T1).
-			return new SlotCalendar(query.branchId(), days);
+			return new SlotCalendar(query.branchId(), days, enabled);
 		}
 		LocalDate to = from.plusDays(dayCount - 1L);
 		checkHorizon(from, dayCount, to, today, settings.maxAdvanceDays());
-		if (config.isEmpty() || !settings.enabled()) {
+		if (!enabled) {
 			from.datesUntil(to.plusDays(1)).forEach(date -> days.add(new SlotDay(date, false, List.of())));
-			return new SlotCalendar(query.branchId(), days);
+			return new SlotCalendar(query.branchId(), days, false);
 		}
 		Map<SlotKey, UsedCapacity> used = this.usage.between(query.branchId(), FulfillmentType.PICKUP, from, to);
 		int lead = (query.orderType() == OrderType.GROUP && settings.groupOrderMinLeadMinutes() != null)

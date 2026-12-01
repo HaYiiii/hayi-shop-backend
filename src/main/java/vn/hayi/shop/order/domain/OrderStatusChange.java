@@ -1,0 +1,70 @@
+package vn.hayi.shop.order.domain;
+
+import java.time.Instant;
+import java.util.UUID;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
+import vn.hayi.shop.shared.id.UuidV7;
+
+/** One step of the Order timeline (ERD 07 {@code ord_order_status_history}, API 04 §1 {@code timeline}). */
+@Entity
+@Table(name = "ord_order_status_history")
+public class OrderStatusChange {
+
+	@Id
+	private UUID id;
+
+	@Enumerated(EnumType.STRING)
+	private OrderStatus fromStatus;
+
+	@Enumerated(EnumType.STRING)
+	private OrderStatus toStatus;
+
+	private String command;
+
+	private String actorType;
+
+	private UUID actorUserId;
+
+	private String actorPersona;
+
+	private String reason;
+
+	@Column(name = "is_privileged")
+	private boolean privileged;
+
+	private Instant occurredAt;
+
+	protected OrderStatusChange() {
+	}
+
+	static OrderStatusChange byUser(OrderStatus from, OrderStatus to, String command, UUID userId, String persona,
+			String reason, Instant now) {
+		OrderStatusChange change = new OrderStatusChange();
+		change.id = UuidV7.generate();
+		change.fromStatus = from;
+		change.toStatus = to;
+		change.command = command;
+		change.actorType = "USER";
+		change.actorUserId = userId;
+		change.actorPersona = persona;
+		change.reason = reason;
+		change.occurredAt = now;
+		return change;
+	}
+
+	public OrderStatus getToStatus() {
+		return this.toStatus;
+	}
+
+	public Instant getOccurredAt() {
+		return this.occurredAt;
+	}
+
+}

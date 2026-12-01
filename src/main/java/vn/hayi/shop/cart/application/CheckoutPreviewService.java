@@ -1,30 +1,28 @@
 package vn.hayi.shop.cart.application;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.LocalTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import vn.hayi.shop.cart.application.CheckoutPreview.Issue;
-import vn.hayi.shop.cart.application.CheckoutPreview.Line;
-import vn.hayi.shop.cart.application.CheckoutPreview.PaymentOption;
-import vn.hayi.shop.cart.application.CheckoutPreview.PriceChange;
-import vn.hayi.shop.cart.application.CheckoutPreview.PricingResult;
-import vn.hayi.shop.cart.application.CheckoutPreview.Recipient;
-import vn.hayi.shop.cart.application.CheckoutPreview.Severity;
+import vn.hayi.shop.cart.api.CheckoutPreview;
+import vn.hayi.shop.cart.api.CheckoutPreview.Issue;
+import vn.hayi.shop.cart.api.CheckoutPreview.Line;
+import vn.hayi.shop.cart.api.CheckoutPreview.PaymentOption;
+import vn.hayi.shop.cart.api.CheckoutPreview.PriceChange;
+import vn.hayi.shop.cart.api.CheckoutPreview.PricingResult;
+import vn.hayi.shop.cart.api.CheckoutPreview.Recipient;
+import vn.hayi.shop.cart.api.CheckoutPreview.Request;
+import vn.hayi.shop.cart.api.CheckoutPreview.Severity;
 import vn.hayi.shop.cart.domain.Cart;
 import vn.hayi.shop.cart.domain.CartItem;
 import vn.hayi.shop.cart.domain.CartItemOption;
@@ -37,17 +35,20 @@ import vn.hayi.shop.customer.api.CustomerProfiles;
 import vn.hayi.shop.fulfillment.api.OrderType;
 import vn.hayi.shop.fulfillment.api.PickupSlot;
 import vn.hayi.shop.fulfillment.api.PickupSlots;
+import vn.hayi.shop.fulfillment.api.SlotCalendar;
 import vn.hayi.shop.fulfillment.api.SlotDay;
 import vn.hayi.shop.fulfillment.api.SlotQuery;
 import vn.hayi.shop.identity.api.CustomerContacts;
 import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.shared.error.RuleViolationsException;
+import vn.hayi.shop.shared.hash.Fingerprint;
 import vn.hayi.shop.shared.time.BranchTime;
 
 /**
- * Checkout preview of the caller's Cart for a PICKUP order (Cart & Pricing §6.4–§6.7, API 03 §2, Decision AZ).
- * Everything is recomputed from the Cart; no slot is claimed and nothing is written.
+ * Checkout pricing of the caller's Cart for a PICKUP order (Cart & Pricing §6.4–§6.7, API 03 §2, Decision AZ). The
+ * preview and Create Order (S5) price the same way, through {@link #evaluate}: everything is recomputed from the
+ * Cart, no slot is claimed and nothing is written.
  */
 @Service
 public class CheckoutPreviewService {
@@ -82,10 +83,24 @@ public class CheckoutPreviewService {
 	 */
 	@Transactional(readOnly = true)
 	public CheckoutPreview preview(UUID userId, UUID branchId, Request request) {
-		CustomerProfiles.Summary profile = this.customers.findByUser(userId)
+		CustomerProfiles.Summary profile = profile(userId);
+		Cart cart = this.carts.findActive(profile.customerId(), branchId).orElse(null);
+		return evaluate(userId, profile, branchId, cart, request).preview();
+	}
+
+	/** The Customer profile of {@code userId}, else {@code CUSTOMER_PROFILE_NOT_FOUND}. */
+	CustomerProfiles.Summary profile(UUID userId) {
+		return this.customers.findByUser(userId)
 			.orElseThrow(() -> new DomainException(CustomerErrorCode.CUSTOMER_PROFILE_NOT_FOUND,
 					"User " + userId + " has no Customer profile"));
-		Cart cart = this.carts.findActive(profile.customerId(), branchId).orElse(null);
+	}
+
+	/** A priced checkout, with what the Catalog resolved for each item (for the Order's snapshot). */
+	record Evaluation(CheckoutPreview preview, Map<UUID, ResolvedLine> resolved, List<CartItem> items) {
+	}
+
+	/** Prices {@code cart} (or no Cart) for {@code request}; the caller decides how the Cart was loaded. */
+	Evaluation evaluate(UUID userId, CustomerProfiles.Summary profile, UUID branchId, Cart cart, Request request) {
 		List<CartItem> items = (cart != null) ? cart.getItems() : List.of();
 		int itemCount = items.stream().mapToInt(CartItem::getQuantity).sum();
 		List<Issue> issues = new ArrayList<>();
@@ -97,16 +112,19 @@ public class CheckoutPreviewService {
 		Instant at = request.scheduled()
 				? ZonedDateTime.of(request.requestedDate(), request.slotStart(), BranchTime.DEFAULT_ZONE).toInstant()
 				: null;
-		Map<String, ResolvedLine> resolved = new HashMap<>();
+		Map<UUID, ResolvedLine> resolved = new HashMap<>();
+		Map<String, ResolvedLine> byRef = new HashMap<>();
 		this.resolver.resolve(branchId, items.stream().map(CheckoutPreviewService::selection).toList(), at)
 			.lines()
-			.forEach(line -> resolved.put(line.ref(), line));
+			.forEach(line -> byRef.put(line.ref(), line));
 		List<Line> lines = new ArrayList<>();
 		List<Issue> lineIssues = new ArrayList<>();
 		for (CartItem item : items) {
-			Line line = line(item, resolved.get(item.getId().toString()));
-			lines.add(line);
-			lineIssues.addAll(line.issues());
+			ResolvedLine line = byRef.get(item.getId().toString());
+			resolved.put(item.getId(), line);
+			Line priced = line(item, line);
+			lines.add(priced);
+			lineIssues.addAll(priced.issues());
 		}
 		issues.addAll(lineIssues);
 
@@ -134,19 +152,8 @@ public class CheckoutPreviewService {
 		long cartVersion = (cart != null) ? cart.getVersion() : 0;
 		String fingerprint = fingerprint((cart != null) ? cart.getId() : null, cartVersion, lines, totals, fulfillment,
 				recipient, method, issues);
-		return new CheckoutPreview(result, fingerprint, cartVersion, lines, totals, fulfillment, recipient, payment,
-				List.of(payAtStore), issues);
-	}
-
-	/**
-	 * The checkout input.
-	 * @param scheduled {@code SCHEDULED} timing, with {@code requestedDate} and {@code slotStart}; {@code false} for
-	 * {@code ASAP}, which S4 does not offer
-	 * @param recipient already checked, the phone in E.164; {@code null} for the profile's
-	 * @param paymentMethod {@code null} for {@code PAY_AT_STORE}
-	 */
-	public record Request(boolean scheduled, LocalDate requestedDate, LocalTime slotStart, Recipient recipient,
-			String paymentMethod) {
+		return new Evaluation(new CheckoutPreview(result, fingerprint, cartVersion, lines, totals, fulfillment,
+				recipient, payment, List.of(payAtStore), issues), resolved, items);
 	}
 
 	private CheckoutPreview.Fulfillment fulfillment(UUID branchId, Request request, int itemCount, List<Issue> issues) {
@@ -155,18 +162,28 @@ public class CheckoutPreviewService {
 			return new CheckoutPreview.Fulfillment(false, null, null, null);
 		}
 		LocalDate date = request.requestedDate();
-		SlotDay day;
+		SlotCalendar calendar;
 		try {
-			day = this.slots
-				.resolve(new SlotQuery(branchId, date, 1, OrderType.INDIVIDUAL, (itemCount > 0) ? itemCount : null))
-				.days()
-				.getFirst();
+			calendar = this.slots
+				.resolve(new SlotQuery(branchId, date, 1, OrderType.INDIVIDUAL, (itemCount > 0) ? itemCount : null));
 		}
 		catch (RuleViolationsException ex) {
-			boolean past = ex.violations().stream().anyMatch(violation -> "DATE_IN_PAST".equals(violation.code()));
-			issues.add(new Issue(past ? "SLOT_CUTOFF_PASSED" : "BEYOND_ADVANCE_HORIZON", Severity.BLOCKING, null));
+			// Only the two horizon violations are the Customer's to fix; anything else is a bug (review of #128).
+			Set<String> codes = Set.copyOf(ex.violations().stream().map(RuleViolationsException.Violation::code).toList());
+			String code = codes.contains("DATE_IN_PAST") ? "SLOT_CUTOFF_PASSED"
+					: codes.contains("BEYOND_HORIZON") ? "BEYOND_ADVANCE_HORIZON" : null;
+			if (code == null) {
+				throw ex;
+			}
+			issues.add(new Issue(code, Severity.BLOCKING, null));
 			return new CheckoutPreview.Fulfillment(false, date, request.slotStart(), null);
 		}
+		if (!calendar.pickupEnabled()) {
+			// The Branch does not offer PICKUP at all, rather than being closed that day (review of #128).
+			issues.add(new Issue("FULFILLMENT_TYPE_NOT_AVAILABLE", Severity.BLOCKING, null));
+			return new CheckoutPreview.Fulfillment(false, date, request.slotStart(), null);
+		}
+		SlotDay day = calendar.days().getFirst();
 		if (!day.open()) {
 			issues.add(new Issue("BRANCH_CLOSED_ON_DATE", Severity.BLOCKING, null));
 			return new CheckoutPreview.Fulfillment(false, date, request.slotStart(), null);
@@ -211,34 +228,36 @@ public class CheckoutPreviewService {
 				item.getOptions().stream().map(CartItemOption::optionItemId).toList(), item.getQuantity());
 	}
 
-	/** SHA-256 hex of everything the Customer agrees to (Decision AZ5), in a fixed order. */
+	/**
+	 * SHA-256 of everything the Customer agrees to (Decision AZ5), in a fixed order, every field length-prefixed so a
+	 * recipient name with {@code |} or a newline cannot collide (review of #128).
+	 */
 	private static String fingerprint(UUID cartId, long cartVersion, List<Line> lines, CheckoutPreview.Totals totals,
 			CheckoutPreview.Fulfillment fulfillment, Recipient recipient, String method, List<Issue> issues) {
-		StringBuilder text = new StringBuilder("checkout-v1\n");
-		text.append("cart|").append(cartId).append('|').append(cartVersion).append('\n');
+		Fingerprint fingerprint = Fingerprint.of("checkout-v2").add(cartId).add(cartVersion).add(lines.size());
 		for (Line line : lines) {
-			text.append("line|").append(line.cartItemId()).append('|').append(line.quantity()).append('|')
-				.append(line.unitPrice()).append('|').append(line.previousUnitPrice()).append('|')
-				.append(String.join(",", line.issues().stream().map(Issue::code).toList())).append('\n');
+			fingerprint.add(line.cartItemId())
+				.add(line.quantity())
+				.add(line.unitPrice())
+				.add(line.previousUnitPrice())
+				.add(line.issues().size());
+			line.issues().forEach(issue -> fingerprint.add(issue.code()));
 		}
-		text.append("totals|").append(totals.grossProductSubtotal()).append('|').append(totals.productDiscountTotal())
-			.append('|').append(totals.orderDiscountTotal()).append('|').append(totals.deliveryFee()).append('|')
-			.append(totals.deliveryDiscountTotal()).append('|').append(totals.grandTotal()).append('\n');
-		text.append("fulfillment|").append(fulfillment.requestedDate()).append('|').append(fulfillment.slotStart())
-			.append('|').append(fulfillment.ok() ? "OK" : "BLOCKED").append('\n');
-		text.append("recipient|").append(recipient.name()).append('|').append(recipient.phone()).append('\n');
-		text.append("payment|").append(method).append('\n');
-		for (Issue issue : issues) {
-			text.append("issue|").append(issue.code()).append('|').append(issue.severity()).append('|')
-				.append(issue.cartItemId()).append('\n');
-		}
-		try {
-			return HexFormat.of()
-				.formatHex(MessageDigest.getInstance("SHA-256").digest(text.toString().getBytes(StandardCharsets.UTF_8)));
-		}
-		catch (NoSuchAlgorithmException ex) {
-			throw new IllegalStateException("SHA-256 is always available", ex);
-		}
+		fingerprint.add(totals.grossProductSubtotal())
+			.add(totals.productDiscountTotal())
+			.add(totals.orderDiscountTotal())
+			.add(totals.deliveryFee())
+			.add(totals.deliveryDiscountTotal())
+			.add(totals.grandTotal())
+			.add(fulfillment.requestedDate())
+			.add(fulfillment.slotStart())
+			.add(fulfillment.ok() ? "OK" : "BLOCKED")
+			.add(recipient.name())
+			.add(recipient.phone())
+			.add(method)
+			.add(issues.size());
+		issues.forEach(issue -> fingerprint.add(issue.code()).add(issue.severity()).add(issue.cartItemId()));
+		return fingerprint.sha256Hex();
 	}
 
 }
