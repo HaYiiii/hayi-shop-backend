@@ -87,6 +87,23 @@ public class Payment {
 		return payment;
 	}
 
+	/**
+	 * The Order was cancelled before anything was collected: {@code CANCELLED} (Payment §9.6). Already cancelled →
+	 * nothing changes.
+	 * @throws IllegalStateException when money was collected: that needs a Refund (Decision G6, S8)
+	 */
+	public void cancelUncollected(Instant now) {
+		if (this.settlementStatus == SettlementStatus.CANCELLED) {
+			return;
+		}
+		if (this.paidAmount > 0) {
+			throw new IllegalStateException("Payment " + this.id + " collected money; a Refund is needed (S8)");
+		}
+		this.settlementStatus = SettlementStatus.CANCELLED;
+		this.cancelledAt = now;
+		this.updatedAt = now;
+	}
+
 	public UUID getId() {
 		return this.id;
 	}

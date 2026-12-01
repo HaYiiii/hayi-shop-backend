@@ -33,4 +33,11 @@ class PaymentObligationService implements PaymentObligations {
 				payment.getSettlementStatus().name(), payment.getRequiredPrepaymentAmount(), payment.getPaymentDueAt());
 	}
 
+	@Override
+	@Transactional(propagation = Propagation.MANDATORY)
+	public void cancelForOrder(UUID orderId) {
+		this.payments.findByOrderId(orderId)
+			.ifPresent(payment -> payment.cancelUncollected(this.clock.instant()));
+	}
+
 }

@@ -99,6 +99,16 @@ public class Order implements Persistable<UUID> {
 	/** Decision BA1: slot start − the PICKUP cancel cutoff, fixed at creation; {@code null} = no cutoff. */
 	private Instant selfCancelDeadline;
 
+	private Instant cancelledAt;
+
+	private String cancelReasonCode;
+
+	private String cancelReasonText;
+
+	private String cancelledByActorType;
+
+	private UUID cancelledByUserId;
+
 	private int currentRevisionNo;
 
 	private Instant placedAt;
@@ -188,6 +198,31 @@ public class Order implements Persistable<UUID> {
 			case CONFIRMED -> this.selfCancelDeadline == null || now.isBefore(this.selfCancelDeadline);
 			default -> false;
 		};
+	}
+
+	/**
+	 * The Customer cancels the whole order (Order §7.6, Decision BA2): only while {@link #selfCancellable(Instant)};
+	 * the reason goes on the Order and its timeline step. Releasing the slot and the Payment is the caller's (T5).
+	 * @param reasonCode {@code CHANGED_MIND} or {@code OTHER}
+	 * @param reasonText optional, at most 500 characters
+	 * @throws DomainException {@code ORDER_SELF_CANCEL_NOT_ALLOWED} once it is too late or already cancelled
+	 */
+	public void cancelByCustomer(String reasonCode, String reasonText, UUID userId, Instant now) {
+		if (!selfCancellable(now)) {
+			throw new DomainException(OrderErrorCode.ORDER_SELF_CANCEL_NOT_ALLOWED,
+					"Order " + this.id + " is " + this.status + " and can no longer be cancelled by the Customer");
+		}
+		OrderStatus from = this.status;
+		this.status = OrderStatus.CANCELLED;
+		this.cancelledAt = now;
+		this.cancelReasonCode = reasonCode;
+		this.cancelReasonText = reasonText;
+		this.cancelledByActorType = "USER";
+		this.cancelledByUserId = userId;
+		this.updatedAt = now;
+		// The step keeps the code; the free text (≤ 500) is on the Order, the history column has no room for both.
+		this.timeline.add(
+				OrderStatusChange.byUser(from, OrderStatus.CANCELLED, "CancelOrder", userId, "CUSTOMER", reasonCode, now));
 	}
 
 	@Override

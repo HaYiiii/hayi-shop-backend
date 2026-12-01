@@ -126,6 +126,36 @@ class JdbcSlotUsage implements SlotUsage {
 	}
 
 	@Override
+	public boolean release(UUID orderId, String reason, Instant now) {
+		LocalDateTime at = LocalDateTime.ofInstant(now, ZoneOffset.UTC);
+		byte[] order = UuidBinary.toBytes(orderId);
+		List<Map<String, Object>> active = this.jdbc.sql("""
+				SELECT id, slot_capacity_id, orders_count, items_count FROM ful_capacity_claim
+				WHERE order_id = ? AND status = 'ACTIVE'
+				FOR UPDATE
+				""").params(order).query().listOfRows();
+		if (active.isEmpty()) {
+			return false;
+		}
+		Map<String, Object> claim = active.getFirst();
+		int released = this.jdbc.sql("""
+				UPDATE ful_capacity_claim SET status = 'RELEASED', released_at = ?, release_reason = ?
+				WHERE id = ? AND status = 'ACTIVE'
+				""").params(at, reason, claim.get("id")).update();
+		if (released == 0) {
+			return false;
+		}
+		this.jdbc.sql("""
+				UPDATE ful_slot_capacity
+				SET used_orders = used_orders - ?, used_items = used_items - ?, updated_at = ?, version = version + 1
+				WHERE id = ?
+				""")
+			.params(claim.get("orders_count"), claim.get("items_count"), at, claim.get("slot_capacity_id"))
+			.update();
+		return true;
+	}
+
+	@Override
 	public List<ClaimedSlot> claimedFrom(UUID branchId, FulfillmentType type, LocalDate from) {
 		return this.jdbc.sql("""
 				SELECT slot_date, CAST(slot_start_time AS CHAR) AS slot_start, CAST(slot_end_time AS CHAR) AS slot_end,

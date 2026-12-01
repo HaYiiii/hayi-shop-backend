@@ -17,6 +17,13 @@ public interface PaymentObligations {
 	PaymentSummary openPayAtStore(UUID orderId, UUID branchId, UUID payerCustomerId, long payableAmount);
 
 	/**
+	 * The Order was cancelled (AGGREGATE-MAP T5): a Payment with nothing collected becomes {@code CANCELLED}, in the
+	 * caller's transaction. A Payment that collected money needs a Refund (Decision G6, S8); until then it is refused.
+	 * @throws IllegalStateException when money was collected
+	 */
+	void cancelForOrder(UUID orderId);
+
+	/**
 	 * What a Customer sees of a Payment (API 03 §3).
 	 * @param paymentDueAt {@code null} for {@code PAY_AT_STORE}
 	 */
