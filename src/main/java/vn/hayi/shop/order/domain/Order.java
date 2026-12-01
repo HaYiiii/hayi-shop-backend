@@ -246,6 +246,11 @@ public class Order implements Persistable<UUID> {
 		return this.fulfillmentTiming;
 	}
 
+	/** The slot claim of Create Order, given back on cancellation (T5). */
+	public UUID getCapacityClaimId() {
+		return this.capacityClaimId;
+	}
+
 	public String getCustomerNote() {
 		return this.customerNote;
 	}

@@ -19,12 +19,13 @@ public interface SlotClaims {
 	SlotClaim claim(UUID branchId, LocalDate date, LocalTime slotStart, int items, UUID orderId);
 
 	/**
-	 * Gives back the Order's active claim when it is cancelled (AGGREGATE-MAP T5): the claim becomes
-	 * {@code RELEASED} and the slot counter goes down by what it held, in the caller's transaction. Releasing twice
-	 * changes nothing the second time.
+	 * Gives back the Order's claim when it is cancelled (AGGREGATE-MAP T5): the claim becomes {@code RELEASED} and
+	 * the slot counter goes down by what it held, in the caller's transaction. Releasing twice changes nothing the
+	 * second time.
+	 * @param claimId the {@link SlotClaim#claimId()} the Order kept
 	 * @return whether a claim was released
 	 */
-	boolean releaseForCancellation(UUID orderId);
+	boolean releaseForCancellation(UUID claimId, UUID orderId);
 
 	/**
 	 * @param claimId the {@code ful_capacity_claim} row, for the Order to keep

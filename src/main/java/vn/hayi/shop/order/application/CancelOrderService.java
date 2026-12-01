@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import vn.hayi.shop.audit.api.AuditEntry;
@@ -64,10 +65,10 @@ public class CancelOrderService {
 	 * @throws DomainException {@code ORDER_NOT_FOUND} when unknown or another Customer's,
 	 * {@code ORDER_SELF_CANCEL_NOT_ALLOWED} when too late, {@code VERSION_CONFLICT} on a stale {@code If-Match}
 	 */
-	@Transactional
+	@Transactional(isolation = Isolation.READ_COMMITTED) // like T1: no gap locks on the slot claim (PR #135 review)
 	public void cancel(UUID userId, UUID orderId, ExpectedVersion expected, String reasonCode, String reasonText) {
 		Order order = this.customers.findByUser(userId)
-			.flatMap(customer -> this.orders.findByIdAndCustomerId(orderId, customer.customerId()))
+			.flatMap(customer -> this.orders.lockByIdAndCustomerId(orderId, customer.customerId()))
 			.orElseThrow(() -> new DomainException(OrderErrorCode.ORDER_NOT_FOUND, "No Order " + orderId));
 		if (expected != null) {
 			expected.verify(order.getVersion());
@@ -75,9 +76,10 @@ public class CancelOrderService {
 		Instant now = this.clock.instant();
 		String from = order.getStatus().name();
 		order.cancelByCustomer(reasonCode, reasonText, userId, now);
-		// The version check runs here, before the slot and the Payment are touched.
+		// Lock order: Order row (above), then slot row, then claim row; Create Order takes slot then claim and only
+		// inserts its Order, so the two never wait on each other in a cycle.
 		this.orders.saveAndFlush(order);
-		this.slots.releaseForCancellation(orderId);
+		this.slots.releaseForCancellation(order.getCapacityClaimId(), orderId);
 		this.payments.cancelForOrder(orderId);
 		this.outbox.append(ORDER_CANCELLED, "order", "Order", orderId, new OrderCancelled(orderId,
 				order.getOrderCode(), order.getCustomerId(), order.getBranchId(), from, reasonCode, "CUSTOMER", now));

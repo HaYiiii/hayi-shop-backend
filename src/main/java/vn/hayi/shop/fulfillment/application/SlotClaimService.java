@@ -72,8 +72,8 @@ class SlotClaimService implements SlotClaims {
 
 	@Override
 	@Transactional(propagation = Propagation.MANDATORY)
-	public boolean releaseForCancellation(UUID orderId) {
-		return this.usage.release(orderId, "CANCELLED", this.clock.instant());
+	public boolean releaseForCancellation(UUID claimId, UUID orderId) {
+		return this.usage.release(claimId, orderId, "CANCELLED", this.clock.instant());
 	}
 
 	private static DomainException full(UUID branchId, LocalDate date, LocalTime slotStart) {

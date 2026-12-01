@@ -6,7 +6,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import jakarta.persistence.LockModeType;
+
 import org.springframework.data.domain.Limit;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 
@@ -19,6 +22,15 @@ public interface OrderRepository extends Repository<Order, UUID> {
 
 	/** The Order only when it is this Customer's (API README §3.2). */
 	Optional<Order> findByIdAndCustomerId(UUID id, UUID customerId);
+
+	/**
+	 * As {@link #findByIdAndCustomerId}, holding the row ({@code FOR UPDATE}) until the transaction ends, for a
+	 * command: a second command waits, then sees the first one's result. Without it, two cancels both took a shared
+	 * lock through the new timeline row's FK and then deadlocked on the Order update (PR #135).
+	 */
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@Query("select o from SalesOrder o where o.id = :id and o.customerId = :customerId")
+	Optional<Order> lockByIdAndCustomerId(UUID id, UUID customerId);
 
 	boolean existsByOrderCode(String orderCode);
 

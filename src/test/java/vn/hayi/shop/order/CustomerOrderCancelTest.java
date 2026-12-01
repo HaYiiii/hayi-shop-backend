@@ -6,8 +6,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
@@ -136,7 +140,117 @@ class CustomerOrderCancelTest extends CustomerOrderTestSupport {
 		assertThat(cancelled.getStatus()).as(cancelled.getContentAsString()).isEqualTo(200);
 	}
 
+	/** PR #135 review: a cancel and a create in the same slot at once must not deadlock each other. */
+	@Test
+	void aCancelAndACreateInTheSameSlotAtOnceBothSucceed() throws Exception {
+		Customer other = signIn("Minh");
+		long items = 0;
+		for (int round = 0; round < 3; round++) {
+			String mine = placeOrder(this.customer, this.branch, 2);
+			add(other, this.branch, 1);
+			String theirs = order(this.branch, preview(other, this.branch), null);
+			CountDownLatch start = new CountDownLatch(1);
+
+			CompletableFuture<MockHttpServletResponse> cancelling = CompletableFuture.supplyAsync(() -> {
+				await(start);
+				return unchecked(() -> cancel(this.customer, mine, "{\"reasonCode\": \"CHANGED_MIND\"}", null));
+			});
+			CompletableFuture<MockHttpServletResponse> creating = CompletableFuture.supplyAsync(() -> {
+				await(start);
+				return unchecked(() -> create(other, theirs, UUID.randomUUID()));
+			});
+			start.countDown();
+			MockHttpServletResponse cancelled = cancelling.get(30, TimeUnit.SECONDS);
+			MockHttpServletResponse created = creating.get(30, TimeUnit.SECONDS);
+
+			assertThat(cancelled.getStatus()).as("round %d: %s", round, cancelled.getContentAsString()).isEqualTo(200);
+			assertThat(created.getStatus()).as("round %d: %s", round, created.getContentAsString()).isEqualTo(201);
+			items += 1;
+			assertThat(slotUsage(this.branch)).as("round %d: only the new orders hold places", round)
+				.containsExactly((long) round + 1, items);
+		}
+	}
+
+	@Test
+	void twoCancelsAtOnceCancelOnceAndReleaseOnce() throws Exception {
+		for (int round = 0; round < 3; round++) {
+			String orderId = placeOrder(this.customer, this.branch, 2);
+			CountDownLatch start = new CountDownLatch(1);
+			List<CompletableFuture<MockHttpServletResponse>> both = List.of(1, 2)
+				.stream()
+				.map(i -> CompletableFuture.supplyAsync(() -> {
+					await(start);
+					return unchecked(() -> cancel(this.customer, orderId, "{\"reasonCode\": \"CHANGED_MIND\"}", null));
+				}))
+				.toList();
+			start.countDown();
+			List<MockHttpServletResponse> responses = new ArrayList<>();
+			for (CompletableFuture<MockHttpServletResponse> future : both) {
+				responses.add(future.get(30, TimeUnit.SECONDS));
+			}
+
+			assertThat(responses).as("round %d", round)
+				.extracting(MockHttpServletResponse::getStatus)
+				.containsExactlyInAnyOrder(200, 409);
+			MockHttpServletResponse loser = responses.stream()
+				.filter(response -> response.getStatus() == 409)
+				.findFirst()
+				.orElseThrow();
+			assertThat(JsonPath.<String>read(loser.getContentAsString(), "$.code")).as("waits, then sees CANCELLED")
+				.isEqualTo("ORDER_SELF_CANCEL_NOT_ALLOWED");
+			assertThat(slotUsage(this.branch)).as("round %d: released exactly once", round).containsExactly(0L, 0L);
+		}
+	}
+
+	@Test
+	void theSameIdempotencyKeyReplaysTheCancel() throws Exception {
+		String orderId = placeOrder(this.customer, this.branch, 1);
+		UUID key = UUID.randomUUID();
+
+		MockHttpServletResponse first = perform(this.customer, cancelRequest(orderId, "{\"reasonCode\": \"OTHER\"}")
+			.header("Idempotency-Key", key.toString()));
+		MockHttpServletResponse second = perform(this.customer, cancelRequest(orderId, "{\"reasonCode\": \"OTHER\"}")
+			.header("Idempotency-Key", key.toString()));
+
+		assertThat(first.getStatus()).as(first.getContentAsString()).isEqualTo(200);
+		assertThat(second.getStatus()).as(second.getContentAsString()).isEqualTo(200);
+		assertThat(second.getHeader("Idempotent-Replayed")).isEqualTo("true");
+		assertThat(second.getHeader("ETag")).isEqualTo(first.getHeader("ETag"));
+		assertThat(second.getContentAsString()).isEqualTo(first.getContentAsString());
+		assertThat(count("SELECT COUNT(*) FROM aud_audit_log WHERE entity_id = UUID_TO_BIN(?)"
+				+ " AND action = 'ORDER_CANCEL'", orderId)).isEqualTo(1);
+	}
+
 	// --- helpers --------------------------------------------------------------------------------------------------
+
+	private MockHttpServletRequestBuilder cancelRequest(String orderId, String json) {
+		return post("/api/customer/v1/orders/" + orderId + "/cancel").contentType(MediaType.APPLICATION_JSON)
+			.content(json);
+	}
+
+	private interface Call {
+
+		MockHttpServletResponse run() throws Exception;
+
+	}
+
+	private static MockHttpServletResponse unchecked(Call call) {
+		try {
+			return call.run();
+		}
+		catch (Exception ex) {
+			throw new IllegalStateException(ex);
+		}
+	}
+
+	private static void await(CountDownLatch latch) {
+		try {
+			latch.await(10, TimeUnit.SECONDS);
+		}
+		catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+		}
+	}
 
 	private MockHttpServletResponse cancel(Customer customer, String orderId, String json, String ifMatch)
 			throws Exception {
