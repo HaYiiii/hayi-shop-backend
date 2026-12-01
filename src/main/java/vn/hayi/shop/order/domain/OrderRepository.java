@@ -1,8 +1,13 @@
 package vn.hayi.shop.order.domain;
 
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import org.springframework.data.domain.Limit;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 
 public interface OrderRepository extends Repository<Order, UUID> {
@@ -12,6 +17,27 @@ public interface OrderRepository extends Repository<Order, UUID> {
 
 	Optional<Order> findById(UUID id);
 
+	/** The Order only when it is this Customer's (API README §3.2). */
+	Optional<Order> findByIdAndCustomerId(UUID id, UUID customerId);
+
 	boolean existsByOrderCode(String orderCode);
+
+	/**
+	 * A Customer's Orders, newest {@code placedAt} first with the id breaking ties, strictly after the keyset position
+	 * ({@code beforePlacedAt}, {@code beforeId}) when one is given (API README §5); uses
+	 * {@code ix_ord_order__customer_placed}.
+	 * @param branchId {@code null} = every Branch
+	 */
+	@Query("""
+			select o from SalesOrder o
+			where o.customerId = :customerId
+			  and o.status in :statuses
+			  and (:branchId is null or o.branchId = :branchId)
+			  and (:beforePlacedAt is null or o.placedAt < :beforePlacedAt
+			       or (o.placedAt = :beforePlacedAt and o.id < :beforeId))
+			order by o.placedAt desc, o.id desc
+			""")
+	List<Order> history(UUID customerId, Collection<OrderStatus> statuses, UUID branchId, Instant beforePlacedAt,
+			UUID beforeId, Limit limit);
 
 }

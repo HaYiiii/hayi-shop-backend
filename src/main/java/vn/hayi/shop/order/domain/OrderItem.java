@@ -119,6 +119,14 @@ public class OrderItem {
 		return this.grossLineTotal;
 	}
 
+	public long getProductDiscountAmount() {
+		return this.productDiscountAmount;
+	}
+
+	public long getOrderDiscountAllocated() {
+		return this.orderDiscountAllocated;
+	}
+
 	public long getNetLineTotal() {
 		return this.netLineTotal;
 	}

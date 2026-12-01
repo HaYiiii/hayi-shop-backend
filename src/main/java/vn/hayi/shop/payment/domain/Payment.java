@@ -111,6 +111,23 @@ public class Payment {
 		return this.settlementStatus;
 	}
 
+	public String getWorkflowState() {
+		return this.workflowState;
+	}
+
+	public long getPaidAmount() {
+		return this.paidAmount;
+	}
+
+	public long getRefundedAmount() {
+		return this.refundedAmount;
+	}
+
+	/** API 05: {@code payableAmount} − net paid, never below 0 (an overpayment is shown apart). */
+	public long getOutstandingAmount() {
+		return Math.max(0, this.payableAmount - (this.paidAmount - this.refundedAmount));
+	}
+
 	public Instant getPaymentDueAt() {
 		return this.paymentDueAt;
 	}

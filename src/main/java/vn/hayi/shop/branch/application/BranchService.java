@@ -2,6 +2,7 @@ package vn.hayi.shop.branch.application;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -188,6 +189,19 @@ public class BranchService implements BranchDirectory {
 	@Transactional(readOnly = true)
 	public void requireExists(UUID branchId) {
 		find(branchId);
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public Map<UUID, BranchLabel> labels(Collection<UUID> branchIds) {
+		if (branchIds.isEmpty()) {
+			return Map.of();
+		}
+		Map<UUID, BranchLabel> labels = new LinkedHashMap<>();
+		this.branches.findByIdInOrderByBranchCode(Set.copyOf(branchIds))
+			.forEach(branch -> labels.put(branch.getId(),
+					new BranchLabel(branch.getId(), branch.getName(), branch.getTimezone())));
+		return labels;
 	}
 
 	@Override
