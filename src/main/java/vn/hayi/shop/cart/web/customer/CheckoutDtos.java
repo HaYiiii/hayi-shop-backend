@@ -1,10 +1,11 @@
-package vn.hayi.shop.cart.api;
+package vn.hayi.shop.cart.web.customer;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
 
+import vn.hayi.shop.cart.api.CheckoutPreview;
 import vn.hayi.shop.identity.api.CustomerContacts;
 import vn.hayi.shop.platform.web.InvalidFieldsException;
 import vn.hayi.shop.platform.web.spec.customer.model.CheckoutIssueCodeDto;
@@ -19,10 +20,10 @@ import vn.hayi.shop.platform.web.spec.customer.model.CheckoutPricingResultRecipi
 import vn.hayi.shop.platform.web.spec.customer.model.CheckoutTotalsDto;
 
 /**
- * The customer contract's checkout shapes (API 03 §2–§3), shared by the preview endpoint and Create Order so both read
- * the input and render the {@code CheckoutPricingResult} the same way.
+ * The customer contract's checkout shapes for the preview (API 03 §2). Create Order renders the same contract types in
+ * its own web layer ({@code order.web.customer.CheckoutDtos}): web mapping stays out of {@code cart.api}.
  */
-public final class CheckoutDtos {
+final class CheckoutDtos {
 
 	private CheckoutDtos() {
 	}

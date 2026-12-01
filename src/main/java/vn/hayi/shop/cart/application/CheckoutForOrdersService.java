@@ -58,6 +58,11 @@ class CheckoutForOrdersService implements CheckoutForOrders {
 					resolved.variantName(), item.getQuantity(), resolved.unitPrice(), optionsPrice, item.getNote(),
 					options);
 		}).toList();
+		// Reserve the Cart for this Order: a concurrent create of the same Cart (another key) waits on the lock and
+		// then finds another version → CART_CHANGED, instead of a second Order (review of PR #131).
+		if (this.carts.reserve(cart.getId(), cartVersion) != 1) {
+			throw new DomainException(CartErrorCode.CART_CHANGED, "Cart " + cart.getId() + " moved while placing");
+		}
 		return new OrderCheckout(cart.getId(), profile.customerId(), evaluation.preview(), lines);
 	}
 

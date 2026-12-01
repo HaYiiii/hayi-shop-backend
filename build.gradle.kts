@@ -147,4 +147,8 @@ tasks.withType<Test> {
 	// Run tests in the operational zone, not the runner's (GitHub runners are UTC): a mapping that shifts wall-clock
 	// TIME columns by the JVM offset only shows up off UTC (PR #50 review).
 	systemProperty("user.timezone", "Asia/Ho_Chi_Minh")
+	// Every distinct test context keeps its own Spring context, pool and MySQL container cached; with ~30 of them the
+	// default heap (1/4 of RAM, 512 MB on CI runners) ran out (review of PR #131). Cap the cache, raise the heap.
+	maxHeapSize = "2g"
+	systemProperty("spring.test.context.cache.maxSize", "16")
 }

@@ -11,8 +11,9 @@ import java.util.UUID;
 public interface CheckoutForOrders {
 
 	/**
-	 * Locks the caller's {@code ACTIVE} Cart at the Branch (without moving its version) and prices it as
-	 * {@code request}. Runs in the caller's transaction; changes nothing, so a failed Order leaves the Cart as it was.
+	 * Locks the caller's {@code ACTIVE} Cart at the Branch, prices it as {@code request} and moves its version once,
+	 * reserving it for this Order: another create of the same Cart then answers {@code CART_CHANGED}. Runs in the
+	 * caller's transaction, so a failed Order leaves the Cart as it was.
 	 * @throws vn.hayi.shop.shared.error.DomainException {@code CART_CHANGED} when there is no {@code ACTIVE} Cart or
 	 * its version is not {@code cartVersion}; {@code CUSTOMER_PROFILE_NOT_FOUND}; {@code BRANCH_NOT_FOUND}
 	 */

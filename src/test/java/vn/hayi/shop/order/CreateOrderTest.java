@@ -44,6 +44,7 @@ import vn.hayi.shop.branch.application.BranchHoursService;
 import vn.hayi.shop.branch.application.BranchService;
 import vn.hayi.shop.branch.application.NewBranch;
 import vn.hayi.shop.branch.application.WeeklyIntervalRequest;
+import vn.hayi.shop.cart.api.CheckoutForOrders;
 import vn.hayi.shop.catalog.api.CatalogSelectionResolver;
 import vn.hayi.shop.catalog.api.CatalogSelectionResolver.Availability;
 import vn.hayi.shop.catalog.api.CatalogSelectionResolver.ResolvedLine;
@@ -100,6 +101,9 @@ class CreateOrderTest {
 
 	@MockitoBean
 	CatalogSelectionResolver resolver;
+
+	@Autowired
+	CheckoutForOrders checkoutForOrders;
 
 	final Map<UUID, Long> prices = new ConcurrentHashMap<>();
 
@@ -258,6 +262,53 @@ class CreateOrderTest {
 			.isEqualTo(1);
 		assertThat(count("SELECT used_orders FROM ful_slot_capacity WHERE branch_id = UUID_TO_BIN(?)"
 				+ " AND slot_date = ? AND slot_start_time = '09:30:00'", small.toString(), DAY)).isEqualTo(1);
+	}
+
+	/** Review of PR #131: one Cart sent twice at once with two keys is placed once; the other sees CART_CHANGED. */
+	@Test
+	void oneCartPlacedTwiceAtOnceWithTwoKeysMakesOneOrder() throws Exception {
+		for (int round = 0; round < 3; round++) {
+			add(this.customer, this.branch, 1);
+			String json = order(this.branch, preview(this.customer, this.branch), null);
+			CountDownLatch start = new CountDownLatch(1);
+			CompletableFuture<MockHttpServletResponse> one = CompletableFuture.supplyAsync(() -> {
+				await(start);
+				return createUnchecked(this.customer, json);
+			});
+			CompletableFuture<MockHttpServletResponse> two = CompletableFuture.supplyAsync(() -> {
+				await(start);
+				return createUnchecked(this.customer, json);
+			});
+			start.countDown();
+			List<MockHttpServletResponse> responses = List.of(one.get(30, TimeUnit.SECONDS),
+					two.get(30, TimeUnit.SECONDS));
+
+			assertThat(responses).as("round %d", round)
+				.extracting(MockHttpServletResponse::getStatus)
+				.containsExactlyInAnyOrder(201, 409);
+			MockHttpServletResponse loser = responses.stream().filter(response -> response.getStatus() == 409)
+				.findFirst().orElseThrow();
+			assertThat(JsonPath.<String>read(loser.getContentAsString(), "$.code")).isEqualTo("CART_CHANGED");
+			assertThat(count("SELECT COUNT(*) FROM ord_order WHERE customer_id = UUID_TO_BIN(?)",
+					this.customer.customerId().toString())).as("round %d", round).isEqualTo(round + 1);
+		}
+	}
+
+	@Test
+	void convertingACartTwiceChangesNothingTheSecondTime() throws Exception {
+		add(this.customer, this.branch, 1);
+		String orderId = JsonPath.read(create(this.customer, order(this.branch, preview(this.customer, this.branch),
+				null), UUID.randomUUID()).getContentAsString(), "$.orderId");
+		Map<String, Object> converted = row("SELECT id, version FROM crt_cart WHERE converted_order_id = UUID_TO_BIN(?)",
+				orderId);
+
+		this.checkoutForOrders.convert(UuidBinary.fromBytes((byte[]) converted.get("id")), UUID.randomUUID());
+
+		assertThat(row("SELECT BIN_TO_UUID(converted_order_id) AS converted, version, status FROM crt_cart WHERE id = ?",
+				converted.get("id")))
+			.containsEntry("converted", orderId)
+			.containsEntry("version", converted.get("version"))
+			.containsEntry("status", "CONVERTED");
 	}
 
 	@Test

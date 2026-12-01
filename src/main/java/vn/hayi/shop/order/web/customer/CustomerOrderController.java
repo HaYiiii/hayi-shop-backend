@@ -9,7 +9,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.RestController;
 
-import vn.hayi.shop.cart.api.CheckoutDtos;
 import vn.hayi.shop.cart.api.CheckoutPreview;
 import vn.hayi.shop.identity.api.CustomerContacts;
 import vn.hayi.shop.order.application.CreateOrderService;

@@ -5,7 +5,6 @@ import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RestController;
 
-import vn.hayi.shop.cart.api.CheckoutDtos;
 import vn.hayi.shop.cart.api.CheckoutPreview;
 import vn.hayi.shop.cart.application.CheckoutPreviewService;
 import vn.hayi.shop.identity.api.CustomerContacts;
