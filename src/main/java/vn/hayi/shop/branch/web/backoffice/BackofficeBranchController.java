@@ -28,6 +28,7 @@ import vn.hayi.shop.branch.application.BranchService;
 import vn.hayi.shop.branch.application.BranchView;
 import vn.hayi.shop.branch.application.NewBranch;
 import vn.hayi.shop.branch.application.WeeklyIntervalRequest;
+import vn.hayi.shop.platform.idempotency.IdempotentCommands;
 import vn.hayi.shop.platform.security.AuthenticatedSession;
 import vn.hayi.shop.platform.security.ClientInfo;
 import vn.hayi.shop.platform.security.Permission;
@@ -82,12 +83,15 @@ class BackofficeBranchController implements BranchesApi {
 
 	private final HttpServletRequest request;
 
+	private final IdempotentCommands idempotent;
+
 	BackofficeBranchController(BranchService branches, BranchHoursService hours, PermissionEvaluator permissions,
-			HttpServletRequest request) {
+			HttpServletRequest request, IdempotentCommands idempotent) {
 		this.branches = branches;
 		this.hours = hours;
 		this.permissions = permissions;
 		this.request = request;
+		this.idempotent = idempotent;
 	}
 
 	@Override
@@ -135,25 +139,32 @@ class BackofficeBranchController implements BranchesApi {
 
 	@Override
 	@RequiresPermission(Permission.BRANCH_MANAGE)
-	public ResponseEntity<BranchDto> activateBranch(UUID branchId, String ifMatch, String xCsrfToken) {
-		return lifecycle(ifMatch, (expected, actor, client) -> this.branches.activate(branchId, expected, actor,
-				client.ipAddress(), client.userAgent()));
+	public ResponseEntity<BranchDto> activateBranch(UUID branchId, String ifMatch, String xCsrfToken,
+			String idempotencyKey) {
+		return lifecycle("BRANCH_ACTIVATE", idempotencyKey, ifMatch, (expected, actor,
+				client) -> this.branches.activate(branchId, expected, actor, client.ipAddress(), client.userAgent()));
 	}
 
 	@Override
 	@RequiresPermission(Permission.BRANCH_MANAGE)
-	public ResponseEntity<BranchDto> deactivateBranch(UUID branchId, String ifMatch, String xCsrfToken) {
-		return lifecycle(ifMatch, (expected, actor, client) -> this.branches.deactivate(branchId, expected, actor,
-				client.ipAddress(), client.userAgent()));
+	public ResponseEntity<BranchDto> deactivateBranch(UUID branchId, String ifMatch, String xCsrfToken,
+			String idempotencyKey) {
+		return lifecycle("BRANCH_DEACTIVATE", idempotencyKey, ifMatch, (expected, actor,
+				client) -> this.branches.deactivate(branchId, expected, actor, client.ipAddress(), client.userAgent()));
 	}
 
-	/** Closing is terminal, so it needs a fresh step-up even though {@code BRANCH_MANAGE} is not S (M5, P4). */
+	/**
+	 * Closing is terminal, so it needs a fresh step-up even though {@code BRANCH_MANAGE} is not S (M5, P4). The
+	 * step-up check runs before the key is claimed, so a {@code 403 STEP_UP_REQUIRED} leaves the key free for the
+	 * resend (API 01 §8, Decision AY1).
+	 */
 	@Override
 	@RequiresPermission(Permission.BRANCH_MANAGE)
 	@RequiresStepUp
-	public ResponseEntity<BranchDto> closeBranch(UUID branchId, String ifMatch, String xCsrfToken) {
-		return lifecycle(ifMatch, (expected, actor, client) -> this.branches.close(branchId, expected, actor,
-				client.ipAddress(), client.userAgent()));
+	public ResponseEntity<BranchDto> closeBranch(UUID branchId, String ifMatch, String xCsrfToken,
+			String idempotencyKey) {
+		return lifecycle("BRANCH_CLOSE", idempotencyKey, ifMatch, (expected, actor,
+				client) -> this.branches.close(branchId, expected, actor, client.ipAddress(), client.userAgent()));
 	}
 
 	@Override
@@ -240,12 +251,16 @@ class BackofficeBranchController implements BranchesApi {
 		return time.format(HH_MM);
 	}
 
-	private ResponseEntity<BranchDto> lifecycle(String ifMatch, LifecycleCommand command) {
+	/** A replay with the same {@code Idempotency-Key} neither transitions nor audits again (BE #122). */
+	private ResponseEntity<BranchDto> lifecycle(String scope, String idempotencyKey, String ifMatch,
+			LifecycleCommand command) {
 		ExpectedVersion expected = VersionTags.optional(ifMatch);
 		AuthenticatedSession session = AuthenticatedSession.require();
-		BranchView branch = command.run(expected, ActorContext.staff(session.userId(), null),
-				ClientInfo.from(this.request));
-		return ResponseEntity.ok().eTag(eTag(branch)).body(toDto(branch));
+		return this.idempotent.optional(scope, idempotencyKey, null, BranchDto.class, () -> {
+			BranchView branch = command.run(expected, ActorContext.staff(session.userId(), null),
+					ClientInfo.from(this.request));
+			return ResponseEntity.ok().eTag(eTag(branch)).body(toDto(branch));
+		});
 	}
 
 	@FunctionalInterface

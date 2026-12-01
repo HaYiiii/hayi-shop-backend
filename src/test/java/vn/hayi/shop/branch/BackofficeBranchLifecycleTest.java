@@ -266,6 +266,80 @@ class BackofficeBranchLifecycleTest {
 		this.fakeCommitments.report(UUID.fromString(this.branchId), List.of(reported));
 	}
 
+	// --- Optional Idempotency-Key (BE #122, API README §7, Decision AY) ---
+
+	@Test
+	void closeTwiceWithTheSameKeyClosesOnceAndReplaysTheFirstAnswer() throws Exception {
+		Session steppedUp = this.fixtures.openSteppedUpSession(this.adminId);
+		String key = UUID.randomUUID().toString();
+
+		MockHttpServletResponse first = command(this.branchId, "close", steppedUp, key);
+		MockHttpServletResponse second = command(this.branchId, "close", steppedUp, key);
+
+		assertThat(first.getStatus()).as(first.getContentAsString()).isEqualTo(200);
+		assertThat(first.getHeader("Idempotent-Replayed")).isNull();
+		assertThat(second.getStatus()).as(second.getContentAsString()).isEqualTo(200);
+		assertThat(second.getHeader("Idempotent-Replayed")).isEqualTo("true");
+		assertThat(second.getHeader("ETag")).isEqualTo(first.getHeader("ETag"));
+		assertThat(JsonPath.<String>read(second.getContentAsString(), "$.status")).isEqualTo("CLOSED");
+		assertThat(JsonPath.<String>read(second.getContentAsString(), "$.closedAt"))
+			.isEqualTo(JsonPath.<String>read(first.getContentAsString(), "$.closedAt"));
+		assertThat(audits("BRANCH_CLOSE")).hasSize(1);
+	}
+
+	@Test
+	void stepUpRefusalLeavesTheKeyFreeForTheResend() throws Exception {
+		String key = UUID.randomUUID().toString();
+
+		assertProblem(command(this.branchId, "close", this.admin, key), 403, "STEP_UP_REQUIRED");
+		MockHttpServletResponse resent = command(this.branchId, "close",
+				this.fixtures.openSteppedUpSession(this.adminId), key);
+
+		assertThat(resent.getStatus()).as(resent.getContentAsString()).isEqualTo(200);
+		assertThat(resent.getHeader("Idempotent-Replayed")).isNull();
+		assertThat(audits("BRANCH_CLOSE")).hasSize(1);
+	}
+
+	@Test
+	void sameKeyForAnotherRequestIsRefused() throws Exception {
+		String key = UUID.randomUUID().toString();
+		assertThat(command(this.branchId, "activate", this.admin, key).getStatus()).isEqualTo(200);
+		String other = createBranch();
+
+		assertProblem(command(other, "activate", this.admin, key), 409, "IDEMPOTENCY_KEY_REUSED");
+		assertThat(JsonPath.<String>read(this.auth.perform(get(BRANCHES + "/" + other), this.admin, false)
+			.getContentAsString(), "$.status")).isEqualTo("DRAFT");
+	}
+
+	@Test
+	void aFailedCommandFreesItsKey() throws Exception {
+		String key = UUID.randomUUID().toString();
+
+		assertProblem(command(this.branchId, "deactivate", this.admin, key), 409, "BRANCH_INVALID_TRANSITION");
+		command("activate", this.admin);
+		MockHttpServletResponse retried = command(this.branchId, "deactivate", this.admin, key);
+
+		assertThat(retried.getStatus()).as(retried.getContentAsString()).isEqualTo(200);
+		assertThat(retried.getHeader("Idempotent-Replayed")).isNull();
+		assertThat(audits("BRANCH_DEACTIVATE")).hasSize(1);
+	}
+
+	@Test
+	void anIdempotencyKeyThatIsNotAUuidIsInvalid() throws Exception {
+		MockHttpServletResponse response = command(this.branchId, "activate", this.admin, "not-a-uuid");
+
+		assertProblem(response, 400, "VALIDATION_FAILED");
+		assertThat(JsonPath.<String>read(response.getContentAsString(), "$.errors[0].field"))
+			.isEqualTo("Idempotency-Key");
+		assertThat(audits("BRANCH_ACTIVATE")).isEmpty();
+	}
+
+	private MockHttpServletResponse command(String branchId, String action, Session session, String key)
+			throws Exception {
+		return this.auth.perform(post(BRANCHES + "/" + branchId + "/" + action).header("Idempotency-Key", key),
+				session, true);
+	}
+
 	private MockHttpServletResponse command(String action, Session session) throws Exception {
 		return this.auth.perform(post(path(action)), session, true);
 	}
