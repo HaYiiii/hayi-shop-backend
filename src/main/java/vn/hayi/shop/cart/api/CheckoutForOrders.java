@@ -1,5 +1,6 @@
 package vn.hayi.shop.cart.api;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 
@@ -20,14 +21,41 @@ public interface CheckoutForOrders {
 	OrderCheckout price(UUID userId, UUID branchId, long cartVersion, CheckoutPreview.Request request);
 
 	/**
+	 * Prices lines Staff typed for an order on behalf (API 04 §3.5, BE #142) exactly like a Cart, without any Cart:
+	 * the preview and the create of an order on behalf both call it. Writes nothing. Line {@code i} gets the same
+	 * {@code cartItemId} every time ({@link #lineRef(int)}), so the fingerprint of the preview and of the create match
+	 * when nothing changed.
+	 * @param customerId the Customer the order is for (the recipient is in {@code request})
+	 * @param lines at least one
+	 * @return {@code cartId} {@code null}
+	 * @throws vn.hayi.shop.shared.error.DomainException {@code BRANCH_NOT_FOUND}
+	 */
+	OrderCheckout priceLines(UUID customerId, UUID branchId, List<LineInput> lines, CheckoutPreview.Request request);
+
+	/** The stable id of typed line {@code index} (0-based) in a priced order on behalf. */
+	static UUID lineRef(int index) {
+		return UUID.nameUUIDFromBytes(("order-on-behalf-line:" + index).getBytes(StandardCharsets.UTF_8));
+	}
+
+	/** One line Staff typed: what the Customer asked for, as the Cart's add-item would take it. */
+	record LineInput(UUID productId, UUID variantId, List<UUID> optionItemIds, int quantity, String note) {
+
+		public LineInput {
+			optionItemIds = List.copyOf(optionItemIds);
+		}
+
+	}
+
+	/**
 	 * Marks the Cart {@code CONVERTED} for {@code orderId}, in a transaction of its own. Idempotent: a Cart already
 	 * converted, or no longer {@code ACTIVE}, is left alone.
 	 */
 	void convert(UUID cartId, UUID orderId);
 
 	/**
+	 * @param cartId {@code null} for an order on behalf
 	 * @param pricing the priced checkout; when it is {@code BLOCKED} the {@code lines} may lack prices
-	 * @param lines one per Cart item, in Cart order, with the Catalog's snapshot for the Order
+	 * @param lines one per Cart item (or typed line), in order, with the Catalog's snapshot for the Order
 	 */
 	record OrderCheckout(UUID cartId, UUID customerId, CheckoutPreview pricing, List<OrderLine> lines) {
 

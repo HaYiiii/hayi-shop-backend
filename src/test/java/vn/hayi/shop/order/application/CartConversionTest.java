@@ -2,6 +2,7 @@ package vn.hayi.shop.order.application;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
 
+import java.util.List;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,12 @@ class CartConversionTest {
 
 			@Override
 			public OrderCheckout price(UUID userId, UUID branchId, long cartVersion, CheckoutPreview.Request request) {
+				throw new UnsupportedOperationException();
+			}
+
+			@Override
+			public OrderCheckout priceLines(UUID customerId, UUID branchId, List<LineInput> lines,
+					CheckoutPreview.Request request) {
 				throw new UnsupportedOperationException();
 			}
 

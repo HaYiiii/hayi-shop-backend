@@ -85,7 +85,39 @@ public class CheckoutPreviewService {
 	public CheckoutPreview preview(UUID userId, UUID branchId, Request request) {
 		CustomerProfiles.Summary profile = profile(userId);
 		Cart cart = this.carts.findActive(profile.customerId(), branchId).orElse(null);
-		return evaluate(userId, profile, branchId, cart, request).preview();
+		return evaluate(cart, branchId, request, defaultRecipient(userId, profile)).preview();
+	}
+
+	/** Without a {@code recipient}, the Customer's profile name and login phone (API 03 §2). */
+	Recipient defaultRecipient(UUID userId, CustomerProfiles.Summary profile) {
+		return new Recipient(profile.displayName(), this.contacts.loginPhone(userId).orElse(null));
+	}
+
+	/**
+	 * One thing to price: a Cart item, or a line Staff typed for an order on behalf (no Cart, BE #142).
+	 * @param ref the Cart item id, or a fresh id per typed line
+	 * @param lastSeenUnitPrice what the Customer last saw; {@code null} = nothing to compare (no price-change issue)
+	 */
+	record Item(UUID ref, UUID productId, UUID variantId, List<UUID> optionItemIds, int quantity, String note,
+			Long lastSeenUnitPrice) {
+
+		Item {
+			optionItemIds = List.copyOf(optionItemIds);
+		}
+
+		static Item of(CartItem item) {
+			return new Item(item.getId(), item.getProductId(), item.getVariantId(),
+					item.getOptions().stream().map(CartItemOption::optionItemId).toList(), item.getQuantity(),
+					item.getNote(), item.getLastSeenUnitPrice());
+		}
+
+	}
+
+	/** Prices {@code cart} (or no Cart) for {@code request}; the caller decides how the Cart was loaded. */
+	Evaluation evaluate(Cart cart, UUID branchId, Request request, Recipient defaultRecipient) {
+		List<Item> items = (cart != null) ? cart.getItems().stream().map(Item::of).toList() : List.of();
+		return evaluate((cart != null) ? cart.getId() : null, (cart != null) ? cart.getVersion() : 0, items, branchId,
+				request, defaultRecipient);
 	}
 
 	/** The Customer profile of {@code userId}, else {@code CUSTOMER_PROFILE_NOT_FOUND}. */
@@ -96,13 +128,17 @@ public class CheckoutPreviewService {
 	}
 
 	/** A priced checkout, with what the Catalog resolved for each item (for the Order's snapshot). */
-	record Evaluation(CheckoutPreview preview, Map<UUID, ResolvedLine> resolved, List<CartItem> items) {
+	record Evaluation(CheckoutPreview preview, Map<UUID, ResolvedLine> resolved, List<Item> items) {
 	}
 
-	/** Prices {@code cart} (or no Cart) for {@code request}; the caller decides how the Cart was loaded. */
-	Evaluation evaluate(UUID userId, CustomerProfiles.Summary profile, UUID branchId, Cart cart, Request request) {
-		List<CartItem> items = (cart != null) ? cart.getItems() : List.of();
-		int itemCount = items.stream().mapToInt(CartItem::getQuantity).sum();
+	/**
+	 * Prices {@code items} for {@code request}: the Cart's, or the lines of an order on behalf ({@code cartId}
+	 * {@code null}).
+	 * @param defaultRecipient used when the request has no recipient
+	 */
+	Evaluation evaluate(UUID cartId, long cartVersion, List<Item> items, UUID branchId, Request request,
+			Recipient defaultRecipient) {
+		int itemCount = items.stream().mapToInt(Item::quantity).sum();
 		List<Issue> issues = new ArrayList<>();
 		if (items.isEmpty()) {
 			issues.add(new Issue("CART_EMPTY", Severity.BLOCKING, null));
@@ -119,9 +155,9 @@ public class CheckoutPreviewService {
 			.forEach(line -> byRef.put(line.ref(), line));
 		List<Line> lines = new ArrayList<>();
 		List<Issue> lineIssues = new ArrayList<>();
-		for (CartItem item : items) {
-			ResolvedLine line = byRef.get(item.getId().toString());
-			resolved.put(item.getId(), line);
+		for (Item item : items) {
+			ResolvedLine line = byRef.get(item.ref().toString());
+			resolved.put(item.ref(), line);
 			Line priced = line(item, line);
 			lines.add(priced);
 			lineIssues.addAll(priced.issues());
@@ -142,16 +178,14 @@ public class CheckoutPreviewService {
 			payment = new PaymentOption(MANUAL_QR_TRANSFER, "FULL_PREPAYMENT_REQUIRED", gross, null);
 		}
 
-		Recipient recipient = (request.recipient() != null) ? request.recipient()
-				: new Recipient(profile.displayName(), this.contacts.loginPhone(userId).orElse(null));
+		Recipient recipient = (request.recipient() != null) ? request.recipient() : defaultRecipient;
 
 		PricingResult result = issues.stream().anyMatch(issue -> issue.severity() == Severity.BLOCKING)
 				? PricingResult.BLOCKED
 				: issues.stream().anyMatch(issue -> issue.severity() == Severity.ACK_REQUIRED)
 						? PricingResult.REQUIRES_ACKNOWLEDGMENT : PricingResult.VALID;
-		long cartVersion = (cart != null) ? cart.getVersion() : 0;
-		String fingerprint = fingerprint((cart != null) ? cart.getId() : null, cartVersion, lines, totals, fulfillment,
-				recipient, method, issues);
+		String fingerprint = fingerprint(cartId, cartVersion, items, lines, totals, fulfillment, recipient, method,
+				issues);
 		return new Evaluation(new CheckoutPreview(result, fingerprint, cartVersion, lines, totals, fulfillment,
 				recipient, payment, List.of(payAtStore), issues), resolved, items);
 	}
@@ -206,36 +240,43 @@ public class CheckoutPreviewService {
 		return new CheckoutPreview.Fulfillment(code == null, date, slot.start(), slot.end());
 	}
 
-	private static Line line(CartItem item, ResolvedLine resolved) {
+	private static Line line(Item item, ResolvedLine resolved) {
 		List<Issue> issues = new ArrayList<>();
 		resolved.issues()
-			.forEach(issue -> issues.add(new Issue(issue.code().name(), Severity.BLOCKING, item.getId())));
+			.forEach(issue -> issues.add(new Issue(issue.code().name(), Severity.BLOCKING, item.ref())));
 		Long unitPrice = resolved.unitPrice();
-		Long previous = item.getLastSeenUnitPrice();
+		Long previous = item.lastSeenUnitPrice();
 		PriceChange change = PriceChange.UNCHANGED;
 		if (unitPrice != null && previous != null && !unitPrice.equals(previous)) {
 			change = (unitPrice > previous) ? PriceChange.INCREASED : PriceChange.DECREASED;
 			issues.add((change == PriceChange.INCREASED)
-					? new Issue("PRICE_INCREASED", Severity.ACK_REQUIRED, item.getId())
-					: new Issue("PRICE_DECREASED", Severity.INFO, item.getId()));
+					? new Issue("PRICE_INCREASED", Severity.ACK_REQUIRED, item.ref())
+					: new Issue("PRICE_DECREASED", Severity.INFO, item.ref()));
 		}
 		Long gross = resolved.lineTotal();
-		return new Line(item.getId(), item.getQuantity(), unitPrice, previous, change, gross, 0, 0, gross, issues);
+		return new Line(item.ref(), item.quantity(), unitPrice, previous, change, gross, 0, 0, gross, issues);
 	}
 
-	private static SelectionRequest selection(CartItem item) {
-		return new SelectionRequest(item.getId().toString(), item.getProductId(), item.getVariantId(),
-				item.getOptions().stream().map(CartItemOption::optionItemId).toList(), item.getQuantity());
+	private static SelectionRequest selection(Item item) {
+		return new SelectionRequest(item.ref().toString(), item.productId(), item.variantId(), item.optionItemIds(),
+				item.quantity());
 	}
 
 	/**
 	 * SHA-256 of everything the Customer agrees to (Decision AZ5), in a fixed order, every field length-prefixed so a
 	 * recipient name with {@code |} or a newline cannot collide (review of #128).
 	 */
-	private static String fingerprint(UUID cartId, long cartVersion, List<Line> lines, CheckoutPreview.Totals totals,
-			CheckoutPreview.Fulfillment fulfillment, Recipient recipient, String method, List<Issue> issues) {
-		Fingerprint fingerprint = Fingerprint.of("checkout-v2").add(cartId).add(cartVersion).add(lines.size());
-		for (Line line : lines) {
+	private static String fingerprint(UUID cartId, long cartVersion, List<Item> items, List<Line> lines,
+			CheckoutPreview.Totals totals, CheckoutPreview.Fulfillment fulfillment, Recipient recipient, String method,
+			List<Issue> issues) {
+		// v3: what each line is, not only its ref, so lines without a Cart (BE #142) cannot change unseen.
+		Fingerprint fingerprint = Fingerprint.of("checkout-v3").add(cartId).add(cartVersion).add(lines.size());
+		for (int i = 0; i < lines.size(); i++) {
+			Item item = items.get(i);
+			fingerprint.add(item.productId()).add(item.variantId()).add(item.optionItemIds().size());
+			item.optionItemIds().forEach(fingerprint::add);
+			fingerprint.add(item.note());
+			Line line = lines.get(i);
 			fingerprint.add(line.cartItemId())
 				.add(line.quantity())
 				.add(line.unitPrice())

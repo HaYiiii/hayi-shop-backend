@@ -33,6 +33,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import com.jayway.jsonpath.JsonPath;
+import vn.hayi.shop.MutableClock;
 import vn.hayi.shop.MutableClockConfiguration;
 import vn.hayi.shop.TestcontainersConfiguration;
 import vn.hayi.shop.branch.application.BranchHoursService;
@@ -49,6 +50,9 @@ import vn.hayi.shop.fulfillment.application.FulfillmentConfigService;
 import vn.hayi.shop.fulfillment.application.FulfillmentRules;
 import vn.hayi.shop.fulfillment.application.PickupScheduleService;
 import vn.hayi.shop.fulfillment.application.ScheduleWindowInput;
+import vn.hayi.shop.identity.BackofficeAuth;
+import vn.hayi.shop.identity.BackofficeAuth.Session;
+import vn.hayi.shop.identity.IdentityFixtures;
 import vn.hayi.shop.platform.persistence.UuidBinary;
 import vn.hayi.shop.shared.actor.ActorContext;
 import vn.hayi.shop.shared.concurrency.ExpectedVersion;
@@ -59,12 +63,35 @@ import vn.hayi.shop.shared.time.BranchTime;
  * Signed-in Customers placing PICKUP orders over HTTP, for the Order tests. Real Branch, slot calendar, slot counter,
  * Order, Payment and outbox on MySQL; the Catalog resolver is a fake behind its {@code api} port (its own behaviour is
  * tested in Catalog). Each Branch opens every day 07–21 with a PICKUP window 09–10 (30-minute slots), cancel cutoff
- * 60 minutes; orders are for tomorrow 09:30. Same Spring context as CustomerCartTest.
+ * 60 minutes; orders are for tomorrow 09:30. Staff sign in through {@link IdentityFixtures}. One Spring context for
+ * every Order test class.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
-@Import({ TestcontainersConfiguration.class, MutableClockConfiguration.class })
+@Import({ TestcontainersConfiguration.class, MutableClockConfiguration.class, IdentityFixtures.class })
 abstract class CustomerOrderTestSupport {
+
+	@Autowired
+	IdentityFixtures fixtures;
+
+	@Autowired
+	MutableClock clock;
+
+	/** A staff member with {@code role} at {@code branchId} and a live Backoffice session. */
+	Session staffAt(UUID branchId, String role) {
+		UUID userId = this.fixtures.branchStaff();
+		this.fixtures.assignToBranch(userId, branchId, role);
+		return this.fixtures.openSession(userId);
+	}
+
+	/** A store-wide ADMIN with a live Backoffice session. */
+	Session storeAdmin() {
+		return this.fixtures.openSession(this.fixtures.storeAdmin(IdentityFixtures.uniqueEmail()));
+	}
+
+	MockHttpServletResponse perform(Session staff, MockHttpServletRequestBuilder request) throws Exception {
+		return new BackofficeAuth(this.mvc, this.clock).perform(request, staff, true);
+	}
 
 	static final ActorContext OWNER = ActorContext.staff(UUID.randomUUID(), null);
 

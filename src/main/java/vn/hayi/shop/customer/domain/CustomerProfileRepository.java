@@ -14,4 +14,6 @@ public interface CustomerProfileRepository extends Repository<CustomerProfile, U
 
 	Optional<CustomerProfile> findByUserId(UUID userId);
 
+	Optional<CustomerProfile> findById(UUID id);
+
 }
