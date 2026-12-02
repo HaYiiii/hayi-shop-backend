@@ -28,6 +28,7 @@ import vn.hayi.shop.shared.concurrency.ExpectedVersion;
 import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.shared.error.RuleViolationsException;
+import vn.hayi.shop.staff.api.PreparationChecklists;
 
 /**
  * Staff semantic commands on one Order (API 04 §3.2, Order §7.4–§7.6, §7.11–§7.12), each in one transaction: the
@@ -52,14 +53,39 @@ public class OrderCommandService {
 
 	private final Clock clock;
 
+	private final PreparationChecklists checklists;
+
 	OrderCommandService(OrderRepository orders, PaymentObligations payments, SlotClaims slots, OutboxWriter outbox,
-			AuditRecorder audit, Clock clock) {
+			AuditRecorder audit, Clock clock, PreparationChecklists checklists) {
 		this.orders = orders;
 		this.payments = payments;
 		this.slots = slots;
 		this.outbox = outbox;
 		this.audit = audit;
 		this.clock = clock;
+		this.checklists = checklists;
+	}
+
+	/**
+	 * Ticks (or unticks) one cup on the Barista Screen (API 04 §3.4): only while the Order is {@code PREPARING}, under
+	 * the Order row lock, so ticks of one Order never interleave. Idempotent.
+	 * @throws DomainException {@code ORDER_NOT_FOUND}, {@code ORDER_INVALID_TRANSITION}; {@code VALIDATION_FAILED}
+	 * for a line or cup the Order does not have
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public void markUnit(UUID branchId, UUID orderId, UUID orderItemId, int unitIndex, boolean done, UUID userId) {
+		Order order = this.orders.lockByIdAndBranchId(orderId, branchId)
+			.orElseThrow(() -> new DomainException(OrderErrorCode.ORDER_NOT_FOUND,
+					"No Order " + orderId + " at Branch " + branchId));
+		order.requirePreparing(done ? "ChecklistDone" : "ChecklistUndo");
+		boolean known = order.getItems()
+			.stream()
+			.anyMatch(item -> item.getId().equals(orderItemId) && unitIndex >= 1 && unitIndex <= item.getQuantity());
+		if (!known) {
+			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED,
+					List.of(new RuleViolationsException.Violation("unitIndex", "NOT_IN_ORDER")));
+		}
+		this.checklists.mark(orderId, orderItemId, unitIndex, done, userId);
 	}
 
 	public enum Command {
@@ -108,6 +134,11 @@ public class OrderCommandService {
 			case START_PREPARING -> {
 				requirePrepayment(order, from == OrderStatus.CONFIRMED);
 				order.startPreparing(userId, now);
+				// One unit per cup to tick on the Barista Screen (Staff Ops §16.5, BE #139).
+				this.checklists.open(orderId, branchId, order.getItems()
+					.stream()
+					.map(item -> new PreparationChecklists.Line(item.getId(), item.getQuantity()))
+					.toList());
 			}
 			case MARK_READY -> {
 				if (input.override() && !input.mayOverride()) {
@@ -118,8 +149,11 @@ public class OrderCommandService {
 					throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED,
 							List.of(new RuleViolationsException.Violation("reason", "REQUIRED")));
 				}
-				// The checklist arrives with BE #139: until an Order has one, nothing is required (Quy tắc lệnh).
-				order.markReady(true, input.override(), input.reason(), userId, now);
+				boolean checklistDone = this.checklists.done(orderId);
+				order.markReady(checklistDone, input.override(), input.reason(), userId, now);
+				if (input.override() && !checklistDone) {
+					this.checklists.recordOverride(orderId, userId, input.reason());
+				}
 			}
 			case COMPLETE -> order.complete(userId, now);
 			case CANCEL -> {

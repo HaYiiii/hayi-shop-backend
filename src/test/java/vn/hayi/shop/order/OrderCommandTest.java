@@ -37,6 +37,9 @@ class OrderCommandTest extends CustomerOrderTestSupport {
 		String orderId = placeOrder(this.customer, this.branch, 2);
 
 		for (String command : List.of("confirm", "start-preparing", "mark-ready", "complete")) {
+			if ("mark-ready".equals(command)) {
+				tickAll(orderId);
+			}
 			MockHttpServletResponse done = command(this.manager, orderId, command, null, null);
 			assertThat(done.getStatus()).as(command + ": " + done.getContentAsString()).isEqualTo(200);
 			assertThat(done.getHeader("ETag")).isEqualTo("\"v" + JsonPath.read(done.getContentAsString(), "$.version")
@@ -169,7 +172,8 @@ class OrderCommandTest extends CustomerOrderTestSupport {
 			String orderId = placeOrder(this.customer, this.branch, 1);
 			command(this.manager, orderId, "confirm", null, null);
 			command(this.manager, orderId, "start-preparing", null, null);
-			command(this.manager, orderId, "mark-ready", null, null);
+			tickAll(orderId);
+			assertThat(command(this.manager, orderId, "mark-ready", null, null).getStatus()).isEqualTo(200);
 
 			List<MockHttpServletResponse> responses = race(
 					() -> command(this.manager, orderId, "complete", null, null),
@@ -203,6 +207,21 @@ class OrderCommandTest extends CustomerOrderTestSupport {
 			request = request.header("If-Match", ifMatch);
 		}
 		return perform(staff, request);
+	}
+
+	/** Ticks every cup of the Order on the Barista Screen (BE #139). */
+	private void tickAll(String orderId) throws Exception {
+		List<java.util.Map<String, Object>> items = JsonPath.read(perform(this.manager,
+				get("/api/backoffice/v1/branches/" + this.branch + "/orders/" + orderId)).getContentAsString(),
+				"$.items");
+		for (java.util.Map<String, Object> item : items) {
+			for (int unit = 1; unit <= (Integer) item.get("quantity"); unit++) {
+				MockHttpServletResponse ticked = perform(this.manager,
+						post("/api/backoffice/v1/branches/" + this.branch + "/orders/" + orderId + "/checklist/items/"
+								+ item.get("orderItemId") + "/units/" + unit + "/done"));
+				assertThat(ticked.getStatus()).as(ticked.getContentAsString()).isEqualTo(204);
+			}
+		}
 	}
 
 	private java.util.UUID staffBranch() {
