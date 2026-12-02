@@ -116,6 +116,22 @@ class OrderOnBehalfTest extends CustomerOrderTestSupport {
 		assertThat(JsonPath.<Integer>read(agreed.getContentAsString(), "$.grandTotal")).isEqualTo(75000);
 	}
 
+	/** Review of PR #143: the fingerprint names the Customer, so a preview for one cannot place an order for another. */
+	@Test
+	void aPreviewForOneCustomerCannotPlaceAnOrderForAnother() throws Exception {
+		Session staff = staffAt(this.branch, "STAFF");
+		Customer other = signIn("Minh");
+		String fingerprint = JsonPath.read(previewOnBehalf(staff, this.branch, onBehalf(1, null)), "$.fingerprint");
+
+		MockHttpServletResponse refused = createOnBehalf(staff, this.branch,
+				onBehalf(1, fingerprint).replace(this.customer.customerId().toString(), other.customerId().toString()),
+				UUID.randomUUID());
+
+		assertProblem(refused, 422, "PRICING_ACK_REQUIRED");
+		assertThat(count("SELECT COUNT(*) FROM ord_order WHERE customer_id = UUID_TO_BIN(?)",
+				other.customerId().toString())).isZero();
+	}
+
 	@Test
 	void theSameErrorsAsCreateOrder() throws Exception {
 		Session staff = staffAt(this.branch, "STAFF");

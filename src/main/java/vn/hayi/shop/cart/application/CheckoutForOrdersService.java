@@ -69,7 +69,8 @@ class CheckoutForOrdersService implements CheckoutForOrders {
 			items.add(new CheckoutPreviewService.Item(CheckoutForOrders.lineRef(i), line.productId(), line.variantId(),
 					line.optionItemIds(), line.quantity(), line.note(), null));
 		}
-		CheckoutPreviewService.Evaluation evaluation = this.checkout.evaluate(null, 0, items, branchId, request, null);
+		CheckoutPreviewService.Evaluation evaluation = this.checkout.evaluate(customerId, null, 0, items, branchId, request,
+				null);
 		return new OrderCheckout(null, customerId, evaluation.preview(), orderLines(evaluation));
 	}
 
