@@ -20,6 +20,12 @@ public interface OrderRepository extends Repository<Order, UUID> {
 
 	Optional<Order> findById(UUID id);
 
+	/** The Order only when it belongs to this Branch (API README §3.1). */
+	Optional<Order> findByIdAndBranchId(UUID id, UUID branchId);
+
+	/** Many Orders by id, in no particular order; their items come in batches ({@code @BatchSize}). */
+	List<Order> findByIdIn(Collection<UUID> ids);
+
 	/** The Order only when it is this Customer's (API README §3.2). */
 	Optional<Order> findByIdAndCustomerId(UUID id, UUID customerId);
 

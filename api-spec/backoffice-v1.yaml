@@ -2528,6 +2528,39 @@ paths:
         '400': { $ref: '#/components/responses/ValidationFailed' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /branches/{branchId}/orders/{orderId}:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - name: orderId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [BranchOrders]
+      operationId: getBranchOrder
+      summary: One Order of the Branch in detail
+      description: |
+        `ORDER_VIEW` (API 04 §3.1). The Order representation of API 04 §1 with Staff `allowedActions` (rules of §3.1).
+        `recipient.phone` is the full national phone with `CUSTOMER_PII_VIEW` at this Branch, masked otherwise
+        (`090****567`). An Order of another Branch, or unknown → `404 ORDER_NOT_FOUND` (README §3.1). `ETag` is
+        `"v{version}"` (README §8).
+      responses:
+        '200':
+          description: The Order.
+          headers:
+            ETag:
+              description: '`"v{version}"` of the Order.'
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BranchOrderDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`ORDER_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /branches/{branchId}/orders/preview:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -2561,6 +2594,71 @@ paths:
   /branches/{branchId}/orders:
     parameters:
       - $ref: '#/components/parameters/BranchId'
+    get:
+      tags: [BranchOrders]
+      operationId: listBranchOrders
+      summary: The Order Board of a Branch
+      description: |
+        `ORDER_VIEW` (API 04 §3.1, Staff Ops §16.3); rules in API 04 §3.1 "Quy tắc Board (BE #137)". `view=SLOT`
+        (default) sorts by `requestedDate`, `slotStart`, `placedAt`; `view=STATUS` by lifecycle order, then slot. Filters
+        combine with AND; `paymentState` is the Payment `settlementStatus`. `q`: exactly 4 digits → the last 4 digits of
+        the recipient phone; otherwise the `orderCode`, case-insensitive, as a prefix when ≥ 6 characters. Offset paged
+        (README §5). `payment` is a projection of the Payment (Decision C): with `PAY_AT_STORE` only (S6) every Order
+        is `eligibleForConfirmation`. `checklistProgress.total` counts cups; `done` stays 0 until the checklist (BE #139).
+        `allowedActions` follow the state and the caller's permissions at this Branch (§3.2). The phone is always masked
+        on the Board.
+      parameters:
+        - name: view
+          in: query
+          required: false
+          schema: { type: string, enum: [SLOT, STATUS], default: SLOT }
+        - name: status
+          in: query
+          required: false
+          description: Only Orders in these statuses, e.g. `status=PENDING,CONFIRMED`.
+          style: form
+          explode: false
+          schema:
+            type: array
+            items: { $ref: '#/components/schemas/OrderStatus' }
+        - name: requestedDate
+          in: query
+          required: false
+          schema: { type: string, format: date }
+        - name: slotStart
+          in: query
+          required: false
+          schema: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        - name: paymentState
+          in: query
+          required: false
+          description: Only Orders whose Payment is in these settlement statuses.
+          style: form
+          explode: false
+          schema:
+            type: array
+            items: { $ref: '#/components/schemas/SettlementStatus' }
+        - name: q
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 32 }
+        - name: page
+          in: query
+          required: false
+          schema: { type: integer, format: int32, minimum: 0, default: 0 }
+        - name: size
+          in: query
+          required: false
+          schema: { type: integer, format: int32, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: One page of the Board.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderBoardPage' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
     post:
       tags: [BranchOrders]
       operationId: createOrderOnBehalf
@@ -2741,6 +2839,165 @@ components:
       $ref: './customer-v1.yaml#/components/schemas/CheckoutProblem'
     OrderPlaced:
       $ref: './customer-v1.yaml#/components/schemas/OrderPlaced'
+    OrderStatus:
+      type: string
+      enum: [PENDING, CONFIRMED, PREPARING, READY, DELIVERING, COMPLETED, CANCELLED]
+    SettlementStatus:
+      type: string
+      enum: [UNPAID, PARTIALLY_PAID, PAID, PARTIALLY_REFUNDED, REFUNDED, CANCELLED]
+    StaffOrderAction:
+      type: string
+      enum: [CONFIRM, START_PREPARING, MARK_READY, COMPLETE, CANCEL]
+    OrderBoardPayment:
+      type: object
+      description: Projection of the Payment (Decision C), not an Order status.
+      required: [method, settlementStatus, workflowState, eligibleForConfirmation, ineligibleReasons]
+      properties:
+        method: { type: string, enum: [PAY_AT_STORE, MANUAL_QR_TRANSFER] }
+        settlementStatus: { $ref: '#/components/schemas/SettlementStatus' }
+        workflowState: { type: string }
+        eligibleForConfirmation: { type: boolean }
+        ineligibleReasons:
+          type: array
+          items: { type: string }
+    ChecklistProgress:
+      type: object
+      required: [done, total]
+      properties:
+        done: { type: integer }
+        total: { type: integer, description: Cups (sum of quantities). }
+    OrderBoardItem:
+      type: object
+      required: [orderId, orderCode, status, requestedDate, slotStart, slotEnd, minutesToSlot, isLate, itemCount,
+        grandTotal, recipientName, recipientPhoneMasked, payment, checklistProgress, allowedActions]
+      properties:
+        orderId: { type: string, format: uuid }
+        orderCode: { type: string }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        requestedDate: { type: string, format: date }
+        slotStart: { type: [string, 'null'], description: '`HH:mm`, Branch time.' }
+        slotEnd: { type: [string, 'null'], description: '`HH:mm`, Branch time.' }
+        minutesToSlot: { type: integer, description: Whole minutes from now to the slot start; negative once passed. }
+        isLate: { type: boolean }
+        itemCount: { type: integer }
+        grandTotal: { type: integer, format: int64 }
+        recipientName: { type: string }
+        recipientPhoneMasked: { type: string }
+        payment: { $ref: '#/components/schemas/OrderBoardPayment' }
+        checklistProgress: { $ref: '#/components/schemas/ChecklistProgress' }
+        allowedActions:
+          type: array
+          items: { $ref: '#/components/schemas/StaffOrderAction' }
+    OrderLineOption:
+      type: object
+      required: [optionGroupName, optionItemName, extraPrice]
+      properties:
+        optionGroupName: { type: string }
+        optionItemName: { type: string }
+        extraPrice: { type: integer, format: int64 }
+    OrderLine:
+      type: object
+      required: [orderItemId, lineNo, productName, variantName, options, note, quantity, unitPrice, grossLineTotal,
+        productDiscountAmount, orderDiscountAllocated, netLineTotal, participant]
+      properties:
+        orderItemId: { type: string, format: uuid }
+        lineNo: { type: integer }
+        productName: { type: string }
+        variantName: { type: [string, 'null'] }
+        options:
+          type: array
+          items: { $ref: '#/components/schemas/OrderLineOption' }
+        note: { type: [string, 'null'] }
+        quantity: { type: integer }
+        unitPrice: { type: integer, format: int64 }
+        grossLineTotal: { type: integer, format: int64 }
+        productDiscountAmount: { type: integer, format: int64 }
+        orderDiscountAllocated: { type: integer, format: int64 }
+        netLineTotal: { type: integer, format: int64 }
+        participant: { type: [object, 'null'], description: 'Group orders (S14); always `null` for now.' }
+    OrderTotals:
+      type: object
+      required: [grossProductSubtotal, productDiscountTotal, orderDiscountTotal, deliveryFee, deliveryDiscountTotal,
+        grandTotal]
+      properties:
+        grossProductSubtotal: { type: integer, format: int64 }
+        productDiscountTotal: { type: integer, format: int64 }
+        orderDiscountTotal: { type: integer, format: int64 }
+        deliveryFee: { type: integer, format: int64 }
+        deliveryDiscountTotal: { type: integer, format: int64 }
+        grandTotal: { type: integer, format: int64 }
+    OrderPayment:
+      type: object
+      description: Composed from the Payment (Order §7.5); `outstandingAmount` = payable − net paid, never below 0.
+      required: [paymentId, method, settlementStatus, workflowState, payableAmount, paidAmount, refundedAmount,
+        outstandingAmount]
+      properties:
+        paymentId: { type: string, format: uuid }
+        method: { type: string, enum: [PAY_AT_STORE, MANUAL_QR_TRANSFER] }
+        settlementStatus: { $ref: '#/components/schemas/SettlementStatus' }
+        workflowState: { type: string }
+        payableAmount: { type: integer, format: int64 }
+        paidAmount: { type: integer, format: int64 }
+        refundedAmount: { type: integer, format: int64 }
+        outstandingAmount: { type: integer, format: int64 }
+    OrderTimelineEntry:
+      type: object
+      required: [status, at]
+      properties:
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        at: { type: string, format: date-time }
+    BranchOrderDetail:
+      type: object
+      description: The Order representation of API 04 §1, as Staff see it.
+      required: [orderId, orderCode, orderType, source, branch, status, fulfillment, recipient, customerNote, items,
+        discounts, totals, payment, timeline, pendingRevision, allowedActions, selfCancelDeadline, version]
+      properties:
+        orderId: { type: string, format: uuid }
+        orderCode: { type: string }
+        orderType: { type: string, enum: [INDIVIDUAL, GROUP] }
+        source: { type: string, enum: [CUSTOMER_WEB, STAFF, ADMIN] }
+        branch:
+          type: object
+          required: [branchId, name, timezone]
+          properties:
+            branchId: { type: string, format: uuid }
+            name: { type: string }
+            timezone: { type: string }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        fulfillment:
+          type: object
+          required: [type, timing, requestedDate, slotStart, slotEnd]
+          properties:
+            type: { type: string, enum: [PICKUP, DELIVERY] }
+            timing: { type: string, enum: [ASAP, SCHEDULED] }
+            requestedDate: { type: string, format: date }
+            slotStart: { type: [string, 'null'] }
+            slotEnd: { type: [string, 'null'] }
+        recipient:
+          type: object
+          required: [name, phone]
+          properties:
+            name: { type: string }
+            phone: { type: string, description: 'Full national phone with `CUSTOMER_PII_VIEW`, else masked.' }
+        customerNote: { type: [string, 'null'] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/OrderLine' }
+        discounts:
+          type: array
+          description: Applied promotions (S11); empty for now.
+          items: { type: object }
+        totals: { $ref: '#/components/schemas/OrderTotals' }
+        payment: { $ref: '#/components/schemas/OrderPayment' }
+        timeline:
+          type: array
+          items: { $ref: '#/components/schemas/OrderTimelineEntry' }
+        pendingRevision: { type: [object, 'null'], description: 'Staff amendments (Phase 2); always `null` for now.' }
+        allowedActions:
+          type: array
+          items: { $ref: '#/components/schemas/StaffOrderAction' }
+        selfCancelDeadline: { type: [string, 'null'], format: date-time }
+        version: { type: integer, format: int64 }
     CustomerLookup:
       type: object
       required: [customerId, displayName, phoneMasked, phone]
@@ -3426,6 +3683,15 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/ProductSummary' }
+        page: { $ref: './components/common.yaml#/components/schemas/OffsetPage' }
+    # After ProductPage: the generator names the shared inline OffsetPage after its first user (ProductPagePageDto).
+    OrderBoardPage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/OrderBoardItem' }
         page: { $ref: './components/common.yaml#/components/schemas/OffsetPage' }
     BranchListingPage:
       type: object

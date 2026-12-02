@@ -35,6 +35,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import com.jayway.jsonpath.JsonPath;
 import vn.hayi.shop.MutableClock;
 import vn.hayi.shop.MutableClockConfiguration;
+import vn.hayi.shop.StatementCounterConfiguration;
 import vn.hayi.shop.TestcontainersConfiguration;
 import vn.hayi.shop.branch.application.BranchHoursService;
 import vn.hayi.shop.branch.application.BranchService;
@@ -68,7 +69,8 @@ import vn.hayi.shop.shared.time.BranchTime;
  */
 @SpringBootTest
 @AutoConfigureMockMvc
-@Import({ TestcontainersConfiguration.class, MutableClockConfiguration.class, IdentityFixtures.class })
+@Import({ TestcontainersConfiguration.class, MutableClockConfiguration.class, IdentityFixtures.class,
+		StatementCounterConfiguration.class })
 abstract class CustomerOrderTestSupport {
 
 	@Autowired

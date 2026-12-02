@@ -137,6 +137,14 @@ public class CustomerOrderQueries {
 			.orElseThrow(() -> new IllegalStateException("Order " + orderId + " has no Payment"));
 		BranchLabel branch = label(this.branches.labels(List.of(order.getBranchId())), order.getBranchId());
 		List<String> allowed = order.selfCancellable(this.clock.instant()) ? List.of("CANCEL") : List.of();
+		return detailOf(order, payment, branch, allowed);
+	}
+
+	/**
+	 * API 04 §1 for any reader: the Customer here, Staff in {@link BranchOrderQueries}; only {@code allowedActions}
+	 * (and how the caller shows the phone) differ.
+	 */
+	static Detail detailOf(Order order, PaymentState payment, BranchLabel branch, List<String> allowed) {
 		return new Detail(order.getId(), order.getOrderCode(), order.getOrderType(), order.getSource(), branch,
 				order.getStatus().name(), order.getFulfillmentType(), order.getFulfillmentTiming(),
 				order.getRequestedDate(), order.getSlotStart(), order.getSlotEnd(), order.getRecipientName(),
@@ -165,7 +173,7 @@ public class CustomerOrderQueries {
 	}
 
 	/** Branches are never deleted (Branch §4.5); the fallback only guards against a broken reference. */
-	private static BranchLabel label(Map<UUID, BranchLabel> labels, UUID branchId) {
+	static BranchLabel label(Map<UUID, BranchLabel> labels, UUID branchId) {
 		return labels.getOrDefault(branchId, new BranchLabel(branchId, "", BranchTime.DEFAULT_ZONE.getId()));
 	}
 
