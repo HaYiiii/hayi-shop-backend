@@ -38,6 +38,11 @@ public interface OrderRepository extends Repository<Order, UUID> {
 	@Query("select o from SalesOrder o where o.id = :id and o.customerId = :customerId")
 	Optional<Order> lockByIdAndCustomerId(UUID id, UUID customerId);
 
+	/** As {@link #lockByIdAndCustomerId}, for a Staff command at this Branch (API README §3.1). */
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@Query("select o from SalesOrder o where o.id = :id and o.branchId = :branchId")
+	Optional<Order> lockByIdAndBranchId(UUID id, UUID branchId);
+
 	boolean existsByOrderCode(String orderCode);
 
 	/**

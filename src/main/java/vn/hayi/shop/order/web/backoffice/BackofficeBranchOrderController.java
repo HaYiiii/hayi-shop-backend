@@ -18,6 +18,7 @@ import vn.hayi.shop.identity.api.CustomerContacts;
 import vn.hayi.shop.order.application.BranchOrderQueries;
 import vn.hayi.shop.order.application.CreateOrderService;
 import vn.hayi.shop.order.application.CustomerOrderQueries;
+import vn.hayi.shop.order.application.OrderCommandService;
 import vn.hayi.shop.order.application.PricingAckRequiredException;
 import vn.hayi.shop.platform.idempotency.IdempotentCommands;
 import vn.hayi.shop.platform.security.AccessDecision;
@@ -30,12 +31,14 @@ import vn.hayi.shop.platform.web.spec.backoffice.api.BranchOrdersApi;
 import vn.hayi.shop.platform.web.spec.backoffice.model.BranchOrderDetailDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.CheckoutPricingResultDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderBoardPageDto;
-import vn.hayi.shop.platform.web.spec.backoffice.model.ProductPagePageDto;
-import vn.hayi.shop.platform.web.spec.backoffice.model.OrderStatusDto;
-import vn.hayi.shop.platform.web.spec.backoffice.model.SettlementStatusDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.OrderCommandRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderOnBehalfPreviewRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderOnBehalfRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderPlacedDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.OrderStatusDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.ProductPagePageDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.SettlementStatusDto;
+import vn.hayi.shop.shared.concurrency.ExpectedVersion;
 
 /**
  * Orders of one Branch for Staff (API 04 §3). The {@code {branchId}} path variable puts each endpoint in that Branch's
@@ -56,13 +59,17 @@ class BackofficeBranchOrderController implements BranchOrdersApi {
 
 	private final BranchOrderQueries queries;
 
+	private final OrderCommandService commands;
+
 	BackofficeBranchOrderController(CreateOrderService orders, CustomerContacts contacts,
-			IdempotentCommands idempotent, PermissionEvaluator permissions, BranchOrderQueries queries) {
+			IdempotentCommands idempotent, PermissionEvaluator permissions, BranchOrderQueries queries,
+			OrderCommandService commands) {
 		this.orders = orders;
 		this.contacts = contacts;
 		this.idempotent = idempotent;
 		this.permissions = permissions;
 		this.queries = queries;
+		this.commands = commands;
 	}
 
 	@Override
@@ -98,6 +105,67 @@ class BackofficeBranchOrderController implements BranchOrdersApi {
 		return ResponseEntity.ok()
 			.eTag(VersionTags.of(order.version()))
 			.body(BackofficeOrderDtos.toDto(order, holds(Permission.CUSTOMER_PII_VIEW, branchId)));
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_CONFIRM)
+	public ResponseEntity<BranchOrderDetailDto> confirmBranchOrder(UUID branchId, UUID orderId, String xCsrfToken,
+			String ifMatch, String idempotencyKey, OrderCommandRequestDto body) {
+		return command(branchId, orderId, OrderCommandService.Command.CONFIRM, body, ifMatch, idempotencyKey);
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_PREPARE)
+	public ResponseEntity<BranchOrderDetailDto> startPreparingBranchOrder(UUID branchId, UUID orderId,
+			String xCsrfToken, String ifMatch, String idempotencyKey, OrderCommandRequestDto body) {
+		return command(branchId, orderId, OrderCommandService.Command.START_PREPARING, body, ifMatch, idempotencyKey);
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_PREPARE)
+	public ResponseEntity<BranchOrderDetailDto> markBranchOrderReady(UUID branchId, UUID orderId, String xCsrfToken,
+			String ifMatch, String idempotencyKey, OrderCommandRequestDto body) {
+		return command(branchId, orderId, OrderCommandService.Command.MARK_READY, body, ifMatch, idempotencyKey);
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_COMPLETE)
+	public ResponseEntity<BranchOrderDetailDto> completeBranchOrder(UUID branchId, UUID orderId, String xCsrfToken,
+			String ifMatch, String idempotencyKey, OrderCommandRequestDto body) {
+		return command(branchId, orderId, OrderCommandService.Command.COMPLETE, body, ifMatch, idempotencyKey);
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_CANCEL)
+	public ResponseEntity<BranchOrderDetailDto> cancelBranchOrder(UUID branchId, UUID orderId,
+			OrderCommandRequestDto body, String xCsrfToken, String ifMatch, String idempotencyKey) {
+		return command(branchId, orderId, OrderCommandService.Command.CANCEL, body, ifMatch, idempotencyKey);
+	}
+
+	/**
+	 * One semantic command (API 04 §3.2): {@code If-Match} optional (O5), {@code Idempotency-Key} optional (README §7);
+	 * answers the Order after the change.
+	 */
+	private ResponseEntity<BranchOrderDetailDto> command(UUID branchId, UUID orderId,
+			OrderCommandService.Command command, OrderCommandRequestDto body, String ifMatch, String idempotencyKey) {
+		ExpectedVersion expected = VersionTags.optional(ifMatch);
+		OrderCommandRequestDto request = (body != null) ? body : new OrderCommandRequestDto();
+		OrderCommandService.Input input = new OrderCommandService.Input(text(request.getReasonCode()),
+				text(request.getReason()), Boolean.TRUE.equals(request.getOverride()),
+				holds(Permission.ORDER_READY_OVERRIDE, branchId), holds(Permission.ORDER_CANCEL_PRIVILEGED, branchId));
+		UUID userId = AuthenticatedSession.require().userId();
+		return this.idempotent.optional("ORDER_" + command.name(), idempotencyKey, request,
+				BranchOrderDetailDto.class, Isolation.READ_COMMITTED, () -> {
+					this.commands.execute(branchId, orderId, command, input, expected, userId);
+					CustomerOrderQueries.Detail order = this.queries.detail(branchId, orderId, abilities(branchId));
+					return ResponseEntity.ok()
+						.eTag(VersionTags.of(order.version()))
+						.body(BackofficeOrderDtos.toDto(order, holds(Permission.CUSTOMER_PII_VIEW, branchId)));
+				});
+	}
+
+	private static String text(String value) {
+		return (value != null && !value.isBlank()) ? value.strip() : null;
 	}
 
 	/** The caller's order permissions at this Branch, for {@code allowedActions} (API 04 §3.1). */

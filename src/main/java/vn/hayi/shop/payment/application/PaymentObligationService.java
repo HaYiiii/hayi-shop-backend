@@ -1,6 +1,7 @@
 package vn.hayi.shop.payment.application;
 
 import java.time.Clock;
+import java.util.List;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
@@ -31,6 +32,17 @@ class PaymentObligationService implements PaymentObligations {
 			.save(Payment.payAtStore(orderId, branchId, payerCustomerId, payableAmount, this.clock.instant()));
 		return new PaymentSummary(payment.getId(), payment.getPaymentMethod().name(),
 				payment.getSettlementStatus().name(), payment.getRequiredPrepaymentAmount(), payment.getPaymentDueAt());
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public PrepaymentEligibility prepaymentEligibility(UUID orderId) {
+		// PAY_AT_STORE only (Decision BA5, S6): nothing to prepay. S7 adds MANUAL_QR_TRANSFER's verified amount.
+		return this.payments.findByOrderId(orderId)
+			.map(payment -> new PrepaymentEligibility(payment.getRequiredPrepaymentAmount() == 0,
+					payment.getRequiredPrepaymentAmount(), payment.getPaidAmount() - payment.getRefundedAmount(),
+					(payment.getRequiredPrepaymentAmount() == 0) ? List.of() : List.of("PREPAYMENT_REQUIRED")))
+			.orElseThrow(() -> new IllegalStateException("Order " + orderId + " has no Payment"));
 	}
 
 	@Override

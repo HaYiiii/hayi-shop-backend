@@ -83,6 +83,10 @@ public class CancelOrderService {
 		this.payments.cancelForOrder(orderId);
 		this.outbox.append(ORDER_CANCELLED, "order", "Order", orderId, new OrderCancelled(orderId,
 				order.getOrderCode(), order.getCustomerId(), order.getBranchId(), from, reasonCode, "CUSTOMER", now));
+		// Every status change is published for the Board and the Customer's tracking (BE #138, #140).
+		this.outbox.append(OrderCommandService.ORDER_STATUS_CHANGED, "order", "Order", orderId,
+				new OrderCommandService.OrderStatusChanged(orderId, order.getOrderCode(), order.getBranchId(),
+						order.getCustomerId(), from, "CANCELLED", "CANCEL", "USER", userId, now));
 		this.audit.record(AuditEntry
 			.of(ActorContext.customer(userId), AuditSource.CUSTOMER_WEB, "ORDER_CANCEL", "Order", orderId)
 			.withBranch(order.getBranchId())

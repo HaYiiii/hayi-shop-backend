@@ -46,6 +46,12 @@ public class OrderStatusChange {
 
 	static OrderStatusChange byUser(OrderStatus from, OrderStatus to, String command, UUID userId, String persona,
 			String reason, Instant now) {
+		return byUser(from, to, command, userId, persona, reason, false, now);
+	}
+
+	/** @param privileged an exceptional step: a cancel after {@code PREPARING}, a {@code READY} override (§16.5) */
+	static OrderStatusChange byUser(OrderStatus from, OrderStatus to, String command, UUID userId, String persona,
+			String reason, boolean privileged, Instant now) {
 		OrderStatusChange change = new OrderStatusChange();
 		change.id = UuidV7.generate();
 		change.fromStatus = from;
@@ -55,6 +61,7 @@ public class OrderStatusChange {
 		change.actorUserId = userId;
 		change.actorPersona = persona;
 		change.reason = reason;
+		change.privileged = privileged;
 		change.occurredAt = now;
 		return change;
 	}
