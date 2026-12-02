@@ -2561,6 +2561,254 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/orders/{orderId}/confirm:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [BranchOrders]
+      operationId: confirmBranchOrder
+      summary: Confirm a PENDING Order
+      description: |
+        `ORDER_CONFIRM` (API 04 §3.2): `PENDING` → `CONFIRMED` when the prepayment is eligible (Order §7.11; always with
+        `PAY_AT_STORE` in S6). Rules in API 04 §3.2 "Quy tắc lệnh (BE #138)". Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IfMatchOptional'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrderCommandRequest' }
+      responses:
+        '200':
+          description: The Order after the command (API 04 §1).
+          headers:
+            ETag:
+              description: '`"v{version}"` of the Order.'
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BranchOrderDetail' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`ORDER_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`ORDER_INVALID_TRANSITION` with `currentStatus`, `CONCURRENT_MODIFICATION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '422':
+          description: '`PREPAYMENT_NOT_SATISFIED` (with `requiredPrepaymentAmount`, `verifiedNetPaidAmount`, `reasons`), `CHECKLIST_INCOMPLETE` or `CANCEL_REASON_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/orders/{orderId}/start-preparing:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [BranchOrders]
+      operationId: startPreparingBranchOrder
+      summary: Start preparing a CONFIRMED Order
+      description: |
+        `ORDER_PREPARE` (API 04 §3.2): `CONFIRMED` → `PREPARING` when the prepayment is eligible for the current payable
+        (Order §7.12). Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IfMatchOptional'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrderCommandRequest' }
+      responses:
+        '200':
+          description: The Order after the command (API 04 §1).
+          headers:
+            ETag:
+              description: '`"v{version}"` of the Order.'
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BranchOrderDetail' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`ORDER_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`ORDER_INVALID_TRANSITION` with `currentStatus`, `CONCURRENT_MODIFICATION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '422':
+          description: '`PREPAYMENT_NOT_SATISFIED` (with `requiredPrepaymentAmount`, `verifiedNetPaidAmount`, `reasons`), `CHECKLIST_INCOMPLETE` or `CANCEL_REASON_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/orders/{orderId}/mark-ready:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [BranchOrders]
+      operationId: markBranchOrderReady
+      summary: Mark a PREPARING Order ready
+      description: |
+        `ORDER_PREPARE` (API 04 §3.2, Staff Ops §16.5): `PREPARING` → `READY` when the checklist is done
+        (`422 CHECKLIST_INCOMPLETE` otherwise), or with `override: true` + `reason` under `ORDER_READY_OVERRIDE`
+        (missing → `403 PERMISSION_DENIED`; no `reason` → `400`), audited. Until the checklist exists (BE #139) an Order
+        has nothing to check. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IfMatchOptional'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrderCommandRequest' }
+      responses:
+        '200':
+          description: The Order after the command (API 04 §1).
+          headers:
+            ETag:
+              description: '`"v{version}"` of the Order.'
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BranchOrderDetail' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`ORDER_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`ORDER_INVALID_TRANSITION` with `currentStatus`, `CONCURRENT_MODIFICATION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '422':
+          description: '`PREPAYMENT_NOT_SATISFIED` (with `requiredPrepaymentAmount`, `verifiedNetPaidAmount`, `reasons`), `CHECKLIST_INCOMPLETE` or `CANCEL_REASON_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/orders/{orderId}/complete:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [BranchOrders]
+      operationId: completeBranchOrder
+      summary: Complete a READY Order
+      description: '`ORDER_COMPLETE` (API 04 §3.2): `READY` → `COMPLETED` (PICKUP). Requires `X-CSRF-Token`.'
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IfMatchOptional'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrderCommandRequest' }
+      responses:
+        '200':
+          description: The Order after the command (API 04 §1).
+          headers:
+            ETag:
+              description: '`"v{version}"` of the Order.'
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BranchOrderDetail' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`ORDER_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`ORDER_INVALID_TRANSITION` with `currentStatus`, `CONCURRENT_MODIFICATION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '422':
+          description: '`PREPAYMENT_NOT_SATISFIED` (with `requiredPrepaymentAmount`, `verifiedNetPaidAmount`, `reasons`), `CHECKLIST_INCOMPLETE` or `CANCEL_REASON_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/orders/{orderId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [BranchOrders]
+      operationId: cancelBranchOrder
+      summary: Cancel an Order of the Branch
+      description: |
+        `ORDER_CANCEL` (API 04 §3.2, Order §7.6): the whole Order from `PENDING` to `READY`. `reasonCode` is required
+        (missing → `422 CANCEL_REASON_REQUIRED`). Once `PREPARING` or `READY` it is exceptional: `ORDER_CANCEL_PRIVILEGED`
+        (missing → `403 PERMISSION_DENIED`) and a `reason` (missing → `422 CANCEL_REASON_REQUIRED`). Same consequences as
+        T5: the slot is released, a Payment with nothing collected becomes `CANCELLED`, `OrderCancelled` is published.
+        Audited. `COMPLETED` / `CANCELLED` → `409 ORDER_INVALID_TRANSITION`. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IfMatchOptional'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrderCommandRequest' }
+      responses:
+        '200':
+          description: The Order after the command (API 04 §1).
+          headers:
+            ETag:
+              description: '`"v{version}"` of the Order.'
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BranchOrderDetail' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`ORDER_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`ORDER_INVALID_TRANSITION` with `currentStatus`, `CONCURRENT_MODIFICATION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '422':
+          description: '`PREPAYMENT_NOT_SATISFIED` (with `requiredPrepaymentAmount`, `verifiedNetPaidAmount`, `reasons`), `CHECKLIST_INCOMPLETE` or `CANCEL_REASON_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /branches/{branchId}/orders/preview:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -2781,6 +3029,11 @@ components:
       required: true
       description: A malformed id is outside every scope → `403 BRANCH_SCOPE_DENIED` (Decision M1).
       schema: { type: string, format: uuid }
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     CategoryId:
       name: categoryId
       in: path
@@ -2998,6 +3251,16 @@ components:
           items: { $ref: '#/components/schemas/StaffOrderAction' }
         selfCancelDeadline: { type: [string, 'null'], format: date-time }
         version: { type: integer, format: int64 }
+    OrderCommandRequest:
+      type: object
+      description: API 04 §3.2; fields a command does not use are ignored.
+      properties:
+        reasonCode: { type: [string, 'null'], maxLength: 64, description: 'Cancel: required, e.g. `CUSTOMER_REQUEST`.' }
+        reason:
+          type: [string, 'null']
+          maxLength: 500
+          description: 'Cancel after `PREPARING`: required. `mark-ready` with `override`: required.'
+        override: { type: boolean, default: false, description: '`mark-ready` only: skip the checklist (`ORDER_READY_OVERRIDE`).' }
     CustomerLookup:
       type: object
       required: [customerId, displayName, phoneMasked, phone]

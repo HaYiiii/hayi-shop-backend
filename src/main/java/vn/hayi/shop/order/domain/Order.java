@@ -234,6 +234,81 @@ public class Order implements Persistable<UUID> {
 				OrderStatusChange.byUser(from, OrderStatus.CANCELLED, "CancelOrder", userId, "CUSTOMER", reasonCode, now));
 	}
 
+	/** Staff confirm (API 04 §3.2): {@code PENDING} → {@code CONFIRMED}; the prepayment guard is the caller's. */
+	public void confirm(UUID userId, Instant now) {
+		move("Confirm", OrderStatus.PENDING, OrderStatus.CONFIRMED, userId, null, false, now);
+	}
+
+	/** {@code CONFIRMED} → {@code PREPARING}; the prepayment guard is the caller's (Order §7.12). */
+	public void startPreparing(UUID userId, Instant now) {
+		move("StartPreparing", OrderStatus.CONFIRMED, OrderStatus.PREPARING, userId, null, false, now);
+	}
+
+	/**
+	 * {@code PREPARING} → {@code READY} when the checklist is done, or by a privileged override with a reason (Staff
+	 * Ops §16.5); whether the caller may override is checked before.
+	 * @throws DomainException {@code CHECKLIST_INCOMPLETE}, {@code ORDER_INVALID_TRANSITION}
+	 */
+	public void markReady(boolean checklistDone, boolean override, String reason, UUID userId, Instant now) {
+		requireStatus("MarkReady", OrderStatus.PREPARING);
+		if (!checklistDone && !override) {
+			throw new DomainException(OrderErrorCode.CHECKLIST_INCOMPLETE, "Order " + this.id + " checklist not done");
+		}
+		move("MarkReady", OrderStatus.PREPARING, OrderStatus.READY, userId, reason, override && !checklistDone, now);
+	}
+
+	/** {@code READY} → {@code COMPLETED} (PICKUP; {@code DELIVERING} is not used yet). */
+	public void complete(UUID userId, Instant now) {
+		move("Complete", OrderStatus.READY, OrderStatus.COMPLETED, userId, null, false, now);
+	}
+
+	/** A Staff cancel after {@code PREPARING} starts is exceptional (Order §7.6): privileged permission and reason. */
+	public boolean staffCancelIsPrivileged() {
+		return this.status == OrderStatus.PREPARING || this.status == OrderStatus.READY;
+	}
+
+	/**
+	 * Staff cancel the whole order (API 04 §3.2, Order §7.6) from {@code PENDING} to {@code READY}. Whether the caller
+	 * holds the privileged permission is checked before; releasing the slot and the Payment is the caller's (T5).
+	 * @throws DomainException {@code CANCEL_REASON_REQUIRED} without a code, or without a text when privileged;
+	 * {@code ORDER_INVALID_TRANSITION} once {@code COMPLETED} or {@code CANCELLED}
+	 */
+	public void cancelByStaff(String reasonCode, String reasonText, UUID userId, Instant now) {
+		if (this.status == OrderStatus.COMPLETED || this.status == OrderStatus.CANCELLED
+				|| this.status == OrderStatus.DELIVERING) {
+			throw new InvalidTransitionException("Cancel", this.status);
+		}
+		boolean privileged = staffCancelIsPrivileged();
+		if (reasonCode == null || (privileged && reasonText == null)) {
+			throw new DomainException(OrderErrorCode.CANCEL_REASON_REQUIRED,
+					"Cancel of Order " + this.id + " needs " + ((reasonCode == null) ? "reasonCode" : "reason"));
+		}
+		OrderStatus from = this.status;
+		this.status = OrderStatus.CANCELLED;
+		this.cancelledAt = now;
+		this.cancelReasonCode = reasonCode;
+		this.cancelReasonText = reasonText;
+		this.cancelledByActorType = "USER";
+		this.cancelledByUserId = userId;
+		this.updatedAt = now;
+		this.timeline.add(OrderStatusChange.byUser(from, OrderStatus.CANCELLED, "CancelOrder", userId, "STAFF",
+				reasonCode, privileged, now));
+	}
+
+	private void requireStatus(String command, OrderStatus expected) {
+		if (this.status != expected) {
+			throw new InvalidTransitionException(command, this.status);
+		}
+	}
+
+	private void move(String command, OrderStatus from, OrderStatus to, UUID userId, String reason, boolean privileged,
+			Instant now) {
+		requireStatus(command, from);
+		this.status = to;
+		this.updatedAt = now;
+		this.timeline.add(OrderStatusChange.byUser(from, to, command, userId, "STAFF", reason, privileged, now));
+	}
+
 	@Override
 	public UUID getId() {
 		return this.id;
