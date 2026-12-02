@@ -1,6 +1,12 @@
 package vn.hayi.shop.order.web.backoffice;
 
 import java.net.URI;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.http.ResponseEntity;
@@ -9,15 +15,24 @@ import org.springframework.web.bind.annotation.RestController;
 
 import vn.hayi.shop.cart.api.CheckoutPreview;
 import vn.hayi.shop.identity.api.CustomerContacts;
+import vn.hayi.shop.order.application.BranchOrderQueries;
 import vn.hayi.shop.order.application.CreateOrderService;
+import vn.hayi.shop.order.application.CustomerOrderQueries;
 import vn.hayi.shop.order.application.PricingAckRequiredException;
 import vn.hayi.shop.platform.idempotency.IdempotentCommands;
+import vn.hayi.shop.platform.security.AccessDecision;
 import vn.hayi.shop.platform.security.AuthenticatedSession;
 import vn.hayi.shop.platform.security.Permission;
 import vn.hayi.shop.platform.security.PermissionEvaluator;
 import vn.hayi.shop.platform.security.RequiresPermission;
+import vn.hayi.shop.platform.web.VersionTags;
 import vn.hayi.shop.platform.web.spec.backoffice.api.BranchOrdersApi;
+import vn.hayi.shop.platform.web.spec.backoffice.model.BranchOrderDetailDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.CheckoutPricingResultDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.OrderBoardPageDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.ProductPagePageDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.OrderStatusDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.SettlementStatusDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderOnBehalfPreviewRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderOnBehalfRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderPlacedDto;
@@ -39,12 +54,62 @@ class BackofficeBranchOrderController implements BranchOrdersApi {
 
 	private final PermissionEvaluator permissions;
 
+	private final BranchOrderQueries queries;
+
 	BackofficeBranchOrderController(CreateOrderService orders, CustomerContacts contacts,
-			IdempotentCommands idempotent, PermissionEvaluator permissions) {
+			IdempotentCommands idempotent, PermissionEvaluator permissions, BranchOrderQueries queries) {
 		this.orders = orders;
 		this.contacts = contacts;
 		this.idempotent = idempotent;
 		this.permissions = permissions;
+		this.queries = queries;
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_VIEW)
+	public ResponseEntity<OrderBoardPageDto> listBranchOrders(UUID branchId, String view, List<OrderStatusDto> status,
+			LocalDate requestedDate, String slotStart, List<SettlementStatusDto> paymentState, String q, Integer page,
+			Integer size) {
+		Set<String> statuses = new HashSet<>();
+		if (status != null) {
+			status.forEach(value -> statuses.add(value.getValue()));
+		}
+		Set<String> paymentStates = new HashSet<>();
+		if (paymentState != null) {
+			paymentState.forEach(value -> paymentStates.add(value.getValue()));
+		}
+		int pageNumber = (page != null) ? page : 0;
+		int pageSize = (size != null) ? size : 20;
+		BranchOrderQueries.BoardPage board = this.queries.board(branchId,
+				new BranchOrderQueries.BoardQuery((view != null) ? view : "SLOT", statuses, requestedDate,
+						(slotStart != null) ? LocalTime.parse(slotStart) : null, paymentStates, q, pageNumber,
+						pageSize),
+				abilities(branchId));
+		int totalPages = (int) ((board.totalItems() + pageSize - 1) / pageSize);
+		return ResponseEntity.ok(new OrderBoardPageDto(
+				board.items().stream().map(BackofficeOrderDtos::toDto).toList(),
+				new ProductPagePageDto(pageNumber, pageSize, board.totalItems(), totalPages)));
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_VIEW)
+	public ResponseEntity<BranchOrderDetailDto> getBranchOrder(UUID branchId, UUID orderId) {
+		CustomerOrderQueries.Detail order = this.queries.detail(branchId, orderId, abilities(branchId));
+		return ResponseEntity.ok()
+			.eTag(VersionTags.of(order.version()))
+			.body(BackofficeOrderDtos.toDto(order, holds(Permission.CUSTOMER_PII_VIEW, branchId)));
+	}
+
+	/** The caller's order permissions at this Branch, for {@code allowedActions} (API 04 §3.1). */
+	private BranchOrderQueries.StaffAbilities abilities(UUID branchId) {
+		return new BranchOrderQueries.StaffAbilities(holds(Permission.ORDER_CONFIRM, branchId),
+				holds(Permission.ORDER_PREPARE, branchId), holds(Permission.ORDER_COMPLETE, branchId),
+				holds(Permission.ORDER_CANCEL, branchId), holds(Permission.ORDER_CANCEL_PRIVILEGED, branchId));
+	}
+
+	private boolean holds(Permission permission, UUID branchId) {
+		return this.permissions.evaluate(AuthenticatedSession.require().userId(), permission,
+				Optional.of(branchId)) == AccessDecision.GRANTED;
 	}
 
 	@Override

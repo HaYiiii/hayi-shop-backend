@@ -35,6 +35,7 @@ class BackofficeCustomerController implements CustomersApi {
 	@Override
 	@RequiresPermission(Permission.CUSTOMER_VIEW)
 	public ResponseEntity<CustomerLookupListDto> findCustomersByPhone(String phone) {
+		// Customers belong to no Branch, so PII is checked "anywhere" here; Order screens check it at their Branch.
 		boolean pii = this.permissions.evaluate(AuthenticatedSession.require().userId(), Permission.CUSTOMER_PII_VIEW,
 				Optional.empty()) == AccessDecision.GRANTED;
 		return ResponseEntity.ok(new CustomerLookupListDto(this.lookup.byPhone(phone)

@@ -116,8 +116,8 @@ public class CheckoutPreviewService {
 	/** Prices {@code cart} (or no Cart) for {@code request}; the caller decides how the Cart was loaded. */
 	Evaluation evaluate(Cart cart, UUID branchId, Request request, Recipient defaultRecipient) {
 		List<Item> items = (cart != null) ? cart.getItems().stream().map(Item::of).toList() : List.of();
-		return evaluate((cart != null) ? cart.getId() : null, (cart != null) ? cart.getVersion() : 0, items, branchId,
-				request, defaultRecipient);
+		return evaluate((cart != null) ? cart.getCustomerId() : null, (cart != null) ? cart.getId() : null,
+				(cart != null) ? cart.getVersion() : 0, items, branchId, request, defaultRecipient);
 	}
 
 	/** The Customer profile of {@code userId}, else {@code CUSTOMER_PROFILE_NOT_FOUND}. */
@@ -134,10 +134,12 @@ public class CheckoutPreviewService {
 	/**
 	 * Prices {@code items} for {@code request}: the Cart's, or the lines of an order on behalf ({@code cartId}
 	 * {@code null}).
+	 * @param customerId whose order it is, part of the fingerprint: a preview for one Customer never places an order
+	 * for another (review of PR #143)
 	 * @param defaultRecipient used when the request has no recipient
 	 */
-	Evaluation evaluate(UUID cartId, long cartVersion, List<Item> items, UUID branchId, Request request,
-			Recipient defaultRecipient) {
+	Evaluation evaluate(UUID customerId, UUID cartId, long cartVersion, List<Item> items, UUID branchId,
+			Request request, Recipient defaultRecipient) {
 		int itemCount = items.stream().mapToInt(Item::quantity).sum();
 		List<Issue> issues = new ArrayList<>();
 		if (items.isEmpty()) {
@@ -184,8 +186,8 @@ public class CheckoutPreviewService {
 				? PricingResult.BLOCKED
 				: issues.stream().anyMatch(issue -> issue.severity() == Severity.ACK_REQUIRED)
 						? PricingResult.REQUIRES_ACKNOWLEDGMENT : PricingResult.VALID;
-		String fingerprint = fingerprint(cartId, cartVersion, items, lines, totals, fulfillment, recipient, method,
-				issues);
+		String fingerprint = fingerprint(customerId, cartId, cartVersion, items, lines, totals, fulfillment, recipient,
+				method, issues);
 		return new Evaluation(new CheckoutPreview(result, fingerprint, cartVersion, lines, totals, fulfillment,
 				recipient, payment, List.of(payAtStore), issues), resolved, items);
 	}
@@ -266,11 +268,16 @@ public class CheckoutPreviewService {
 	 * SHA-256 of everything the Customer agrees to (Decision AZ5), in a fixed order, every field length-prefixed so a
 	 * recipient name with {@code |} or a newline cannot collide (review of #128).
 	 */
-	private static String fingerprint(UUID cartId, long cartVersion, List<Item> items, List<Line> lines,
-			CheckoutPreview.Totals totals, CheckoutPreview.Fulfillment fulfillment, Recipient recipient, String method,
-			List<Issue> issues) {
-		// v3: what each line is, not only its ref, so lines without a Cart (BE #142) cannot change unseen.
-		Fingerprint fingerprint = Fingerprint.of("checkout-v3").add(cartId).add(cartVersion).add(lines.size());
+	private static String fingerprint(UUID customerId, UUID cartId, long cartVersion, List<Item> items,
+			List<Line> lines, CheckoutPreview.Totals totals, CheckoutPreview.Fulfillment fulfillment,
+			Recipient recipient, String method, List<Issue> issues) {
+		// v4: what each line is, not only its ref, and whose order it is, so lines without a Cart (BE #142) cannot
+		// change, nor go to another Customer, unseen.
+		Fingerprint fingerprint = Fingerprint.of("checkout-v4")
+			.add(customerId)
+			.add(cartId)
+			.add(cartVersion)
+			.add(lines.size());
 		for (int i = 0; i < lines.size(); i++) {
 			Item item = items.get(i);
 			fingerprint.add(item.productId()).add(item.variantId()).add(item.optionItemIds().size());
