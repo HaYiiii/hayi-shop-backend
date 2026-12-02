@@ -17,6 +17,9 @@ public interface CustomerProfiles {
 	record Summary(UUID customerId, String displayName, long version) {
 	}
 
+	/** A profile by its {@code customerId}, for an order Staff place on behalf (API 04 §3.5). */
+	Optional<Summary> findById(UUID customerId);
+
 	/**
 	 * Renames the user's profile at {@code expectedVersion} (API 07 §1, Decision O); the same name keeps the version.
 	 * @throws vn.hayi.shop.shared.error.DomainException {@code CUSTOMER_PROFILE_NOT_FOUND},

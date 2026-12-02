@@ -17,10 +17,13 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import vn.hayi.shop.cart.api.CheckoutForOrders;
+import vn.hayi.shop.cart.api.CheckoutForOrders.LineInput;
 import vn.hayi.shop.cart.api.CheckoutForOrders.OrderCheckout;
 import vn.hayi.shop.cart.api.CheckoutForOrders.OrderLine;
 import vn.hayi.shop.cart.api.CheckoutPreview;
 import vn.hayi.shop.cart.api.CheckoutPreview.PricingResult;
+import vn.hayi.shop.customer.api.CustomerErrorCode;
+import vn.hayi.shop.customer.api.CustomerProfiles;
 import vn.hayi.shop.fulfillment.api.SlotClaims;
 import vn.hayi.shop.fulfillment.api.SlotClaims.SlotClaim;
 import vn.hayi.shop.order.domain.Order;
@@ -29,6 +32,7 @@ import vn.hayi.shop.order.domain.OrderErrorCode;
 import vn.hayi.shop.order.domain.OrderItem;
 import vn.hayi.shop.order.domain.OrderItemOption;
 import vn.hayi.shop.order.domain.OrderRepository;
+import vn.hayi.shop.order.domain.OrderSource;
 import vn.hayi.shop.payment.api.PaymentObligations;
 import vn.hayi.shop.payment.api.PaymentObligations.PaymentSummary;
 import vn.hayi.shop.platform.outbox.OutboxWriter;
@@ -65,10 +69,13 @@ public class CreateOrderService {
 
 	private final Clock clock;
 
+	private final CustomerProfiles customers;
+
 	private final RandomGenerator random = new SecureRandom();
 
 	CreateOrderService(CheckoutForOrders checkout, SlotClaims slots, PaymentObligations payments,
-			OrderRepository orders, OutboxWriter outbox, ApplicationEventPublisher events, Clock clock) {
+			OrderRepository orders, OutboxWriter outbox, ApplicationEventPublisher events, Clock clock,
+			CustomerProfiles customers) {
 		this.checkout = checkout;
 		this.slots = slots;
 		this.payments = payments;
@@ -76,6 +83,7 @@ public class CreateOrderService {
 		this.outbox = outbox;
 		this.events = events;
 		this.clock = clock;
+		this.customers = customers;
 	}
 
 	/**
@@ -101,17 +109,73 @@ public class CreateOrderService {
 		OrderCheckout priced = this.checkout.price(userId, command.branchId(), command.cartVersion(),
 				command.request());
 		CheckoutPreview pricing = priced.pricing();
+		boolean ackMissing = pricing.pricingResult() == PricingResult.REQUIRES_ACKNOWLEDGMENT
+				&& !pricing.fingerprint().equals(command.acknowledgedFingerprint());
+		return place(priced, ackMissing, command.branchId(), command.request(), command.customerNote(),
+				OrderSource.CUSTOMER_WEB, userId);
+	}
+
+	/**
+	 * What Staff send to place an order on a Customer's behalf (API 04 §3.5, BE #142), already checked by the web
+	 * layer: at least one line, a recipient, PICKUP {@code SCHEDULED}, no coupon.
+	 * @param acknowledgedFingerprint the preview's fingerprint, required
+	 * @param storeWide the caller may place orders on behalf at every Branch: source {@code ADMIN}, else {@code STAFF}
+	 */
+	public record OnBehalfCommand(UUID customerId, UUID branchId, List<LineInput> lines, CheckoutPreview.Request request,
+			String customerNote, String acknowledgedFingerprint, boolean storeWide) {
+
+		public OnBehalfCommand {
+			lines = List.copyOf(lines);
+		}
+
+	}
+
+	/**
+	 * The preview of an order on behalf: the same pricing as the create, nothing written.
+	 * @throws DomainException {@code CUSTOMER_PROFILE_NOT_FOUND}, {@code BRANCH_NOT_FOUND}
+	 */
+	@Transactional(readOnly = true)
+	public CheckoutPreview previewOnBehalf(UUID customerId, UUID branchId, List<LineInput> lines,
+			CheckoutPreview.Request request) {
+		requireCustomer(customerId);
+		return this.checkout.priceLines(customerId, branchId, lines, request).pricing();
+	}
+
+	/**
+	 * Places an order on a Customer's behalf through the same T1 as {@link #create} (API 04 §3.5), without a Cart.
+	 * Without a Cart nothing was "last seen", so any change since the preview needs the new fingerprint (BE #142 (b)).
+	 * @throws DomainException as {@link #create}, without {@code CART_CHANGED}; {@code CUSTOMER_PROFILE_NOT_FOUND}
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public Placed createOnBehalf(UUID staffUserId, OnBehalfCommand command) {
+		requireCustomer(command.customerId());
+		OrderCheckout priced = this.checkout.priceLines(command.customerId(), command.branchId(), command.lines(),
+				command.request());
+		boolean ackMissing = !priced.pricing().fingerprint().equals(command.acknowledgedFingerprint());
+		return place(priced, ackMissing, command.branchId(), command.request(), command.customerNote(),
+				command.storeWide() ? OrderSource.ADMIN : OrderSource.STAFF, staffUserId);
+	}
+
+	private void requireCustomer(UUID customerId) {
+		if (this.customers.findById(customerId).isEmpty()) {
+			throw new DomainException(CustomerErrorCode.CUSTOMER_PROFILE_NOT_FOUND, "No Customer " + customerId);
+		}
+	}
+
+	/** T1 from a priced checkout on: guards, slot claim, Order + Payment, outbox; one path for every source. */
+	private Placed place(OrderCheckout priced, boolean ackMissing, UUID branchId, CheckoutPreview.Request request,
+			String customerNote, OrderSource source, UUID userId) {
+		CheckoutPreview pricing = priced.pricing();
 		if (pricing.pricingResult() == PricingResult.BLOCKED) {
 			throw new CheckoutBlockedException(pricing.issues());
 		}
-		if (pricing.pricingResult() == PricingResult.REQUIRES_ACKNOWLEDGMENT
-				&& !pricing.fingerprint().equals(command.acknowledgedFingerprint())) {
+		if (ackMissing) {
 			throw new PricingAckRequiredException(pricing);
 		}
 		if (priced.lines().stream().anyMatch(line -> line.unitPrice() == null || line.productName() == null)) {
 			// Not blocked, yet a price is missing: never guess one (Canonical §1.8).
 			throw new DomainException(OrderErrorCode.PRICING_UNAVAILABLE,
-					"A line of Cart " + priced.cartId() + " has no price");
+					"A line for Customer " + priced.customerId() + " has no price");
 		}
 		CheckoutPreview.Recipient recipient = pricing.recipient();
 		if (recipient.phone() == null) {
@@ -121,26 +185,26 @@ public class CreateOrderService {
 
 		Instant now = this.clock.instant();
 		UUID orderId = UuidV7.generate();
-		LocalDate date = command.request().requestedDate();
+		LocalDate date = request.requestedDate();
 		int itemCount = priced.lines().stream().mapToInt(OrderLine::quantity).sum();
-		SlotClaim claim = this.slots.claim(command.branchId(), date, command.request().slotStart(), itemCount, orderId);
-		Instant slotStart = ZonedDateTime.of(date, command.request().slotStart(), BranchTime.DEFAULT_ZONE).toInstant();
+		SlotClaim claim = this.slots.claim(branchId, date, request.slotStart(), itemCount, orderId);
+		Instant slotStart = ZonedDateTime.of(date, request.slotStart(), BranchTime.DEFAULT_ZONE).toInstant();
 		Instant selfCancelDeadline = (claim.customerCancelCutoffMinutes() != null)
 				? slotStart.minus(Duration.ofMinutes(claim.customerCancelCutoffMinutes())) : null;
 
-		Order order = Order.placePickup(new Order.Placement(orderId, newOrderCode(now), priced.customerId(),
-				command.branchId(), date, command.request().slotStart(), claim.slotEnd(), slotStart, claim.claimId(),
-				recipient.name(), recipient.phone(), command.customerNote(), items(priced.lines(), now),
-				selfCancelDeadline), userId, now);
+		Order order = Order.placePickup(new Order.Placement(orderId, newOrderCode(now), priced.customerId(), branchId,
+				date, request.slotStart(), claim.slotEnd(), slotStart, claim.claimId(), recipient.name(),
+				recipient.phone(), customerNote, items(priced.lines(), now), selfCancelDeadline), source, userId, now);
 		this.orders.saveAndFlush(order);
 
-		PaymentSummary payment = this.payments.openPayAtStore(orderId, command.branchId(), priced.customerId(),
+		PaymentSummary payment = this.payments.openPayAtStore(orderId, branchId, priced.customerId(),
 				order.getGrandTotal());
 		this.outbox.append(ORDER_CREATED, "order", "Order", orderId,
-				new OrderCreated(orderId, order.getOrderCode(), priced.customerId(), command.branchId(),
-						order.getGrandTotal(), payment.method(), date, command.request().slotStart().toString(),
-						now));
-		this.events.publishEvent(new OrderPlaced(orderId, priced.cartId()));
+				new OrderCreated(orderId, order.getOrderCode(), priced.customerId(), branchId, order.getGrandTotal(),
+						payment.method(), date, request.slotStart().toString(), now));
+		if (priced.cartId() != null) {
+			this.events.publishEvent(new OrderPlaced(orderId, priced.cartId()));
+		}
 		return new Placed(orderId, order.getOrderCode(), order.getStatus().name(), order.getGrandTotal(), payment);
 	}
 

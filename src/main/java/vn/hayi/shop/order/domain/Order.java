@@ -154,6 +154,14 @@ public class Order implements Persistable<UUID> {
 	 * @throws DomainException {@code CHECKOUT_BLOCKED} without items
 	 */
 	public static Order placePickup(Placement placement, UUID userId, Instant now) {
+		return placePickup(placement, OrderSource.CUSTOMER_WEB, userId, now);
+	}
+
+	/**
+	 * As {@link #placePickup(Placement, UUID, Instant)}, by whoever {@code source} says: the Customer on the web, or
+	 * Staff placing it on the Customer's behalf (API 04 §3.5); the first timeline step names that user and persona.
+	 */
+	public static Order placePickup(Placement placement, OrderSource source, UUID userId, Instant now) {
 		if (placement.items().isEmpty()) {
 			throw new DomainException(OrderErrorCode.CHECKOUT_BLOCKED, "An Order needs at least one item");
 		}
@@ -161,7 +169,7 @@ public class Order implements Persistable<UUID> {
 		order.id = placement.orderId();
 		order.orderCode = placement.orderCode();
 		order.orderType = "INDIVIDUAL";
-		order.source = "CUSTOMER_WEB";
+		order.source = source.name();
 		order.customerId = placement.customerId();
 		order.branchId = placement.branchId();
 		order.status = OrderStatus.PENDING;
@@ -183,7 +191,8 @@ public class Order implements Persistable<UUID> {
 		order.createdAt = now;
 		order.updatedAt = now;
 		order.timeline
-			.add(OrderStatusChange.byUser(null, OrderStatus.PENDING, "CreateOrder", userId, "CUSTOMER", null, now));
+			.add(OrderStatusChange.byUser(null, OrderStatus.PENDING, "CreateOrder", userId, source.persona(), null,
+					now));
 		order.isNew = true;
 		return order;
 	}

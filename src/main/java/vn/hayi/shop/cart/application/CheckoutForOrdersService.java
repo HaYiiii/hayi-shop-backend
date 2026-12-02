@@ -1,6 +1,7 @@
 package vn.hayi.shop.cart.application;
 
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -55,6 +56,21 @@ class CheckoutForOrdersService implements CheckoutForOrders {
 			throw new DomainException(CartErrorCode.CART_CHANGED, "Cart " + cart.getId() + " moved while placing");
 		}
 		return new OrderCheckout(cart.getId(), profile.customerId(), evaluation.preview(), lines);
+	}
+
+	/** No transaction of its own: it reads only through other modules' ports and joins the create's when there is one. */
+	@Override
+	public OrderCheckout priceLines(UUID customerId, UUID branchId, List<LineInput> lines,
+			CheckoutPreview.Request request) {
+		List<CheckoutPreviewService.Item> items = new ArrayList<>();
+		for (int i = 0; i < lines.size(); i++) {
+			LineInput line = lines.get(i);
+			// No Cart, so nothing was "last seen": no price-change issue; the fingerprint guards changes (BE #142).
+			items.add(new CheckoutPreviewService.Item(CheckoutForOrders.lineRef(i), line.productId(), line.variantId(),
+					line.optionItemIds(), line.quantity(), line.note(), null));
+		}
+		CheckoutPreviewService.Evaluation evaluation = this.checkout.evaluate(null, 0, items, branchId, request, null);
+		return new OrderCheckout(null, customerId, evaluation.preview(), orderLines(evaluation));
 	}
 
 	/** The Order's snapshot of each priced item, in order. */

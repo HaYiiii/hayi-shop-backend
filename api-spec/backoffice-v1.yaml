@@ -40,6 +40,10 @@ tags:
     description: Staff provisioning and reads (API 10 §1, Identity §2.11, Decision AQ)
   - name: Roles
     description: System roles and their grants (API 10 §2, API 01-security §7.7, Decision AR)
+  - name: Customers
+    description: Customer lookup for Staff (API 07 §2)
+  - name: BranchOrders
+    description: Orders of one Branch — the Board, details, commands and orders on behalf (API 04 §3)
 security:
   - accessCookie: []
 paths:
@@ -2501,6 +2505,118 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/OptionConflict' }
         '412': { $ref: '#/components/responses/VersionConflict' }
+  /customers:
+    get:
+      tags: [Customers]
+      operationId: findCustomersByPhone
+      summary: Find a Customer by phone, to place an order on their behalf
+      description: |
+        `CUSTOMER_VIEW` (API 07 §2). Exact match on the normalized login phone only; no fuzzy search, no listing.
+        `phone` that is not a Vietnamese phone → `400`. `phoneMasked` keeps the first 3 and last 3 digits (`090****567`);
+        the full phone only with `CUSTOMER_PII_VIEW`. No match → `items: []` (API 04 §3.5 (e)).
+      parameters:
+        - name: phone
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 32 }
+      responses:
+        '200':
+          description: The matching Customers (zero or one).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomerLookupList' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /branches/{branchId}/orders/preview:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+    post:
+      tags: [BranchOrders]
+      operationId: previewOrderOnBehalf
+      summary: Price an order on a Customer's behalf, without placing it
+      description: |
+        `ORDER_CREATE_ON_BEHALF` (API 04 §3.5). Prices the typed lines exactly like the Customer checkout preview
+        (API 03 §2), without a Cart: same issues, totals and `fingerprint`; claims nothing, writes nothing. Each line gets
+        an id of its own by position. S6 scope: PICKUP `SCHEDULED`, `PAY_AT_STORE` only (`MANUAL_QR_TRANSFER` → issue
+        `PAYMENT_METHOD_NOT_AVAILABLE`), no coupon (`couponCode` set → `400`). `recipient` is required. Unknown
+        `customerId` → `404 CUSTOMER_PROFILE_NOT_FOUND`; Branch unknown or not `ACTIVE` → `404`. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrderOnBehalfPreviewRequest' }
+      responses:
+        '200':
+          description: The priced order.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CheckoutPricingResult' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /branches/{branchId}/orders:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+    post:
+      tags: [BranchOrders]
+      operationId: createOrderOnBehalf
+      summary: Place an order on a Customer's behalf
+      description: |
+        `ORDER_CREATE_ON_BEHALF` (API 04 §3.5). The same one-transaction pipeline as Create Order (API 03 §3, T1), from
+        the typed lines instead of a Cart: reprice, fulfillment, fingerprint, slot claim, Order `PENDING` + Payment
+        `PAY_AT_STORE`, outbox `OrderCreated`. `acknowledgedFingerprint` is **required** and must be the preview's: any
+        change since the preview → `422 PRICING_ACK_REQUIRED` with the new `pricing`. `source` is `ADMIN` when the
+        caller may place orders on behalf at every Branch, otherwise `STAFF`; the timeline names the staff user. The
+        Customer may self-cancel it like their own (Order §7.6). `Idempotency-Key` is **required** (missing →
+        `428 IDEMPOTENCY_KEY_REQUIRED`). Other errors as Create Order: `422 CHECKOUT_BLOCKED` with `issues[]`,
+        `422 SLOT_FULL`, `503 PRICING_UNAVAILABLE`; unknown `customerId` → `404 CUSTOMER_PROFILE_NOT_FOUND`. Requires
+        `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrderOnBehalfRequest' }
+      responses:
+        '201':
+          description: The Order was placed.
+          headers:
+            Location:
+              description: URL of the new Order in this Branch.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderPlaced' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: '`IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS` (with `Retry-After`)'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          description: '`CHECKOUT_BLOCKED` with `issues[]`, `PRICING_ACK_REQUIRED` with `pricing`, or `SLOT_FULL`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/CheckoutProblem' }
+        '428':
+          description: '`IDEMPOTENCY_KEY_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '503':
+          description: '`PRICING_UNAVAILABLE`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
 components:
   securitySchemes:
     accessCookie:
@@ -2531,6 +2647,17 @@ components:
       description: |
         `"v{version}"` from the last `ETag` (API README §8). Required by the server on config edits: missing →
         `428 PRECONDITION_REQUIRED`; any other version, weak tag or `*` → `412 VERSION_CONFLICT`.
+      schema: { type: string, maxLength: 64 }
+    IdempotencyKeyRequired:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        **Required** for this command (API README §7, Decision AY); declared optional so a missing key answers
+        `428 IDEMPOTENCY_KEY_REQUIRED`. A UUID (else `400`). The same key with the same request within 24 h replays
+        the first `2xx` with `Idempotent-Replayed: true`; with a different request → `409 IDEMPOTENCY_KEY_REUSED`;
+        while the first is still running → `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After: 1`. An error is not kept: the
+        same key runs again.
       schema: { type: string, maxLength: 64 }
     IdempotencyKeyOptional:
       name: Idempotency-Key
@@ -2606,6 +2733,78 @@ components:
   schemas:
     Problem:
       $ref: './components/common.yaml#/components/schemas/Problem'
+    # The checkout shapes of an order on behalf are the Customer ones (API 04 §3.5 (g)): one definition, in
+    # customer-v1.yaml; their nested parts are generated with inline names on this surface.
+    CheckoutPricingResult:
+      $ref: './customer-v1.yaml#/components/schemas/CheckoutPricingResult'
+    CheckoutProblem:
+      $ref: './customer-v1.yaml#/components/schemas/CheckoutProblem'
+    OrderPlaced:
+      $ref: './customer-v1.yaml#/components/schemas/OrderPlaced'
+    CustomerLookup:
+      type: object
+      required: [customerId, displayName, phoneMasked, phone]
+      properties:
+        customerId: { type: string, format: uuid }
+        displayName: { type: string }
+        phoneMasked: { type: string, description: 'First 3 and last 3 digits, e.g. `090****567`.' }
+        phone: { type: [string, 'null'], description: 'Full national phone; `null` without `CUSTOMER_PII_VIEW`.' }
+    CustomerLookupList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CustomerLookup' }
+    OrderOnBehalfLine:
+      type: object
+      required: [productId, variantId, quantity]
+      properties:
+        productId: { type: string, format: uuid }
+        variantId: { type: string, format: uuid }
+        optionItemIds:
+          type: array
+          maxItems: 30
+          items: { type: string, format: uuid }
+        quantity: { type: integer, minimum: 1, maximum: 99 }
+        note: { type: [string, 'null'], maxLength: 200 }
+    OrderOnBehalfPreviewRequest:
+      type: object
+      required: [customerId, lines, fulfillment, recipient]
+      properties:
+        customerId: { type: string, format: uuid }
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { $ref: '#/components/schemas/OrderOnBehalfLine' }
+        fulfillment:
+          type: object
+          required: [type, timing, requestedDate, slotStart]
+          properties:
+            type: { type: string, enum: [PICKUP] }
+            timing: { type: string, enum: [SCHEDULED] }
+            requestedDate: { type: string, format: date }
+            slotStart: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        recipient:
+          type: object
+          required: [name, phone]
+          properties:
+            name: { type: string, minLength: 1, maxLength: 128 }
+            phone: { type: string, minLength: 1, maxLength: 32, description: A Vietnamese phone. }
+        couponCode: { type: [string, 'null'], maxLength: 64, description: 'Not accepted until S11: any value → `400`.' }
+        paymentMethod: { type: string, enum: [PAY_AT_STORE, MANUAL_QR_TRANSFER], description: Default `PAY_AT_STORE`. }
+        customerNote: { type: [string, 'null'], maxLength: 500 }
+    OrderOnBehalfRequest:
+      allOf:
+        - $ref: '#/components/schemas/OrderOnBehalfPreviewRequest'
+        - type: object
+          required: [acknowledgedFingerprint]
+          properties:
+            acknowledgedFingerprint:
+              type: string
+              maxLength: 64
+              description: The preview's `fingerprint` (API 04 §3.5 (b)).
     OptionSelectionType:
       type: string
       enum: [SINGLE, MULTIPLE]
