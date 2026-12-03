@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import vn.hayi.shop.cart.api.CheckoutPreview;
 import vn.hayi.shop.identity.api.CustomerContacts;
 import vn.hayi.shop.order.application.BranchOrderQueries;
+import vn.hayi.shop.order.application.BulkOrderCommandService;
 import vn.hayi.shop.order.application.CreateOrderService;
 import vn.hayi.shop.order.application.CustomerOrderQueries;
 import vn.hayi.shop.order.application.OrderCommandService;
@@ -29,6 +30,9 @@ import vn.hayi.shop.platform.security.RequiresPermission;
 import vn.hayi.shop.platform.web.VersionTags;
 import vn.hayi.shop.platform.web.spec.backoffice.api.BranchOrdersApi;
 import vn.hayi.shop.platform.web.spec.backoffice.model.BranchOrderDetailDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.BulkOrderCommandRequestDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.BulkOrderCommandResultDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.BulkOrderCommandResultResultsInnerDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.CheckoutPricingResultDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderBoardPageDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderCommandRequestDto;
@@ -61,15 +65,76 @@ class BackofficeBranchOrderController implements BranchOrdersApi {
 
 	private final OrderCommandService commands;
 
+	private final BulkOrderCommandService bulk;
+
 	BackofficeBranchOrderController(CreateOrderService orders, CustomerContacts contacts,
 			IdempotentCommands idempotent, PermissionEvaluator permissions, BranchOrderQueries queries,
-			OrderCommandService commands) {
+			OrderCommandService commands, BulkOrderCommandService bulk) {
 		this.orders = orders;
 		this.contacts = contacts;
 		this.idempotent = idempotent;
 		this.permissions = permissions;
 		this.queries = queries;
 		this.commands = commands;
+		this.bulk = bulk;
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_CONFIRM)
+	public ResponseEntity<BulkOrderCommandResultDto> bulkConfirmBranchOrders(UUID branchId,
+			BulkOrderCommandRequestDto body, String xCsrfToken, String idempotencyKey) {
+		return bulk(branchId, OrderCommandService.Command.CONFIRM, body, idempotencyKey);
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_PREPARE)
+	public ResponseEntity<BulkOrderCommandResultDto> bulkStartPreparingBranchOrders(UUID branchId,
+			BulkOrderCommandRequestDto body, String xCsrfToken, String idempotencyKey) {
+		return bulk(branchId, OrderCommandService.Command.START_PREPARING, body, idempotencyKey);
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_PREPARE)
+	public ResponseEntity<BulkOrderCommandResultDto> bulkMarkBranchOrdersReady(UUID branchId,
+			BulkOrderCommandRequestDto body, String xCsrfToken, String idempotencyKey) {
+		return bulk(branchId, OrderCommandService.Command.MARK_READY, body, idempotencyKey);
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_COMPLETE)
+	public ResponseEntity<BulkOrderCommandResultDto> bulkCompleteBranchOrders(UUID branchId,
+			BulkOrderCommandRequestDto body, String xCsrfToken, String idempotencyKey) {
+		return bulk(branchId, OrderCommandService.Command.COMPLETE, body, idempotencyKey);
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_CANCEL)
+	public ResponseEntity<BulkOrderCommandResultDto> bulkCancelBranchOrders(UUID branchId,
+			BulkOrderCommandRequestDto body, String xCsrfToken, String idempotencyKey) {
+		return bulk(branchId, OrderCommandService.Command.CANCEL, body, idempotencyKey);
+	}
+
+	/**
+	 * Staff Ops §16.9: the single command on each Order, each on its own; {@code Idempotency-Key} required so a retry
+	 * replays the same results (README §7).
+	 */
+	private ResponseEntity<BulkOrderCommandResultDto> bulk(UUID branchId, OrderCommandService.Command command,
+			BulkOrderCommandRequestDto body, String idempotencyKey) {
+		OrderCommandService.Input input = new OrderCommandService.Input(text(body.getReasonCode()),
+				text(body.getReason()), Boolean.TRUE.equals(body.getOverride()),
+				holds(Permission.ORDER_READY_OVERRIDE, branchId), holds(Permission.ORDER_CANCEL_PRIVILEGED, branchId));
+		List<UUID> orderIds = List.copyOf(body.getOrderIds());
+		UUID userId = AuthenticatedSession.require().userId();
+		return this.idempotent.required("ORDER_BULK_" + command.name(), idempotencyKey, body,
+				BulkOrderCommandResultDto.class, Isolation.READ_COMMITTED,
+				() -> ResponseEntity.ok(new BulkOrderCommandResultDto(this.bulk
+					.execute(branchId, orderIds, command, input, userId)
+					.stream()
+					.map(result -> new BulkOrderCommandResultResultsInnerDto(result.orderId(),
+							result.succeeded() ? BulkOrderCommandResultResultsInnerDto.StatusEnum.SUCCEEDED
+									: BulkOrderCommandResultResultsInnerDto.StatusEnum.FAILED,
+							result.code()))
+					.toList())));
 	}
 
 	@Override

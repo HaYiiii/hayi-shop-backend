@@ -2561,6 +2561,189 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/orders/bulk/confirm:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+    post:
+      tags: [BranchOrders]
+      operationId: bulkConfirmBranchOrders
+      summary: Confirm many Orders
+      description: |
+        Bulk `confirm` (API 04 §3.2 Bulk, Staff Ops §16.9), rules in "Quy tắc lệnh hàng loạt (BE #141)": `ORDER_CONFIRM`;
+        each Order runs the single command on its own transaction, so one failure never rolls back the others; the
+        result lists every Order in request order. `Idempotency-Key` is **required**: a replay returns the same results.
+        Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BulkOrderCommandRequest' }
+      responses:
+        '200':
+          description: One result per Order.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BulkOrderCommandResult' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: '`IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS` (with `Retry-After`)'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '428':
+          description: '`IDEMPOTENCY_KEY_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/orders/bulk/start-preparing:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+    post:
+      tags: [BranchOrders]
+      operationId: bulkStartPreparingBranchOrders
+      summary: Start preparing many Orders
+      description: 'Bulk `start-preparing` (`ORDER_PREPARE`); as `bulk/confirm`. Requires `X-CSRF-Token`.'
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BulkOrderCommandRequest' }
+      responses:
+        '200':
+          description: One result per Order.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BulkOrderCommandResult' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: '`IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS` (with `Retry-After`)'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '428':
+          description: '`IDEMPOTENCY_KEY_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/orders/bulk/mark-ready:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+    post:
+      tags: [BranchOrders]
+      operationId: bulkMarkBranchOrdersReady
+      summary: Mark many Orders ready
+      description: |
+        Bulk `mark-ready` (`ORDER_PREPARE`; `override` also needs `ORDER_READY_OVERRIDE` per Order, as the single
+        command); as `bulk/confirm`. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BulkOrderCommandRequest' }
+      responses:
+        '200':
+          description: One result per Order.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BulkOrderCommandResult' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: '`IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS` (with `Retry-After`)'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '428':
+          description: '`IDEMPOTENCY_KEY_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/orders/bulk/complete:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+    post:
+      tags: [BranchOrders]
+      operationId: bulkCompleteBranchOrders
+      summary: Complete many Orders
+      description: 'Bulk `complete` (`ORDER_COMPLETE`); as `bulk/confirm`. Requires `X-CSRF-Token`.'
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BulkOrderCommandRequest' }
+      responses:
+        '200':
+          description: One result per Order.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BulkOrderCommandResult' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: '`IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS` (with `Retry-After`)'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '428':
+          description: '`IDEMPOTENCY_KEY_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/orders/bulk/cancel:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+    post:
+      tags: [BranchOrders]
+      operationId: bulkCancelBranchOrders
+      summary: Cancel many Orders
+      description: |
+        Bulk `cancel` (`ORDER_CANCEL`; after `PREPARING` each Order also needs `ORDER_CANCEL_PRIVILEGED` and a `reason`,
+        as the single command); as `bulk/confirm`. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BulkOrderCommandRequest' }
+      responses:
+        '200':
+          description: One result per Order.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BulkOrderCommandResult' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: '`IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS` (with `Retry-After`)'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '428':
+          description: '`IDEMPOTENCY_KEY_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /branches/{branchId}/orders/{orderId}/confirm:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3251,6 +3434,32 @@ components:
           items: { $ref: '#/components/schemas/StaffOrderAction' }
         selfCancelDeadline: { type: [string, 'null'], format: date-time }
         version: { type: integer, format: int64 }
+    BulkOrderCommandRequest:
+      type: object
+      required: [orderIds]
+      properties:
+        orderIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items: { type: string, format: uuid }
+        reasonCode: { type: [string, 'null'], maxLength: 64 }
+        reason: { type: [string, 'null'], maxLength: 500 }
+        override: { type: boolean, default: false }
+    BulkOrderCommandResult:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          items:
+            type: object
+            required: [orderId, status, code]
+            properties:
+              orderId: { type: string, format: uuid }
+              status: { type: string, enum: [SUCCEEDED, FAILED] }
+              code: { type: [string, 'null'], description: 'The Problem `code` the single command would answer; `null` when it succeeded.' }
     OrderCommandRequest:
       type: object
       description: API 04 §3.2; fields a command does not use are ignored.
