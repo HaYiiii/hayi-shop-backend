@@ -130,6 +130,40 @@ public class Idempotency {
 	}
 
 	/**
+	 * As {@link #execute(IdempotentRequest, Class, UnaryOperator, Supplier)} for a command that runs its own
+	 * transactions (a bulk command commits each target on its own, Staff Ops §16.9): no transaction is held around it,
+	 * so it never needs two connections at once; the record is completed in a short transaction of its own afterwards.
+	 * If that last step fails, the targets stay committed and a retry with the key runs again: each target's own
+	 * guards then refuse what was already done.
+	 */
+	public <T> ResponseEntity<T> executeOutsideTransaction(IdempotentRequest request, Class<T> bodyType,
+			Supplier<ResponseEntity<T>> command) {
+		Claim claim = claimWithRetry(request);
+		if (claim.snapshot() != null) {
+			return replay(claim.snapshot(), bodyType);
+		}
+		ResponseEntity<T> response;
+		try {
+			response = command.get();
+			if (response.getStatusCode().is2xxSuccessful()) {
+				this.claims.executeWithoutResult(status -> complete(claim.id(), response, UnaryOperator.identity()));
+				return response;
+			}
+		}
+		catch (RuntimeException | Error ex) {
+			try {
+				release(claim.id());
+			}
+			catch (RuntimeException releaseFailure) {
+				ex.addSuppressed(releaseFailure);
+			}
+			throw ex;
+		}
+		release(claim.id());
+		return response;
+	}
+
+	/**
 	 * Claims in a short {@code READ_COMMITTED} transaction. Requests racing on one key can still deadlock in InnoDB
 	 * (a duplicate-key insert holds a shared lock on the existing row); the loser of a deadlock tries again, and after
 	 * {@link #CLAIM_ATTEMPTS} it is told the first request is still running, never a {@code 500}.
