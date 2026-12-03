@@ -19,6 +19,8 @@ tags:
     description: Checkout preview of the Cart (API 03 §2, Decision AZ)
   - name: Orders
     description: The signed-in Customer's orders (API 03 §3, API 04 §2)
+  - name: Realtime
+    description: Server-Sent Events (API 15 §4, Decision G9)
 security:
   - accessCookie: []
 paths:
@@ -640,6 +642,28 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /events:
+    get:
+      tags: [Realtime]
+      operationId: getMyEvents
+      summary: The signed-in Customer's Server-Sent Events stream
+      description: |
+        API 15 §4 (Decision G9), rules in "Quy tắc realtime (BE #140)": `order.changed` `{orderId, status, version}` of the
+        caller's own Orders only (whose they are comes from the session). Reload the Order over REST. `id` is the
+        outbox event id; send it back as `Last-Event-ID` to get the recent events missed. A comment line every 25 s keeps
+        the stream open. Implemented by hand (SSE), not through the generated interface.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema: { type: string, maxLength: 64 }
+      responses:
+        '200':
+          description: The event stream.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /orders/{orderId}:
     parameters:
       - name: orderId

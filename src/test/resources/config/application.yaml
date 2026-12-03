@@ -10,6 +10,9 @@ hayi:
     public:                     # every MockMvc call comes from 127.0.0.1; PublicRateLimitTest sets its own limits
       get-per-minute: 1000000
       resolve-per-minute: 1000000
+  outbox:
+    relay:
+      enabled: false            # tests drain the relay themselves (BE #140), so outbox rows stay as written
   security:
     allow-ephemeral-key: true   # tests never use a real signing key
     mfa-encryption-key: dGVzdC1vbmx5LW1mYS1rZXktMzItYnl0ZXMtbG9uZyE=   # test-only AES-256 key, never used elsewhere
