@@ -94,6 +94,19 @@ public class IdempotentCommands {
 				command);
 	}
 
+	/**
+	 * As {@link #required(String, String, Object, Class, Supplier)} for a command that opens its own transactions
+	 * (bulk commands): nothing is held around it ({@link Idempotency#executeOutsideTransaction}).
+	 */
+	public <T> ResponseEntity<T> requiredOutsideTransaction(String scope, String key, Object body, Class<T> bodyType,
+			Supplier<ResponseEntity<T>> command) {
+		UUID parsed = parse(key);
+		if (parsed == null) {
+			throw new DomainException(CommonErrorCode.IDEMPOTENCY_KEY_REQUIRED, "Idempotency-Key missing in " + scope);
+		}
+		return this.idempotency.executeOutsideTransaction(request(scope, parsed, body), bodyType, command);
+	}
+
 	private IdempotentRequest request(String scope, UUID key, Object body) {
 		String fingerprint = RequestFingerprint.of(this.request.getMethod().toUpperCase(Locale.ROOT),
 				this.request.getRequestURI(), body, this.mapper);

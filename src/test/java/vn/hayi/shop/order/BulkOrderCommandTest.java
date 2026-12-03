@@ -99,6 +99,62 @@ class BulkOrderCommandTest extends CustomerOrderTestSupport {
 		assertThat(status(orderId)).isEqualTo("PENDING");
 	}
 
+	/** Review of PR #147: an unexpected failure fails that Order only, the others still run and are reported. */
+	@Test
+	void anUnexpectedFailureFailsThatOrderOnly() throws Exception {
+		String broken = placeOrder(this.customer, this.branch, 1);
+		String fine = placeOrder(this.customer, this.branch, 1);
+		this.jdbc.sql("DELETE FROM pay_payment WHERE order_id = UUID_TO_BIN(?)").param(broken).update();
+
+		MockHttpServletResponse done = bulk(this.manager, "confirm", List.of(broken, fine), null, UUID.randomUUID());
+
+		assertThat(done.getStatus()).as(done.getContentAsString()).isEqualTo(200);
+		assertThat(JsonPath.<List<String>>read(done.getContentAsString(), "$.results[*].code"))
+			.containsExactly("INTERNAL_ERROR", null);
+		assertThat(status(broken)).isEqualTo("PENDING");
+		assertThat(status(fine)).isEqualTo("CONFIRMED");
+	}
+
+	/** Review of PR #147: more concurrent bulks than pool connections still finish (one connection each at a time). */
+	@Test
+	void manyConcurrentBulksDoNotExhaustThePool() throws Exception {
+		int bulks = 14;
+		List<List<String>> batches = new java.util.ArrayList<>();
+		for (int i = 0; i < bulks; i++) {
+			batches.add(List.of(placeOrder(this.customer, this.branch, 1), placeOrder(this.customer, this.branch, 1)));
+		}
+		java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+		List<java.util.concurrent.CompletableFuture<MockHttpServletResponse>> futures = batches.stream()
+			.map(batch -> java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+				try {
+					start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+					return bulk(this.manager, "confirm", batch, null, UUID.randomUUID());
+				}
+				catch (Exception ex) {
+					throw new IllegalStateException(ex);
+				}
+			}, java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()))
+			.toList();
+		start.countDown();
+
+		for (java.util.concurrent.CompletableFuture<MockHttpServletResponse> future : futures) {
+			MockHttpServletResponse done = future.get(25, java.util.concurrent.TimeUnit.SECONDS);
+			assertThat(done.getStatus()).as(done.getContentAsString()).isEqualTo(200);
+			assertThat(JsonPath.<List<String>>read(done.getContentAsString(), "$.results[*].status"))
+				.containsOnly("SUCCEEDED");
+		}
+	}
+
+	@Test
+	void aBulkOverrideIsCheckedOnceForTheWholeRequest() throws Exception {
+		String orderId = placeOrder(this.customer, this.branch, 1);
+
+		assertProblem(bulk(staffAt(this.branch, "STAFF"), "mark-ready", List.of(orderId),
+				"\"override\": true, \"reason\": \"Khách chờ\"", UUID.randomUUID()), 403, "PERMISSION_DENIED");
+		assertProblem(bulk(this.manager, "mark-ready", List.of(orderId), "\"override\": true", UUID.randomUUID()), 400,
+				"VALIDATION_FAILED");
+	}
+
 	// --- helpers --------------------------------------------------------------------------------------------------
 
 	private MockHttpServletResponse bulk(Session staff, String command, List<String> orderIds, String extra, UUID key)

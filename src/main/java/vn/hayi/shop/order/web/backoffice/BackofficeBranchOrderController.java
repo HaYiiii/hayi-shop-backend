@@ -27,7 +27,10 @@ import vn.hayi.shop.platform.security.AuthenticatedSession;
 import vn.hayi.shop.platform.security.Permission;
 import vn.hayi.shop.platform.security.PermissionEvaluator;
 import vn.hayi.shop.platform.security.RequiresPermission;
+import vn.hayi.shop.platform.web.InvalidFieldsException;
 import vn.hayi.shop.platform.web.VersionTags;
+import vn.hayi.shop.shared.error.CommonErrorCode;
+import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.platform.web.spec.backoffice.api.BranchOrdersApi;
 import vn.hayi.shop.platform.web.spec.backoffice.model.BranchOrderDetailDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.BulkOrderCommandRequestDto;
@@ -124,10 +127,21 @@ class BackofficeBranchOrderController implements BranchOrdersApi {
 		OrderCommandService.Input input = new OrderCommandService.Input(text(body.getReasonCode()),
 				text(body.getReason()), Boolean.TRUE.equals(body.getOverride()),
 				holds(Permission.ORDER_READY_OVERRIDE, branchId), holds(Permission.ORDER_CANCEL_PRIVILEGED, branchId));
+		if (command == OrderCommandService.Command.MARK_READY && input.override()) {
+			// The same for every Order: answered once rather than as N identical failures (review of PR #147).
+			if (!input.mayOverride()) {
+				throw new DomainException(CommonErrorCode.PERMISSION_DENIED,
+						"A bulk override needs ORDER_READY_OVERRIDE at " + branchId);
+			}
+			if (input.reason() == null) {
+				throw new InvalidFieldsException(List.of(new InvalidFieldsException.Violation("reason", "REQUIRED")));
+			}
+		}
 		List<UUID> orderIds = List.copyOf(body.getOrderIds());
 		UUID userId = AuthenticatedSession.require().userId();
-		return this.idempotent.required("ORDER_BULK_" + command.name(), idempotencyKey, body,
-				BulkOrderCommandResultDto.class, Isolation.READ_COMMITTED,
+		// No transaction around the loop: each Order commits in its own, one pool connection at a time (PR #147).
+		return this.idempotent.requiredOutsideTransaction("ORDER_BULK_" + command.name(), idempotencyKey, body,
+				BulkOrderCommandResultDto.class,
 				() -> ResponseEntity.ok(new BulkOrderCommandResultDto(this.bulk
 					.execute(branchId, orderIds, command, input, userId)
 					.stream()
