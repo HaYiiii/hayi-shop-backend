@@ -2992,6 +2992,104 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/preparation-queue:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+    get:
+      tags: [BranchOrders]
+      operationId: getPreparationQueue
+      summary: The Barista Screen of a Branch
+      description: |
+        `ORDER_PREPARE` (API 04 §3.4, Staff Ops §16.4): what to make, by slot then `placedAt`, at most 200 Orders. Default
+        `status=CONFIRMED,PREPARING`. Each line has one unit per cup with its checklist status; an Order not yet
+        `PREPARING` has no checklist and shows every cup `NOT_STARTED`. Never a price, discount, payment, phone or
+        address.
+      parameters:
+        - name: requestedDate
+          in: query
+          required: false
+          schema: { type: string, format: date }
+        - name: slotStart
+          in: query
+          required: false
+          schema: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        - name: status
+          in: query
+          required: false
+          style: form
+          explode: false
+          schema:
+            type: array
+            items: { $ref: '#/components/schemas/OrderStatus' }
+      responses:
+        '200':
+          description: The queue.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PreparationQueue' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /branches/{branchId}/orders/{orderId}/checklist/items/{orderItemId}/units/{unitIndex}/done:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/OrderId'
+      - $ref: '#/components/parameters/OrderItemId'
+      - $ref: '#/components/parameters/UnitIndex'
+    post:
+      tags: [BranchOrders]
+      operationId: markChecklistUnitDone
+      summary: Tick one cup as made
+      description: |
+        `ORDER_PREPARE` (API 04 §3.4, Staff Ops §16.5): only while the Order is `PREPARING` (else
+        `409 ORDER_INVALID_TRANSITION`); a line or cup the Order does not have → `400`. Idempotent: ticking a done cup
+        changes nothing. A change publishes `ChecklistChanged`. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204': { description: The cup is done. }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`ORDER_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`ORDER_INVALID_TRANSITION` with `currentStatus`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/orders/{orderId}/checklist/items/{orderItemId}/units/{unitIndex}/undo:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/OrderId'
+      - $ref: '#/components/parameters/OrderItemId'
+      - $ref: '#/components/parameters/UnitIndex'
+    post:
+      tags: [BranchOrders]
+      operationId: undoChecklistUnit
+      summary: Untick one cup
+      description: |
+        `ORDER_PREPARE` (API 04 §3.4): back to `NOT_STARTED`, same rules as `done`. Idempotent. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204': { description: The cup is not done. }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`ORDER_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`ORDER_INVALID_TRANSITION` with `currentStatus`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /branches/{branchId}/orders/preview:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3217,6 +3315,17 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    OrderItemId:
+      name: orderItemId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    UnitIndex:
+      name: unitIndex
+      in: path
+      required: true
+      description: The cup of the line, from 1 to its quantity.
+      schema: { type: integer, format: int32, minimum: 1, maximum: 99 }
     CategoryId:
       name: categoryId
       in: path
@@ -3460,6 +3569,48 @@ components:
               orderId: { type: string, format: uuid }
               status: { type: string, enum: [SUCCEEDED, FAILED] }
               code: { type: [string, 'null'], description: 'The Problem `code` the single command would answer; `null` when it succeeded.' }
+    PreparationUnit:
+      type: object
+      required: [unitIndex, status]
+      properties:
+        unitIndex: { type: integer }
+        status: { type: string, enum: [NOT_STARTED, IN_PROGRESS, DONE] }
+    PreparationLine:
+      type: object
+      required: [orderItemId, productName, variantName, options, note, quantity, participantName, units]
+      properties:
+        orderItemId: { type: string, format: uuid }
+        productName: { type: string }
+        variantName: { type: [string, 'null'] }
+        options:
+          type: array
+          items: { type: string }
+        note: { type: [string, 'null'] }
+        quantity: { type: integer }
+        participantName: { type: [string, 'null'], description: 'Group orders (S15); always `null` for now.' }
+        units:
+          type: array
+          items: { $ref: '#/components/schemas/PreparationUnit' }
+    PreparationQueueItem:
+      type: object
+      required: [orderId, orderCode, status, slotStart, minutesToSlot, isLate, lines]
+      properties:
+        orderId: { type: string, format: uuid }
+        orderCode: { type: string }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        slotStart: { type: [string, 'null'] }
+        minutesToSlot: { type: integer }
+        isLate: { type: boolean }
+        lines:
+          type: array
+          items: { $ref: '#/components/schemas/PreparationLine' }
+    PreparationQueue:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/PreparationQueueItem' }
     OrderCommandRequest:
       type: object
       description: API 04 §3.2; fields a command does not use are ignored.

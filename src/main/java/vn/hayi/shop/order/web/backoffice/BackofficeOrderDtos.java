@@ -20,6 +20,9 @@ import vn.hayi.shop.platform.web.spec.backoffice.model.OrderPaymentDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderStatusDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderTimelineEntryDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderTotalsDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PreparationLineDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PreparationQueueItemDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PreparationUnitDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.SettlementStatusDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.StaffOrderActionDto;
 import vn.hayi.shop.shared.contact.PhoneMask;
@@ -75,6 +78,22 @@ final class BackofficeOrderDtos {
 				null, actions(order.allowedActions()),
 				(order.selfCancelDeadline() != null) ? order.selfCancelDeadline().atOffset(ZoneOffset.UTC) : null,
 				order.version());
+	}
+
+	/** The Barista Screen item (API 04 §3.4): no price, payment or PII by construction (Staff Ops §16.4). */
+	static PreparationQueueItemDto toDto(BranchOrderQueries.QueueItem item) {
+		return new PreparationQueueItemDto(item.orderId(), item.orderCode(), OrderStatusDto.fromValue(item.status()),
+				time(item.slotStart()), Math.toIntExact(item.minutesToSlot()), item.late(),
+				item.lines()
+					.stream()
+					.map(line -> new PreparationLineDto(line.orderItemId(), line.productName(), line.variantName(),
+							line.options(), line.note(), line.quantity(), null,
+							line.units()
+								.stream()
+								.map(unit -> new PreparationUnitDto(unit.unitIndex(),
+										PreparationUnitDto.StatusEnum.fromValue(unit.status())))
+								.toList()))
+					.toList());
 	}
 
 	private static OrderLineDto toDto(CustomerOrderQueries.Line line) {

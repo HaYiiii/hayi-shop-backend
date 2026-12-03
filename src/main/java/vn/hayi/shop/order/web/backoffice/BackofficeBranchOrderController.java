@@ -40,6 +40,7 @@ import vn.hayi.shop.platform.web.spec.backoffice.model.OrderOnBehalfPreviewReque
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderOnBehalfRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderPlacedDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderStatusDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PreparationQueueDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.ProductPagePageDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.SettlementStatusDto;
 import vn.hayi.shop.shared.concurrency.ExpectedVersion;
@@ -205,6 +206,37 @@ class BackofficeBranchOrderController implements BranchOrdersApi {
 	public ResponseEntity<BranchOrderDetailDto> cancelBranchOrder(UUID branchId, UUID orderId,
 			OrderCommandRequestDto body, String xCsrfToken, String ifMatch, String idempotencyKey) {
 		return command(branchId, orderId, OrderCommandService.Command.CANCEL, body, ifMatch, idempotencyKey);
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_PREPARE)
+	public ResponseEntity<PreparationQueueDto> getPreparationQueue(UUID branchId, LocalDate requestedDate,
+			String slotStart, List<OrderStatusDto> status) {
+		Set<String> statuses = new HashSet<>();
+		if (status != null) {
+			status.forEach(value -> statuses.add(value.getValue()));
+		}
+		List<BranchOrderQueries.QueueItem> queue = this.queries.preparationQueue(branchId,
+				new BranchOrderQueries.QueueQuery(requestedDate, (slotStart != null) ? LocalTime.parse(slotStart) : null,
+						statuses));
+		return ResponseEntity.ok(new PreparationQueueDto(queue.stream().map(BackofficeOrderDtos::toDto).toList()));
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_PREPARE)
+	public ResponseEntity<Void> markChecklistUnitDone(UUID branchId, UUID orderId, UUID orderItemId,
+			Integer unitIndex, String xCsrfToken) {
+		this.commands.markUnit(branchId, orderId, orderItemId, unitIndex, true, AuthenticatedSession.require().userId());
+		return ResponseEntity.noContent().build();
+	}
+
+	@Override
+	@RequiresPermission(Permission.ORDER_PREPARE)
+	public ResponseEntity<Void> undoChecklistUnit(UUID branchId, UUID orderId, UUID orderItemId, Integer unitIndex,
+			String xCsrfToken) {
+		this.commands.markUnit(branchId, orderId, orderItemId, unitIndex, false,
+				AuthenticatedSession.require().userId());
+		return ResponseEntity.noContent().build();
 	}
 
 	/**

@@ -295,6 +295,11 @@ public class Order implements Persistable<UUID> {
 				reasonCode, privileged, now));
 	}
 
+	/** The checklist is ticked only while preparing (Staff Ops §16.5). */
+	public void requirePreparing(String command) {
+		requireStatus(command, OrderStatus.PREPARING);
+	}
+
 	private void requireStatus(String command, OrderStatus expected) {
 		if (this.status != expected) {
 			throw new InvalidTransitionException(command, this.status);

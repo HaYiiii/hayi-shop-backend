@@ -26,6 +26,7 @@ import vn.hayi.shop.order.domain.OrderStatus;
 import vn.hayi.shop.payment.api.OrderPayments;
 import vn.hayi.shop.payment.api.OrderPayments.PaymentState;
 import vn.hayi.shop.shared.error.DomainException;
+import vn.hayi.shop.staff.api.PreparationChecklists;
 
 /**
  * The Order Board and the Staff view of one Order (API 04 §3.1, Staff Ops §16.3), with the rules of API 04 §3.1
@@ -52,13 +53,16 @@ public class BranchOrderQueries {
 
 	private final Clock clock;
 
+	private final PreparationChecklists checklists;
+
 	BranchOrderQueries(OrderBoardQuery board, OrderRepository orders, OrderPayments payments, BranchDirectory branches,
-			Clock clock) {
+			Clock clock, PreparationChecklists checklists) {
 		this.board = board;
 		this.orders = orders;
 		this.payments = payments;
 		this.branches = branches;
 		this.clock = clock;
+		this.checklists = checklists;
 	}
 
 	/** What the caller may do at this Branch (API 01-security §7), for {@code allowedActions} (API 04 §3.2). */
@@ -122,13 +126,77 @@ public class BranchOrderQueries {
 			this.orders.findByIdIn(found.orderIds()).forEach(order -> loaded.put(order.getId(), order));
 		}
 		Map<UUID, PaymentState> paymentsById = this.payments.forOrders(found.orderIds());
+		Map<UUID, PreparationChecklists.Progress> progress = this.checklists.progress(found.orderIds());
 		Instant now = this.clock.instant();
 		List<BoardItem> items = new ArrayList<>();
 		for (UUID id : found.orderIds()) {
 			Order order = loaded.get(id);
-			items.add(item(order, paymentsById.get(id), abilities, now));
+			items.add(item(order, paymentsById.get(id), progress.get(id), abilities, now));
 		}
 		return new BoardPage(items, query.page(), query.size(), found.total());
+	}
+
+	/** The Barista Screen's filters (API 04 §3.4); empty statuses = {@code CONFIRMED, PREPARING}. */
+	public record QueueQuery(LocalDate requestedDate, LocalTime slotStart, Set<String> statuses) {
+	}
+
+	/** API 04 §3.4: what to make, never price, payment or PII (Staff Ops §16.4). */
+	public record QueueItem(UUID orderId, String orderCode, String status, LocalTime slotStart, long minutesToSlot,
+			boolean late, List<QueueLine> lines) {
+	}
+
+	/** @param options the chosen option names */
+	public record QueueLine(UUID orderItemId, String productName, String variantName, List<String> options,
+			String note, int quantity, List<QueueUnit> units) {
+	}
+
+	public record QueueUnit(int unitIndex, String status) {
+	}
+
+	/** At most this many Orders on the Barista Screen at once: a working list, not history. */
+	static final int QUEUE_LIMIT = 200;
+
+	@Transactional(readOnly = true)
+	public List<QueueItem> preparationQueue(UUID branchId, QueueQuery query) {
+		Set<OrderStatus> statuses = (query.statuses() == null || query.statuses().isEmpty())
+				? EnumSet.of(OrderStatus.CONFIRMED, OrderStatus.PREPARING)
+				: Set.copyOf(query.statuses().stream().map(OrderStatus::valueOf).toList());
+		OrderBoardQuery.Page found = this.board.find(new OrderBoardQuery.Filter(branchId, statuses,
+				query.requestedDate(), query.slotStart(), null, null, null, null), OrderBoardQuery.View.SLOT, 0,
+				QUEUE_LIMIT);
+		Map<UUID, Order> loaded = new HashMap<>();
+		if (!found.orderIds().isEmpty()) {
+			this.orders.findByIdIn(found.orderIds()).forEach(order -> loaded.put(order.getId(), order));
+		}
+		Map<UUID, List<PreparationChecklists.Unit>> units = this.checklists.units(found.orderIds());
+		Instant now = this.clock.instant();
+		List<QueueItem> items = new ArrayList<>();
+		for (UUID id : found.orderIds()) {
+			Order order = loaded.get(id);
+			List<PreparationChecklists.Unit> ticked = units.getOrDefault(id, List.of());
+			List<QueueLine> lines = order.getItems().stream().map(item -> {
+				List<QueueUnit> itemUnits = new ArrayList<>();
+				for (int unit = 1; unit <= item.getQuantity(); unit++) {
+					int index = unit;
+					// An Order without a checklist yet (CONFIRMED) shows every cup NOT_STARTED.
+					String status = ticked.stream()
+						.filter(candidate -> candidate.orderItemId().equals(item.getId())
+								&& candidate.unitIndex() == index)
+						.map(PreparationChecklists.Unit::status)
+						.findFirst()
+						.orElse("NOT_STARTED");
+					itemUnits.add(new QueueUnit(unit, status));
+				}
+				return new QueueLine(item.getId(), item.getProductName(), item.getVariantName(),
+						item.getOptions().stream().map(option -> option.getOptionItemName()).toList(), item.getNote(),
+						item.getQuantity(), itemUnits);
+			}).toList();
+			Instant slotStart = order.getRequestedStartAt();
+			items.add(new QueueItem(order.getId(), order.getOrderCode(), order.getStatus().name(), order.getSlotStart(),
+					Duration.between(now, slotStart).toMinutes(),
+					now.isAfter(slotStart) && UNFINISHED.contains(order.getStatus()), lines));
+		}
+		return items;
 	}
 
 	/** @throws DomainException {@code ORDER_NOT_FOUND} when unknown or of another Branch (API README §3.1) */
@@ -181,7 +249,8 @@ public class BranchOrderQueries {
 		}
 	}
 
-	private static BoardItem item(Order order, PaymentState payment, StaffAbilities abilities, Instant now) {
+	private static BoardItem item(Order order, PaymentState payment, PreparationChecklists.Progress progress,
+			StaffAbilities abilities, Instant now) {
 		Instant slotStart = order.getRequestedStartAt();
 		// Whole minutes, cut toward zero: 42.9 min ahead → 42, 5.4 min late → −5.
 		long minutesToSlot = Duration.between(now, slotStart).toMinutes();
@@ -190,8 +259,9 @@ public class BranchOrderQueries {
 				payment.workflowState(), true, List.of());
 		return new BoardItem(order.getId(), order.getOrderCode(), order.getStatus().name(), order.getRequestedDate(),
 				order.getSlotStart(), order.getSlotEnd(), minutesToSlot, late, order.getItemCount(),
-				order.getGrandTotal(), order.getRecipientName(), order.getRecipientPhone(), projection, 0,
-				order.getItemCount(), staffActions(order.getStatus(), abilities));
+				order.getGrandTotal(), order.getRecipientName(), order.getRecipientPhone(), projection,
+				(progress != null) ? progress.done() : 0, (progress != null) ? progress.total() : order.getItemCount(),
+				staffActions(order.getStatus(), abilities));
 	}
 
 }
