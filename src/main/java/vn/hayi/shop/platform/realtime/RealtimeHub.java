@@ -1,0 +1,121 @@
+package vn.hayi.shop.platform.realtime;
+
+import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArraySet;
+
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Component;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+/**
+ * Server-Sent Events by channel (API 15 §4, Decision G9): a Branch's Backoffice stream or one Customer's stream. Events
+ * are small signals; clients reload over REST. One instance (S6): events are fanned out in-process; the last
+ * {@value #BUFFER} events of each channel are kept so a reconnect with {@code Last-Event-ID} gets what it missed.
+ */
+@Component
+public class RealtimeHub {
+
+	static final int BUFFER = 100;
+
+	/** A stream's audience. */
+	public record Channel(String kind, UUID id) {
+
+		public static Channel branch(UUID branchId) {
+			return new Channel("branch", branchId);
+		}
+
+		public static Channel customer(UUID customerId) {
+			return new Channel("customer", customerId);
+		}
+
+	}
+
+	/** @param id the outbox event id (UUIDv7): time-ordered, so "after Last-Event-ID" is a string comparison */
+	public record Event(String id, String name, Object data) {
+	}
+
+	private final Map<Channel, Set<SseEmitter>> emitters = new ConcurrentHashMap<>();
+
+	private final Map<Channel, Deque<Event>> recent = new ConcurrentHashMap<>();
+
+	/**
+	 * Opens a stream; first replays the buffered events after {@code lastEventId}, if any.
+	 * @param lastEventId the {@code Last-Event-ID} header, or {@code null}
+	 */
+	public SseEmitter subscribe(Channel channel, String lastEventId) {
+		SseEmitter emitter = new SseEmitter(0L);
+		Set<SseEmitter> listeners = this.emitters.computeIfAbsent(channel, key -> new CopyOnWriteArraySet<>());
+		listeners.add(emitter);
+		emitter.onCompletion(() -> listeners.remove(emitter));
+		emitter.onTimeout(() -> listeners.remove(emitter));
+		emitter.onError(ex -> listeners.remove(emitter));
+		if (lastEventId != null && !lastEventId.isBlank()) {
+			for (Event event : buffered(channel)) {
+				if (event.id().compareTo(lastEventId) > 0 && !send(emitter, event)) {
+					listeners.remove(emitter);
+					break;
+				}
+			}
+		}
+		return emitter;
+	}
+
+	/** Sends to every open stream of the channel and keeps it for resumes. */
+	public void publish(Channel channel, Event event) {
+		Deque<Event> buffer = this.recent.computeIfAbsent(channel, key -> new ArrayDeque<>());
+		synchronized (buffer) {
+			buffer.addLast(event);
+			while (buffer.size() > BUFFER) {
+				buffer.removeFirst();
+			}
+		}
+		Set<SseEmitter> listeners = this.emitters.getOrDefault(channel, Set.of());
+		for (SseEmitter emitter : listeners) {
+			if (!send(emitter, event)) {
+				listeners.remove(emitter);
+			}
+		}
+	}
+
+	/** A comment line every 25 s keeps proxies from closing idle streams (API 15 §4). */
+	public void heartbeat() {
+		this.emitters.values().forEach(listeners -> listeners.forEach(emitter -> {
+			try {
+				emitter.send(SseEmitter.event().comment("heartbeat"));
+			}
+			catch (IOException | IllegalStateException ex) {
+				listeners.remove(emitter);
+			}
+		}));
+	}
+
+	/** Open streams of a channel, for tests and metrics. */
+	public int listeners(Channel channel) {
+		return this.emitters.getOrDefault(channel, Set.of()).size();
+	}
+
+	private List<Event> buffered(Channel channel) {
+		Deque<Event> buffer = this.recent.getOrDefault(channel, new ArrayDeque<>());
+		synchronized (buffer) {
+			return List.copyOf(buffer);
+		}
+	}
+
+	private static boolean send(SseEmitter emitter, Event event) {
+		try {
+			emitter.send(SseEmitter.event().id(event.id()).name(event.name()).data(event.data(), MediaType.APPLICATION_JSON));
+			return true;
+		}
+		catch (IOException | IllegalStateException ex) {
+			return false;
+		}
+	}
+
+}

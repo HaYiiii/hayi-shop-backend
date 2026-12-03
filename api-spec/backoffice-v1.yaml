@@ -44,6 +44,8 @@ tags:
     description: Customer lookup for Staff (API 07 §2)
   - name: BranchOrders
     description: Orders of one Branch — the Board, details, commands and orders on behalf (API 04 §3)
+  - name: Realtime
+    description: Server-Sent Events of a Branch (API 15 §4, Decision G9)
 security:
   - accessCookie: []
 paths:
@@ -2809,6 +2811,32 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/events:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+    get:
+      tags: [Realtime]
+      operationId: getBranchEvents
+      summary: The Server-Sent Events stream of a Branch
+      description: |
+        `ORDER_VIEW`, checked when the stream opens (API 15 §4, Decision G9); rules in API 15 §4 "Quy tắc realtime
+        (BE #140)". Events of this Branch only: `order.changed` `{orderId, status, version}` and `checklist.changed`
+        `{orderId, status, version}`. Small signals: reload over REST. `id` is the outbox event id; send it back as
+        `Last-Event-ID` to get the recent events missed (the last 100 of the Branch). A comment line every 25 s keeps
+        the stream open. Implemented by hand (SSE), not through the generated interface.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema: { type: string, maxLength: 64 }
+      responses:
+        '200':
+          description: The event stream.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /branches/{branchId}/preparation-queue:
     parameters:
       - $ref: '#/components/parameters/BranchId'
