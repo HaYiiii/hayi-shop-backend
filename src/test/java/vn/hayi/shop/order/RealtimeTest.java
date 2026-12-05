@@ -15,7 +15,6 @@ import jakarta.servlet.http.Cookie;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MvcResult;
@@ -32,9 +31,6 @@ import vn.hayi.shop.shared.id.UuidV7;
  * of {@link CustomerOrderTestSupport}. The scheduled relay is off in tests; each test drains it.
  */
 class RealtimeTest extends CustomerOrderTestSupport {
-
-	@Autowired
-	OutboxRelay relay;
 
 	@AfterEach
 	void resetClock() {
@@ -62,15 +58,15 @@ class RealtimeTest extends CustomerOrderTestSupport {
 
 		String branchEvents = branchStream.getResponse().getContentAsString();
 		assertThat(branchEvents).contains("event:order.changed", orderId, "\"status\":\"CONFIRMED\"");
-		// Both OrderCreated and OrderStatusChanged are relayed; each signal shows the Order as it is now.
-		assertThat(branchEvents).as("OrderCreated is relayed too").contains(eventIds(orderId).toArray(String[]::new));
 		assertThat(customerStream.getResponse().getContentAsString()).contains("event:order.changed", orderId,
 				"\"status\":\"CONFIRMED\"");
 		assertThat(otherBranchStream.getResponse().getContentAsString()).doesNotContain(orderId);
 		assertThat(otherCustomerStream.getResponse().getContentAsString()).doesNotContain(orderId);
 		assertThat(count("SELECT COUNT(*) FROM evt_outbox_delivery d JOIN evt_outbox_event e ON e.id = d.event_id"
 				+ " WHERE e.aggregate_id = UUID_TO_BIN(?) AND d.handler_name = 'order.Realtime'"
-				+ " AND d.status = 'PROCESSED'", orderId)).isEqualTo(2);
+				+ " AND d.status = 'PROCESSED'", orderId))
+			.as("OrderCreated (relayed when placed, before the streams opened) and OrderStatusChanged")
+			.isEqualTo(2);
 	}
 
 	@Test
@@ -86,6 +82,10 @@ class RealtimeTest extends CustomerOrderTestSupport {
 
 		String events = resumed.getResponse().getContentAsString();
 		assertThat(events).contains(second).doesNotContain(first);
+
+		// Review of PR #148: an id no longer (or never) buffered asks the client to reload.
+		MvcResult unknown = open(branchStream(manager, this.branch, UuidV7.generate().toString()));
+		assertThat(unknown.getResponse().getContentAsString()).contains("event:reset").doesNotContain(second);
 	}
 
 	@Test
