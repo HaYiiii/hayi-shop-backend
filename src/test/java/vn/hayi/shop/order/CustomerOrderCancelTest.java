@@ -165,6 +165,7 @@ class CustomerOrderCancelTest extends CustomerOrderTestSupport {
 
 			assertThat(cancelled.getStatus()).as("round %d: %s", round, cancelled.getContentAsString()).isEqualTo(200);
 			assertThat(created.getStatus()).as("round %d: %s", round, created.getContentAsString()).isEqualTo(201);
+			convertCart(JsonPath.read(created.getContentAsString(), "$.orderId"));
 			items += 1;
 			assertThat(slotUsage(this.branch)).as("round %d: only the new orders hold places", round)
 				.containsExactly((long) round + 1, items);

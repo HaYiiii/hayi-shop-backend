@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.UUID;
 import java.util.random.RandomGenerator;
 
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -46,7 +45,8 @@ import vn.hayi.shop.shared.time.BranchTime;
  * Create Order for a PICKUP order paid at the store (API 03 §3, AGGREGATE-MAP T1, Decision E1, BA). One transaction:
  * reprice the Cart like the preview, check the acknowledgement, claim the slot, create the Order {@code PENDING} and
  * its Payment, write {@code OrderCreated} to the outbox. After the commit the Cart becomes {@code CONVERTED}
- * ({@link CartConversion}, Decision BA4). Any failure rolls everything back, so the Cart is unchanged.
+ * (the Cart module's {@code OrderCreated} outbox handler, Decision BA4). Any failure rolls everything back, so the Cart
+ * is unchanged.
  */
 @Service
 public class CreateOrderService {
@@ -65,8 +65,6 @@ public class CreateOrderService {
 
 	private final OutboxWriter outbox;
 
-	private final ApplicationEventPublisher events;
-
 	private final Clock clock;
 
 	private final CustomerProfiles customers;
@@ -74,14 +72,12 @@ public class CreateOrderService {
 	private final RandomGenerator random = new SecureRandom();
 
 	CreateOrderService(CheckoutForOrders checkout, SlotClaims slots, PaymentObligations payments,
-			OrderRepository orders, OutboxWriter outbox, ApplicationEventPublisher events, Clock clock,
-			CustomerProfiles customers) {
+			OrderRepository orders, OutboxWriter outbox, Clock clock, CustomerProfiles customers) {
 		this.checkout = checkout;
 		this.slots = slots;
 		this.payments = payments;
 		this.orders = orders;
 		this.outbox = outbox;
-		this.events = events;
 		this.clock = clock;
 		this.customers = customers;
 	}
@@ -201,20 +197,17 @@ public class CreateOrderService {
 				order.getGrandTotal());
 		this.outbox.append(ORDER_CREATED, "order", "Order", orderId,
 				new OrderCreated(orderId, order.getOrderCode(), priced.customerId(), branchId, order.getGrandTotal(),
-						payment.method(), date, request.slotStart().toString(), now));
-		if (priced.cartId() != null) {
-			this.events.publishEvent(new OrderPlaced(orderId, priced.cartId()));
-		}
+						payment.method(), date, request.slotStart().toString(), now, priced.cartId()));
 		return new Placed(orderId, order.getOrderCode(), order.getStatus().name(), order.getGrandTotal(), payment);
 	}
 
-	/** The {@code OrderCreated} outbox payload: explicit fields, never the entity (ERD 16). */
+	/**
+	 * The {@code OrderCreated} outbox payload: explicit fields, never the entity (ERD 16).
+	 * @param cartId the Cart the Order came from, for its conversion (Decision BA4, BE #149); {@code null} for an order
+	 * placed by Staff without a Cart
+	 */
 	public record OrderCreated(UUID orderId, String orderCode, UUID customerId, UUID branchId, long grandTotal,
-			String paymentMethod, LocalDate requestedDate, String slotStart, Instant placedAt) {
-	}
-
-	/** Published inside the transaction; {@link CartConversion} acts on it after the commit. */
-	record OrderPlaced(UUID orderId, UUID cartId) {
+			String paymentMethod, LocalDate requestedDate, String slotStart, Instant placedAt, UUID cartId) {
 	}
 
 	private static List<OrderItem> items(List<OrderLine> lines, Instant now) {

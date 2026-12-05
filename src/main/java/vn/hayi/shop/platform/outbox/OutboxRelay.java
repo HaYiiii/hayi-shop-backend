@@ -59,9 +59,33 @@ public class OutboxRelay {
 	 */
 	public int drain() {
 		plan();
+		return run(dueDeliveries());
+	}
+
+	/**
+	 * Plans and runs the due deliveries of one event now, whatever else is waiting: for tests, and later for an
+	 * operator's replay (S13).
+	 * @return how many deliveries were attempted
+	 */
+	public int deliver(UUID eventId) {
+		byte[] id = UuidBinary.toBytes(eventId);
+		this.jdbc.sql("SELECT id, event_type FROM evt_outbox_event WHERE id = ? AND status = 'PENDING'")
+			.param(id)
+			.query()
+			.listOfRows()
+			.forEach(event -> planOne(id, (String) event.get("event_type")));
+		LocalDateTime now = utc(this.clock.instant());
+		return run(this.jdbc.sql("""
+				SELECT event_id, handler_name, attempt_count FROM evt_outbox_delivery
+				WHERE event_id = ? AND ((status IN ('PENDING', 'FAILED') AND next_attempt_at <= ?)
+				   OR (status = 'PROCESSING' AND claimed_until < ?))
+				""").params(id, now, now).query().listOfRows());
+	}
+
+	private int run(List<Map<String, Object>> deliveries) {
 		Set<byte[]> touched = new LinkedHashSet<>();
 		int attempted = 0;
-		for (Map<String, Object> delivery : dueDeliveries()) {
+		for (Map<String, Object> delivery : deliveries) {
 			byte[] eventId = (byte[]) delivery.get("event_id");
 			String handlerName = (String) delivery.get("handler_name");
 			int attempts = ((Number) delivery.get("attempt_count")).intValue();
@@ -88,7 +112,6 @@ public class OutboxRelay {
 
 	/** New events get one delivery per matching handler; an event no handler wants is dispatched at once. */
 	private void plan() {
-		LocalDateTime now = utc(this.clock.instant());
 		List<Map<String, Object>> events = this.jdbc.sql("""
 				SELECT e.id, e.event_type FROM evt_outbox_event e
 				WHERE e.status = 'PENDING'
@@ -97,22 +120,25 @@ public class OutboxRelay {
 				LIMIT ?
 				""").param(BATCH).query().listOfRows();
 		for (Map<String, Object> event : events) {
-			byte[] id = (byte[]) event.get("id");
-			String type = (String) event.get("event_type");
-			List<OutboxHandler> wanted = this.handlers.stream().filter(handler -> handler.handles(type)).toList();
-			if (wanted.isEmpty()) {
-				this.jdbc.sql("UPDATE evt_outbox_event SET status = 'DISPATCHED', dispatched_at = ? WHERE id = ?")
-					.params(now, id)
-					.update();
-				continue;
-			}
-			for (OutboxHandler handler : wanted) {
-				this.jdbc.sql("""
-						INSERT IGNORE INTO evt_outbox_delivery (event_id, handler_name, status, attempt_count,
-						  next_attempt_at, updated_at)
-						VALUES (?, ?, 'PENDING', 0, ?, ?)
-						""").params(id, handler.name(), now, now).update();
-			}
+			planOne((byte[]) event.get("id"), (String) event.get("event_type"));
+		}
+	}
+
+	private void planOne(byte[] id, String type) {
+		LocalDateTime now = utc(this.clock.instant());
+		List<OutboxHandler> wanted = this.handlers.stream().filter(handler -> handler.handles(type)).toList();
+		if (wanted.isEmpty()) {
+			this.jdbc.sql("UPDATE evt_outbox_event SET status = 'DISPATCHED', dispatched_at = ? WHERE id = ?")
+				.params(now, id)
+				.update();
+			return;
+		}
+		for (OutboxHandler handler : wanted) {
+			this.jdbc.sql("""
+					INSERT IGNORE INTO evt_outbox_delivery (event_id, handler_name, status, attempt_count,
+					  next_attempt_at, updated_at)
+					VALUES (?, ?, 'PENDING', 0, ?, ?)
+					""").params(id, handler.name(), now, now).update();
 		}
 	}
 
@@ -122,7 +148,7 @@ public class OutboxRelay {
 				SELECT event_id, handler_name, attempt_count FROM evt_outbox_delivery
 				WHERE (status IN ('PENDING', 'FAILED') AND next_attempt_at <= ?)
 				   OR (status = 'PROCESSING' AND claimed_until < ?)
-				ORDER BY next_attempt_at
+				ORDER BY next_attempt_at, event_id
 				LIMIT ?
 				""").params(now, now, BATCH).query().listOfRows();
 	}

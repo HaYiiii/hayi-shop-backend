@@ -37,7 +37,7 @@ public class RealtimeHub {
 
 	}
 
-	/** @param id the outbox event id (UUIDv7): time-ordered, so "after Last-Event-ID" is a string comparison */
+	/** @param id the outbox event id; resumes follow the publish order, not the id order */
 	public record Event(String id, String name, Object data) {
 	}
 
@@ -57,8 +57,19 @@ public class RealtimeHub {
 		emitter.onTimeout(() -> listeners.remove(emitter));
 		emitter.onError(ex -> listeners.remove(emitter));
 		if (lastEventId != null && !lastEventId.isBlank()) {
-			for (Event event : buffered(channel)) {
-				if (event.id().compareTo(lastEventId) > 0 && !send(emitter, event)) {
+			// By position in publish order, not by id: a retried event can be published after newer ones (review of
+			// PR #148). An id no longer buffered gets a "reset": the client reloads its list.
+			List<Event> buffered = buffered(channel);
+			int last = -1;
+			for (int i = 0; i < buffered.size(); i++) {
+				if (buffered.get(i).id().equals(lastEventId)) {
+					last = i;
+				}
+			}
+			List<Event> missed = (last >= 0) ? buffered.subList(last + 1, buffered.size())
+					: List.of(new Event(lastEventId, "reset", java.util.Map.of()));
+			for (Event event : missed) {
+				if (!send(emitter, event)) {
 					listeners.remove(emitter);
 					break;
 				}

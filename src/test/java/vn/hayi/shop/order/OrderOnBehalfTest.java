@@ -74,7 +74,9 @@ class OrderOnBehalfTest extends CustomerOrderTestSupport {
 				+ " AND event_type = 'OrderCreated'", orderId)).isEqualTo(1);
 		assertThat(count("SELECT COUNT(*) FROM ful_capacity_claim WHERE order_id = UUID_TO_BIN(?)"
 				+ " AND status = 'ACTIVE' AND items_count = 2", orderId)).isEqualTo(1);
-		assertThat(cartItems(this.customer, this.branch)).as("the Customer's own Cart is left alone").isEqualTo(1);
+		convertCart(orderId);
+		assertThat(cartItems(this.customer, this.branch)).as("the Customer's own Cart is left alone, also by the relay")
+			.isEqualTo(1);
 
 		MockHttpServletResponse mine = perform(this.customer, get("/api/customer/v1/orders/" + orderId));
 		assertThat(JsonPath.<List<String>>read(mine.getContentAsString(), "$.allowedActions"))

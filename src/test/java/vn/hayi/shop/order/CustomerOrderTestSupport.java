@@ -54,6 +54,7 @@ import vn.hayi.shop.fulfillment.application.ScheduleWindowInput;
 import vn.hayi.shop.identity.BackofficeAuth;
 import vn.hayi.shop.identity.BackofficeAuth.Session;
 import vn.hayi.shop.identity.IdentityFixtures;
+import vn.hayi.shop.platform.outbox.OutboxRelay;
 import vn.hayi.shop.platform.persistence.UuidBinary;
 import vn.hayi.shop.shared.actor.ActorContext;
 import vn.hayi.shop.shared.concurrency.ExpectedVersion;
@@ -162,7 +163,25 @@ abstract class CustomerOrderTestSupport {
 		MockHttpServletResponse created = create(customer, order(branchId, preview(customer, branchId), null),
 				UUID.randomUUID());
 		assertThat(created.getStatus()).as(created.getContentAsString()).isEqualTo(201);
-		return JsonPath.read(created.getContentAsString(), "$.orderId");
+		String orderId = JsonPath.read(created.getContentAsString(), "$.orderId");
+		convertCart(orderId);
+		return orderId;
+	}
+
+	@Autowired
+	OutboxRelay relay;
+
+	/**
+	 * Delivers the Order's {@code OrderCreated} now, as the relay would: its Cart becomes {@code CONVERTED} (Decision
+	 * BA4, BE #149). The scheduled relay is off in tests.
+	 */
+	void convertCart(String orderId) {
+		this.jdbc.sql("SELECT BIN_TO_UUID(id) FROM evt_outbox_event WHERE aggregate_id = UUID_TO_BIN(?)"
+				+ " AND event_type = 'OrderCreated'")
+			.param(orderId)
+			.query(String.class)
+			.list()
+			.forEach(eventId -> this.relay.deliver(UUID.fromString(eventId)));
 	}
 
 	private ResolvedLine resolve(SelectionRequest line) {

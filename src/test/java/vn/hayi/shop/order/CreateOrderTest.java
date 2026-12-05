@@ -82,6 +82,12 @@ class CreateOrderTest extends CustomerOrderTestSupport {
 			.containsEntry("used_orders", 1).containsEntry("used_items", 2);
 		assertThat(count("SELECT COUNT(*) FROM ful_capacity_claim WHERE order_id = UUID_TO_BIN(?)"
 				+ " AND status = 'ACTIVE' AND id = ?", orderId, order.get("capacity_claim_id"))).isEqualTo(1);
+		assertThat(row("SELECT status FROM crt_cart WHERE customer_id = UUID_TO_BIN(?) ORDER BY created_at DESC"
+				+ " LIMIT 1", this.customer.customerId().toString()))
+			.as("still ACTIVE until the relay delivers OrderCreated (BA4)")
+			.containsEntry("status", "ACTIVE");
+
+		convertCart(orderId);
 		assertThat(row("SELECT status, BIN_TO_UUID(converted_order_id) AS converted FROM crt_cart"
 				+ " WHERE customer_id = (SELECT customer_id FROM ord_order WHERE id = UUID_TO_BIN(?))", orderId))
 			.containsEntry("status", "CONVERTED").containsEntry("converted", orderId);
@@ -192,14 +198,26 @@ class CreateOrderTest extends CustomerOrderTestSupport {
 		}
 	}
 
+	/** BE #149: the relay converts the Cart; a redelivery of OrderCreated, or a second convert, changes nothing. */
 	@Test
 	void convertingACartTwiceChangesNothingTheSecondTime() throws Exception {
 		add(this.customer, this.branch, 1);
 		String orderId = JsonPath.read(create(this.customer, order(this.branch, preview(this.customer, this.branch),
 				null), UUID.randomUUID()).getContentAsString(), "$.orderId");
+		convertCart(orderId);
 		Map<String, Object> converted = row("SELECT id, version FROM crt_cart WHERE converted_order_id = UUID_TO_BIN(?)",
 				orderId);
+		assertThat(count("SELECT COUNT(*) FROM evt_outbox_delivery d JOIN evt_outbox_event e ON e.id = d.event_id"
+				+ " WHERE e.aggregate_id = UUID_TO_BIN(?) AND d.handler_name = 'cart.ConvertOnOrderCreated'"
+				+ " AND d.status = 'PROCESSED'", orderId)).isEqualTo(1);
 
+		// At least once: the same event handed over again.
+		this.jdbc.sql("UPDATE evt_outbox_delivery d JOIN evt_outbox_event e ON e.id = d.event_id"
+				+ " SET d.status = 'PENDING', e.status = 'PENDING' WHERE e.aggregate_id = UUID_TO_BIN(?)"
+				+ " AND d.handler_name = 'cart.ConvertOnOrderCreated'")
+			.param(orderId)
+			.update();
+		convertCart(orderId);
 		this.checkoutForOrders.convert(UuidBinary.fromBytes((byte[]) converted.get("id")), UUID.randomUUID());
 
 		assertThat(row("SELECT BIN_TO_UUID(converted_order_id) AS converted, version, status FROM crt_cart WHERE id = ?",
