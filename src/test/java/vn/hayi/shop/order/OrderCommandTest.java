@@ -119,6 +119,30 @@ class OrderCommandTest extends CustomerOrderTestSupport {
 				"ORDER_INVALID_TRANSITION");
 	}
 
+	/** BE #151: the Staff cancel reasons are a fixed list (D3i, 2026-12-06). */
+	@Test
+	void aStaffCancelReasonMustBeOneOfTheList() throws Exception {
+		String orderId = placeOrder(this.customer, this.branch, 1);
+		assertProblem(command(this.manager, orderId, "cancel", "{\"reasonCode\": \"FREE_TEXT\"}", null), 400,
+				"VALIDATION_FAILED");
+		assertProblem(bulkCancel(List.of(orderId), "FREE_TEXT"), 400, "VALIDATION_FAILED");
+
+		for (String reason : List.of("CUSTOMER_REQUEST", "OUT_OF_STOCK", "STORE_ISSUE", "OTHER")) {
+			String each = placeOrder(this.customer, this.branch, 1);
+			MockHttpServletResponse cancelled = command(this.manager, each, "cancel",
+					"{\"reasonCode\": \"" + reason + "\"}", null);
+			assertThat(cancelled.getStatus()).as(reason + ": " + cancelled.getContentAsString()).isEqualTo(200);
+		}
+	}
+
+	private MockHttpServletResponse bulkCancel(List<String> orderIds, String reason) throws Exception {
+		return perform(this.manager, post("/api/backoffice/v1/branches/" + this.branch + "/orders/bulk/cancel")
+			.contentType(MediaType.APPLICATION_JSON)
+			.header("Idempotency-Key", java.util.UUID.randomUUID().toString())
+			.content("{\"orderIds\": [\"" + String.join("\", \"", orderIds) + "\"], \"reasonCode\": \"" + reason
+					+ "\"}"));
+	}
+
 	@Test
 	void aPendingOrderIsCancelledWithACodeOnly() throws Exception {
 		String orderId = placeOrder(this.customer, this.branch, 1);

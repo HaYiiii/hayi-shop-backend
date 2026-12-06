@@ -3571,6 +3571,10 @@ components:
           items: { $ref: '#/components/schemas/StaffOrderAction' }
         selfCancelDeadline: { type: [string, 'null'], format: date-time }
         version: { type: integer, format: int64 }
+    StaffCancelReason:
+      type: string
+      enum: [CUSTOMER_REQUEST, OUT_OF_STOCK, STORE_ISSUE, OTHER]
+      description: 'Cancel only, required there (API 04 §3.2, D3i 2026-12-06); any other value → `400`.'
     BulkOrderCommandRequest:
       type: object
       required: [orderIds]
@@ -3581,7 +3585,7 @@ components:
           maxItems: 100
           uniqueItems: true
           items: { type: string, format: uuid }
-        reasonCode: { type: [string, 'null'], maxLength: 64 }
+        reasonCode: { $ref: '#/components/schemas/StaffCancelReason' }
         reason: { type: [string, 'null'], maxLength: 500 }
         override: { type: boolean, default: false }
     BulkOrderCommandResult:
@@ -3643,7 +3647,7 @@ components:
       type: object
       description: API 04 §3.2; fields a command does not use are ignored.
       properties:
-        reasonCode: { type: [string, 'null'], maxLength: 64, description: 'Cancel: required, e.g. `CUSTOMER_REQUEST`.' }
+        reasonCode: { $ref: '#/components/schemas/StaffCancelReason' }
         reason:
           type: [string, 'null']
           maxLength: 500

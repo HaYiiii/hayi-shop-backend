@@ -46,6 +46,7 @@ import vn.hayi.shop.platform.web.spec.backoffice.model.OrderStatusDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PreparationQueueDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.ProductPagePageDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.SettlementStatusDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.StaffCancelReasonDto;
 import vn.hayi.shop.shared.concurrency.ExpectedVersion;
 
 /**
@@ -124,7 +125,7 @@ class BackofficeBranchOrderController implements BranchOrdersApi {
 	 */
 	private ResponseEntity<BulkOrderCommandResultDto> bulk(UUID branchId, OrderCommandService.Command command,
 			BulkOrderCommandRequestDto body, String idempotencyKey) {
-		OrderCommandService.Input input = new OrderCommandService.Input(text(body.getReasonCode()),
+		OrderCommandService.Input input = new OrderCommandService.Input(reasonCode(body.getReasonCode()),
 				text(body.getReason()), Boolean.TRUE.equals(body.getOverride()),
 				holds(Permission.ORDER_READY_OVERRIDE, branchId), holds(Permission.ORDER_CANCEL_PRIVILEGED, branchId));
 		if (command == OrderCommandService.Command.MARK_READY && input.override()) {
@@ -261,7 +262,7 @@ class BackofficeBranchOrderController implements BranchOrdersApi {
 			OrderCommandService.Command command, OrderCommandRequestDto body, String ifMatch, String idempotencyKey) {
 		ExpectedVersion expected = VersionTags.optional(ifMatch);
 		OrderCommandRequestDto request = (body != null) ? body : new OrderCommandRequestDto();
-		OrderCommandService.Input input = new OrderCommandService.Input(text(request.getReasonCode()),
+		OrderCommandService.Input input = new OrderCommandService.Input(reasonCode(request.getReasonCode()),
 				text(request.getReason()), Boolean.TRUE.equals(request.getOverride()),
 				holds(Permission.ORDER_READY_OVERRIDE, branchId), holds(Permission.ORDER_CANCEL_PRIVILEGED, branchId));
 		UUID userId = AuthenticatedSession.require().userId();
@@ -273,6 +274,11 @@ class BackofficeBranchOrderController implements BranchOrdersApi {
 						.eTag(VersionTags.of(order.version()))
 						.body(BackofficeOrderDtos.toDto(order, holds(Permission.CUSTOMER_PII_VIEW, branchId)));
 				});
+	}
+
+	/** One of the Staff cancel reasons (D3i, 2026-12-06); the enum already refused any other value with 400. */
+	private static String reasonCode(StaffCancelReasonDto reason) {
+		return (reason != null) ? reason.getValue() : null;
 	}
 
 	private static String text(String value) {
