@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -56,6 +57,15 @@ public class RealtimeHub {
 		emitter.onCompletion(() -> listeners.remove(emitter));
 		emitter.onTimeout(() -> listeners.remove(emitter));
 		emitter.onError(ex -> listeners.remove(emitter));
+		// A first line at once commits the response: the headers and these bytes reach the client (and any proxy) now,
+		// not at the first event or heartbeat (BE #153: nothing arrived for 40 s and a proxy gave up).
+		try {
+			emitter.send(SseEmitter.event().comment("connected").reconnectTime(3000));
+		}
+		catch (IOException | IllegalStateException ex) {
+			listeners.remove(emitter);
+			return emitter;
+		}
 		if (lastEventId != null && !lastEventId.isBlank()) {
 			// By position in publish order, not by id: a retried event can be published after newer ones (review of
 			// PR #148). An id no longer buffered gets a "reset": the client reloads its list.
@@ -76,6 +86,18 @@ public class RealtimeHub {
 			}
 		}
 		return emitter;
+	}
+
+	/**
+	 * The HTTP answer of a stream: not cached, and not buffered by a proxy ({@code X-Accel-Buffering: no}), so every
+	 * line reaches the client as it is sent (BE #153).
+	 */
+	public static ResponseEntity<SseEmitter> streaming(SseEmitter emitter) {
+		return ResponseEntity.ok()
+			.header("Cache-Control", "no-cache, no-transform")
+			.header("X-Accel-Buffering", "no")
+			.contentType(MediaType.TEXT_EVENT_STREAM)
+			.body(emitter);
 	}
 
 	/** Sends to every open stream of the channel and keeps it for resumes. */

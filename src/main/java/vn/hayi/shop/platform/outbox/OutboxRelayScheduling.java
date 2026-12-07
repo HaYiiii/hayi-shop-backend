@@ -5,8 +5,6 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 
-import vn.hayi.shop.platform.realtime.RealtimeHub;
-
 /**
  * Runs the relay every second in one process (S6 decision: single instance; ShedLock comes with S7 jobs). Off with
  * {@code hayi.outbox.relay.enabled=false}, as in tests, which drain the relay themselves.
@@ -18,21 +16,13 @@ class OutboxRelayScheduling {
 
 	private final OutboxRelay relay;
 
-	private final RealtimeHub hub;
-
-	OutboxRelayScheduling(OutboxRelay relay, RealtimeHub hub) {
+	OutboxRelayScheduling(OutboxRelay relay) {
 		this.relay = relay;
-		this.hub = hub;
 	}
 
 	@Scheduled(fixedDelayString = "${hayi.outbox.relay.interval:1s}")
 	void relay() {
 		this.relay.drain();
-	}
-
-	@Scheduled(fixedRate = 25_000)
-	void heartbeat() {
-		this.hub.heartbeat();
 	}
 
 }
