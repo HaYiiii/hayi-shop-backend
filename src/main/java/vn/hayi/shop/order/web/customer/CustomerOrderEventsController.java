@@ -1,6 +1,7 @@
 package vn.hayi.shop.order.web.customer;
 
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
@@ -31,10 +32,11 @@ class CustomerOrderEventsController {
 	}
 
 	@GetMapping(path = "/api/customer/v1/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-	public SseEmitter getMyEvents(@RequestHeader(name = "Last-Event-ID", required = false) String lastEventId) {
+	public ResponseEntity<SseEmitter> getMyEvents(
+			@RequestHeader(name = "Last-Event-ID", required = false) String lastEventId) {
 		CustomerProfiles.Summary customer = this.customers.findByUser(AuthenticatedSession.require().userId())
 			.orElseThrow(() -> new DomainException(CustomerErrorCode.CUSTOMER_PROFILE_NOT_FOUND, "No Customer profile"));
-		return this.hub.subscribe(Channel.customer(customer.customerId()), lastEventId);
+		return RealtimeHub.streaming(this.hub.subscribe(Channel.customer(customer.customerId()), lastEventId));
 	}
 
 }

@@ -3,6 +3,7 @@ package vn.hayi.shop.order.web.backoffice;
 import java.util.UUID;
 
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -31,9 +32,9 @@ class BackofficeOrderEventsController {
 
 	@GetMapping(path = "/api/backoffice/v1/branches/{branchId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
 	@RequiresPermission(Permission.ORDER_VIEW)
-	public SseEmitter getBranchEvents(@PathVariable UUID branchId,
+	public ResponseEntity<SseEmitter> getBranchEvents(@PathVariable UUID branchId,
 			@RequestHeader(name = "Last-Event-ID", required = false) String lastEventId) {
-		return this.hub.subscribe(Channel.branch(branchId), lastEventId);
+		return RealtimeHub.streaming(this.hub.subscribe(Channel.branch(branchId), lastEventId));
 	}
 
 }
