@@ -19,6 +19,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 
 import com.jayway.jsonpath.JsonPath;
 import vn.hayi.shop.cart.api.CheckoutForOrders;
+import vn.hayi.shop.payment.PaymentConfigFixtures;
 import vn.hayi.shop.platform.persistence.UuidBinary;
 import vn.hayi.shop.shared.time.BranchTime;
 
@@ -92,6 +93,58 @@ class CreateOrderTest extends CustomerOrderTestSupport {
 				+ " WHERE customer_id = (SELECT customer_id FROM ord_order WHERE id = UUID_TO_BIN(?))", orderId))
 			.containsEntry("status", "CONVERTED").containsEntry("converted", orderId);
 		assertThat(cartItems(this.customer, this.branch)).as("no ACTIVE Cart any more").isZero();
+	}
+
+	@Test
+	void aQrOrderOwesItsDepositByTheDueTime() throws Exception {
+		PaymentConfigFixtures.offerQr(this.jdbc, this.branch, "PARTIAL_PREPAYMENT_REQUIRED", "FIXED", 50_000L);
+		add(this.customer, this.branch, 2);
+		String preview = preview(this.customer, this.branch);
+		this.clock.freeze();
+		try {
+			Instant placedAt = this.clock.instant();
+
+			MockHttpServletResponse created = create(this.customer, byQr(order(this.branch, preview, null)),
+					UUID.randomUUID());
+
+			assertThat(created.getStatus()).as(created.getContentAsString()).isEqualTo(201);
+			String body = created.getContentAsString();
+			String orderId = JsonPath.read(body, "$.orderId");
+			assertThat(JsonPath.<String>read(body, "$.payment.method")).isEqualTo("MANUAL_QR_TRANSFER");
+			assertThat(JsonPath.<String>read(body, "$.payment.settlementStatus")).isEqualTo("UNPAID");
+			assertThat(JsonPath.<Integer>read(body, "$.payment.requiredPrepaymentAmount")).isEqualTo(50_000);
+			assertThat(Instant.parse(JsonPath.read(body, "$.payment.paymentDueAt")))
+				.isEqualTo(placedAt.plusSeconds(15 * 60));
+			assertThat(JsonPath.<String>read(body, "$.payment.nextAction")).isEqualTo("PAY_BY_QR");
+			assertThat(row("SELECT payment_method, prepayment_requirement, payable_amount, required_prepayment_amount"
+					+ " FROM pay_payment WHERE order_id = UUID_TO_BIN(?)", orderId))
+				.containsEntry("payment_method", "MANUAL_QR_TRANSFER")
+				.containsEntry("prepayment_requirement", "PARTIAL_PREPAYMENT_REQUIRED")
+				.containsEntry("payable_amount", 140000L)
+				.containsEntry("required_prepayment_amount", 50000L);
+		}
+		finally {
+			this.clock.reset();
+		}
+	}
+
+	@Test
+	void aBranchOfferingNoMethodPlacesNoOrder() throws Exception {
+		PaymentConfigFixtures.stopPayAtStore(this.jdbc, this.branch);
+		add(this.customer, this.branch, 1);
+		String preview = preview(this.customer, this.branch);
+
+		MockHttpServletResponse refused = create(this.customer, order(this.branch, preview, null), UUID.randomUUID());
+
+		assertProblem(refused, 422, "CHECKOUT_BLOCKED");
+		assertThat(JsonPath.<List<String>>read(refused.getContentAsString(), "$.issues[*].code"))
+			.containsExactly("PAYMENT_METHOD_NOT_AVAILABLE");
+		assertThat(count("SELECT COUNT(*) FROM ord_order WHERE customer_id = UUID_TO_BIN(?)",
+				this.customer.customerId().toString())).isZero();
+	}
+
+	private static String byQr(String json) {
+		return json.replace("}}", "}, \"paymentMethod\": \"MANUAL_QR_TRANSFER\"}");
 	}
 
 	@Test

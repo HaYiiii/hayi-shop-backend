@@ -1,5 +1,6 @@
 package vn.hayi.shop.payment.domain;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -15,7 +16,7 @@ import vn.hayi.shop.shared.id.UuidV7;
 
 /**
  * The payment obligation of one Order (Payment §9.5–§9.6, ERD 09). The amount is committed from the Order; Payment
- * never reprices. S5 only opens {@code PAY_AT_STORE} payments: nothing to prepay, {@code UNPAID}.
+ * never reprices. Opened {@code UNPAID} with the Branch's prepayment rule for its method (S7, BE #158).
  */
 @Entity
 @Table(name = "pay_payment")
@@ -68,18 +69,24 @@ public class Payment {
 	protected Payment() {
 	}
 
-	/** Payment §9.6: pay at the store, nothing required beforehand. */
-	public static Payment payAtStore(UUID orderId, UUID branchId, UUID payerCustomerId, long payableAmount,
-			Instant now) {
+	/**
+	 * The obligation of a new Order (Payment §9.6, T1): {@code method} with the Branch's {@code rules} at placing
+	 * time. Nothing is collected yet ({@code UNPAID}). A {@code MANUAL_QR_TRANSFER} is due {@code dueMinutes} after
+	 * {@code now} (§9.8); {@code PAY_AT_STORE} has no due time.
+	 */
+	public static Payment open(UUID orderId, UUID branchId, UUID payerCustomerId, PaymentMethod method,
+			PaymentMethodRules rules, long payableAmount, Instant now) {
 		Payment payment = new Payment();
 		payment.id = UuidV7.generate();
 		payment.orderId = orderId;
 		payment.branchId = branchId;
 		payment.payerCustomerId = payerCustomerId;
-		payment.paymentMethod = PaymentMethod.PAY_AT_STORE;
-		payment.prepaymentRequirement = "NOT_REQUIRED";
+		payment.paymentMethod = method;
+		payment.prepaymentRequirement = rules.prepaymentRequirement().name();
 		payment.payableAmount = payableAmount;
-		payment.requiredPrepaymentAmount = 0;
+		payment.requiredPrepaymentAmount = rules.requiredPrepayment(payableAmount);
+		payment.paymentDueAt = (method == PaymentMethod.MANUAL_QR_TRANSFER && rules.dueMinutes() != null)
+				? now.plus(Duration.ofMinutes(rules.dueMinutes())) : null;
 		payment.settlementStatus = SettlementStatus.UNPAID;
 		payment.workflowState = "NONE";
 		payment.createdAt = now;

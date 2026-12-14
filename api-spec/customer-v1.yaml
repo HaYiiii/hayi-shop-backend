@@ -520,7 +520,9 @@ paths:
       description: |
         Recomputes everything from the Cart (Cart & Pricing §6.4–§6.7, Decision AZ); claims no slot and writes nothing.
         S4 scope: PICKUP `SCHEDULED` only (`ASAP` → `FULFILLMENT_TYPE_NOT_AVAILABLE`); no coupon (`couponCode` set →
-        `400`), no promotion; `PAY_AT_STORE` only (`MANUAL_QR_TRANSFER` → `PAYMENT_METHOD_NOT_AVAILABLE`). Items are
+        `400`), no promotion. Payment (S7, BE #158): `availablePaymentMethods` lists the methods the Branch offers
+        (API 05 §3.5) with the prepayment due for this total; `paymentMethod` defaults to `PAY_AT_STORE`, and a method
+        the Branch does not offer → `PAYMENT_METHOD_NOT_AVAILABLE` (Decision BC10). Items are
         resolved at the start of the chosen slot. `slotStart` that is not the start of a slot that day → `400`. Missing
         `recipient` → the profile name and login phone. `pricingResult` is `BLOCKED` with any `BLOCKING` issue, else
         `REQUIRES_ACKNOWLEDGMENT` with any `ACK_REQUIRED` issue, else `VALID`; `fingerprint` changes whenever the Cart,
@@ -592,8 +594,10 @@ paths:
         compares the fingerprint, claims slot capacity atomically, creates the Order `PENDING` and its Payment, and
         writes the `OrderCreated` outbox event; after the commit the Cart becomes `CONVERTED` (Decision BA4). A failed
         create leaves the Cart unchanged.
-        S5 scope (Decision BA5): PICKUP `SCHEDULED` only; `PAY_AT_STORE` only (`MANUAL_QR_TRANSFER` →
-        `422 CHECKOUT_BLOCKED` with `PAYMENT_METHOD_NOT_AVAILABLE`); no coupon (`couponCode` set → `400`).
+        Scope: PICKUP `SCHEDULED` only; no coupon (`couponCode` set → `400`). A method the Branch does not offer →
+        `422 CHECKOUT_BLOCKED` with `PAYMENT_METHOD_NOT_AVAILABLE`. With `MANUAL_QR_TRANSFER` (S7, BE #158) the Payment
+        takes the Branch's prepayment rule: `requiredPrepaymentAmount` from the grand total, `paymentDueAt` = placed +
+        `dueMinutes`, `nextAction: PAY_BY_QR`.
         `Idempotency-Key` is **required** (missing → `428 IDEMPOTENCY_KEY_REQUIRED`; API README §7). `cartVersion` other
         than the Cart's, or no Cart → `409 CART_CHANGED` (preview again). Any `BLOCKING` issue → `422 CHECKOUT_BLOCKED`
         with `issues[]`. A price increase not acknowledged with the current fingerprint → `422 PRICING_ACK_REQUIRED`
@@ -1087,9 +1091,16 @@ components:
       required: [method, prepaymentRequirement, requiredPrepaymentAmount]
       properties:
         method: { type: string, enum: [PAY_AT_STORE, MANUAL_QR_TRANSFER] }
-        prepaymentRequirement: { type: string, enum: [NOT_REQUIRED, FULL_PREPAYMENT_REQUIRED] }
-        requiredPrepaymentAmount: { type: integer, format: int64 }
-        paymentDueInMinutes: { type: [integer, 'null'] }
+        prepaymentRequirement:
+          type: string
+          enum: [NOT_REQUIRED, FULL_PREPAYMENT_REQUIRED, PARTIAL_PREPAYMENT_REQUIRED]
+        requiredPrepaymentAmount:
+          type: integer
+          format: int64
+          description: For this grand total, computed by Payment (Payment §9.6); 0 with `NOT_REQUIRED`.
+        paymentDueInMinutes:
+          type: [integer, 'null']
+          description: '`null` for `PAY_AT_STORE`; the Branch''s `dueMinutes` for `MANUAL_QR_TRANSFER`.'
     CheckoutPricingResult:
       type: object
       required: [pricingResult, fingerprint, cartVersion, lines, appliedPromotions, coupon, totals, fulfillment,

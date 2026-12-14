@@ -193,8 +193,9 @@ public class CreateOrderService {
 				recipient.phone(), customerNote, items(priced.lines(), now), selfCancelDeadline), source, userId, now);
 		this.orders.saveAndFlush(order);
 
-		PaymentSummary payment = this.payments.openPayAtStore(orderId, branchId, priced.customerId(),
-				order.getGrandTotal());
+		// The pricing above carries the chosen method; Payment applies the Branch's rule for it (Payment §9.6).
+		PaymentSummary payment = this.payments.open(orderId, branchId, priced.customerId(),
+				pricing.payment().method(), order.getGrandTotal());
 		this.outbox.append(ORDER_CREATED, "order", "Order", orderId,
 				new OrderCreated(orderId, order.getOrderCode(), priced.customerId(), branchId, order.getGrandTotal(),
 						payment.method(), date, request.slotStart().toString(), now, priced.cartId()));

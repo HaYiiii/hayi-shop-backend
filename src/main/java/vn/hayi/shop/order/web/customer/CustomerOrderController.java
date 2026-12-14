@@ -204,8 +204,8 @@ class CustomerOrderController implements OrdersApi {
 						OrderPaymentSummaryDto.SettlementStatusEnum.fromValue(payment.settlementStatus()),
 						payment.requiredPrepaymentAmount(),
 						(payment.paymentDueAt() != null) ? payment.paymentDueAt().atOffset(ZoneOffset.UTC) : null,
-						// PAY_AT_STORE has nothing to do before the pickup (Decision BA5).
-						null));
+						(payment.nextAction() != null)
+								? OrderPaymentSummaryDto.NextActionEnum.fromValue(payment.nextAction()) : null));
 	}
 
 }

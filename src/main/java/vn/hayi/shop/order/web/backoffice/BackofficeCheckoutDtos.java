@@ -99,8 +99,8 @@ final class BackofficeCheckoutDtos {
 						OrderPlacedPaymentDto.SettlementStatusEnum.fromValue(payment.settlementStatus()),
 						payment.requiredPrepaymentAmount(),
 						(payment.paymentDueAt() != null) ? payment.paymentDueAt().atOffset(ZoneOffset.UTC) : null,
-						// PAY_AT_STORE has nothing to do before the pickup (Decision BA5).
-						null));
+						(payment.nextAction() != null)
+								? OrderPlacedPaymentDto.NextActionEnum.fromValue(payment.nextAction()) : null));
 	}
 
 	private static CheckoutPricingResultLinesInnerIssuesInnerDto toDto(CheckoutPreview.Issue issue) {

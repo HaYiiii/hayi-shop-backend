@@ -55,6 +55,7 @@ import vn.hayi.shop.fulfillment.api.SlotCalendar;
 import vn.hayi.shop.fulfillment.api.SlotDay;
 import vn.hayi.shop.fulfillment.api.SlotQuery;
 import vn.hayi.shop.fulfillment.api.SlotStatus;
+import vn.hayi.shop.payment.PaymentConfigFixtures;
 import vn.hayi.shop.platform.persistence.UuidBinary;
 import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.RuleViolationsException;
@@ -279,6 +280,71 @@ class CheckoutPreviewTest {
 	}
 
 	@Test
+	void aBranchOfferingQrShowsWhatToPrepayAndWhen() throws Exception {
+		PaymentConfigFixtures.offerQr(this.jdbc, this.branch, "PARTIAL_PREPAYMENT_REQUIRED", "PERCENTAGE", 3333L);
+		add(1);
+
+		String body = preview(withPayment(scheduled("09:30"), "MANUAL_QR_TRANSFER")).getContentAsString();
+
+		assertThat(JsonPath.<String>read(body, "$.pricingResult")).isEqualTo("VALID");
+		assertThat(JsonPath.<String>read(body, "$.payment.method")).isEqualTo("MANUAL_QR_TRANSFER");
+		assertThat(JsonPath.<String>read(body, "$.payment.prepaymentRequirement"))
+			.isEqualTo("PARTIAL_PREPAYMENT_REQUIRED");
+		// 33.33% of 50 000 = 16 665, rounded up to whole VND.
+		assertThat(JsonPath.<Integer>read(body, "$.payment.requiredPrepaymentAmount")).isEqualTo(16_665);
+		assertThat(JsonPath.<Integer>read(body, "$.payment.paymentDueInMinutes")).isEqualTo(15);
+		assertThat(JsonPath.<List<String>>read(body, "$.availablePaymentMethods[*].method"))
+			.containsExactly("PAY_AT_STORE", "MANUAL_QR_TRANSFER");
+		assertThat(JsonPath.<Integer>read(body, "$.availablePaymentMethods[0].requiredPrepaymentAmount")).isZero();
+		assertThat(JsonPath.<Object>read(body, "$.availablePaymentMethods[0].paymentDueInMinutes")).isNull();
+		assertThat(JsonPath.<Integer>read(body, "$.availablePaymentMethods[1].requiredPrepaymentAmount"))
+			.isEqualTo(16_665);
+	}
+
+	@Test
+	void aBranchWithoutQrListsOnlyPayAtStore() throws Exception {
+		add(1);
+
+		String body = preview(scheduled("09:30")).getContentAsString();
+
+		assertThat(JsonPath.<String>read(body, "$.pricingResult")).isEqualTo("VALID");
+		assertThat(JsonPath.<List<String>>read(body, "$.availablePaymentMethods[*].method"))
+			.containsExactly("PAY_AT_STORE");
+	}
+
+	@Test
+	void theFingerprintCoversThePaymentMethodAndItsRule() throws Exception {
+		PaymentConfigFixtures.offerQr(this.jdbc, this.branch, "FULL_PREPAYMENT_REQUIRED", null, null);
+		add(1);
+		String atStore = fingerprint(scheduled("09:30"));
+		String byQr = fingerprint(withPayment(scheduled("09:30"), "MANUAL_QR_TRANSFER"));
+
+		assertThat(byQr).isNotEqualTo(atStore);
+		assertThat(fingerprint(withPayment(scheduled("09:30"), "PAY_AT_STORE"))).as("the default").isEqualTo(atStore);
+		PaymentConfigFixtures.offerQr(this.jdbc, this.branch, "PARTIAL_PREPAYMENT_REQUIRED", "FIXED", 20_000L);
+		assertThat(fingerprint(withPayment(scheduled("09:30"), "MANUAL_QR_TRANSFER"))).as("the Branch's rule changed")
+			.isNotEqualTo(byQr);
+	}
+
+	@Test
+	void aBranchOfferingNoMethodBlocksEveryCheckout() throws Exception {
+		PaymentConfigFixtures.stopPayAtStore(this.jdbc, this.branch);
+		add(1);
+
+		for (String method : List.of("PAY_AT_STORE", "MANUAL_QR_TRANSFER")) {
+			String body = preview(withPayment(scheduled("09:30"), method)).getContentAsString();
+			assertThat(JsonPath.<String>read(body, "$.pricingResult")).as(method).isEqualTo("BLOCKED");
+			assertThat(JsonPath.<List<String>>read(body, "$.issues[*].code")).as(method)
+				.containsExactly("PAYMENT_METHOD_NOT_AVAILABLE");
+			assertThat(JsonPath.<List<Object>>read(body, "$.availablePaymentMethods")).as(method).isEmpty();
+		}
+	}
+
+	private static String withPayment(String json, String method) {
+		return json.replace("}}", "}, \"paymentMethod\": \"" + method + "\"}");
+	}
+
+	@Test
 	void thePreviewWritesNothing() throws Exception {
 		add(1);
 		this.prices.put(this.latte, 55000L);
@@ -300,7 +366,7 @@ class CheckoutPreviewTest {
 	}
 
 	@Test
-	void outsideTheS4ScopeIsBlockedOrRefused() throws Exception {
+	void outsideTheScopeIsBlockedOrRefused() throws Exception {
 		add(1);
 
 		String asap = preview("{\"fulfillment\": {\"type\": \"PICKUP\", \"timing\": \"ASAP\"}}").getContentAsString();

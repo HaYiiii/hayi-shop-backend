@@ -16,6 +16,20 @@ public interface PaymentMethodConfigs {
 	List<EffectivePaymentMethod> effective(UUID branchId);
 
 	/**
+	 * What each configurable method would ask of a checkout of {@code payableAmount} (API 03 §2
+	 * {@code availablePaymentMethods}), computed by Payment exactly as {@link PaymentObligations#open} will. Same
+	 * order as {@link #effective}; a method not offered is kept with {@code enabled} {@code false}.
+	 */
+	List<PaymentQuote> quotes(UUID branchId, long payableAmount);
+
+	/**
+	 * @param paymentDueInMinutes {@code null} for {@code PAY_AT_STORE}
+	 */
+	record PaymentQuote(String method, boolean enabled, String prepaymentRequirement, long requiredPrepaymentAmount,
+			Integer paymentDueInMinutes) {
+	}
+
+	/**
 	 * One method's rules in force.
 	 * @param prepaymentRequirement {@code NOT_REQUIRED}, {@code FULL_PREPAYMENT_REQUIRED} or
 	 * {@code PARTIAL_PREPAYMENT_REQUIRED}
