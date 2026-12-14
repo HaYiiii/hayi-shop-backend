@@ -46,6 +46,8 @@ tags:
     description: Orders of one Branch — the Board, details, commands and orders on behalf (API 04 §3)
   - name: Realtime
     description: Server-Sent Events of a Branch (API 15 §4, Decision G9)
+  - name: PaymentMethodConfigs
+    description: Which payment methods a Branch offers and their prepayment rules (Payment §9.5–9.6, API 05 §3.5)
 security:
   - accessCookie: []
 paths:
@@ -3272,6 +3274,71 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/payment-method-configs:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+    get:
+      tags: [PaymentMethodConfigs]
+      operationId: listPaymentMethodConfigs
+      summary: The Branch's payment method configs
+      description: |
+        `PAYMENT_VIEW` at that Branch. Always has `PAY_AT_STORE` and `MANUAL_QR_TRANSFER` (MVP). Before the first save a
+        method shows its default with `version: 0`, which is the `If-Match` that creates it: `PAY_AT_STORE` enabled
+        with nothing to prepay, `MANUAL_QR_TRANSFER` disabled until the Owner configures it.
+      responses:
+        '200':
+          description: One config per method.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentMethodConfigList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /branches/{branchId}/payment-method-configs/{method}:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - name: method
+        in: path
+        required: true
+        description: '`PAY_AT_STORE` or `MANUAL_QR_TRANSFER`; anything else → `422 PAYMENT_CONFIG_INVALID`.'
+        schema: { type: string, maxLength: 32 }
+    put:
+      tags: [PaymentMethodConfigs]
+      operationId: replacePaymentMethodConfig
+      summary: Replace one payment method config
+      description: |
+        `PAYMENT_CONFIG_MANAGE` at that Branch, with a fresh step-up (action **S**). Requires `If-Match` (`"v0"`
+        creates the config; missing → `428`, stale → `412`). Values are checked by the server, every violation at
+        once → `422 PAYMENT_CONFIG_INVALID` with `errors[]`:
+        `orderType` only `null` (every order type); `PAY_AT_STORE` only `NOT_REQUIRED`, without deposit or receiver;
+        `deposit` required with `PARTIAL_PREPAYMENT_REQUIRED` and refused otherwise (`FIXED` ≥ 1 VND, `PERCENTAGE`
+        1–10000 basis points); minutes ≥ 1; an enabled `MANUAL_QR_TRANSFER` needs `qrReceiver` and all three
+        minutes. A `CLOSED` Branch → `409`. Unchanged values keep the version; changes are audited. Requires
+        `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PaymentMethodConfigInput' }
+      responses:
+        '200':
+          description: The config after the change.
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentMethodConfig' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidTransition' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '422': { $ref: '#/components/responses/PaymentConfigInvalid' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
 components:
   securitySchemes:
     accessCookie:
@@ -4869,6 +4936,77 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/FulfillmentConfig' }
+    PrepaymentRequirement:
+      type: string
+      enum: [NOT_REQUIRED, FULL_PREPAYMENT_REQUIRED, PARTIAL_PREPAYMENT_REQUIRED]
+    PaymentDeposit:
+      type: object
+      description: 'The part to prepay with `PARTIAL_PREPAYMENT_REQUIRED` (Payment §9.6).'
+      required: [type, value]
+      properties:
+        type: { type: string, enum: [FIXED, PERCENTAGE] }
+        value:
+          type: integer
+          format: int64
+          description: '`FIXED`: VND. `PERCENTAGE`: basis points (5000 = 50%, 10000 = 100%).'
+    QrReceiver:
+      type: object
+      description: The bank account a `MANUAL_QR_TRANSFER` pays into.
+      required: [bankCode, accountNo, accountName]
+      properties:
+        bankCode: { type: string, minLength: 1, maxLength: 16 }
+        accountNo: { type: string, pattern: '^[0-9]{1,19}$' }
+        accountName: { type: string, minLength: 1, maxLength: 70 }
+    PaymentMethodConfigInput:
+      type: object
+      description: |
+        The whole config of one method (API 05 §3.5); value rules are checked by the server (422). A nullable key that
+        is left out means `null`.
+      required: [isEnabled, prepaymentRequirement]
+      properties:
+        orderType: { type: [string, 'null'], maxLength: 32, description: 'Only `null` (every order type) in the MVP.' }
+        isEnabled: { type: boolean }
+        prepaymentRequirement: { $ref: '#/components/schemas/PrepaymentRequirement' }
+        deposit:
+          oneOf:
+            - $ref: '#/components/schemas/PaymentDeposit'
+            - type: 'null'
+        dueMinutes: { type: [integer, 'null'], format: int32, description: '`paymentDueAt` = placed + this.' }
+        reviewGraceMinutes: { type: [integer, 'null'], format: int32 }
+        transactionTtlMinutes: { type: [integer, 'null'], format: int32 }
+        qrReceiver:
+          oneOf:
+            - $ref: '#/components/schemas/QrReceiver'
+            - type: 'null'
+    PaymentMethodConfig:
+      type: object
+      description: A config as read; every key present, nullable ones may be `null`.
+      required: [method, orderType, isEnabled, prepaymentRequirement, deposit, dueMinutes, reviewGraceMinutes,
+        transactionTtlMinutes, qrReceiver, version]
+      properties:
+        method: { type: string, enum: [PAY_AT_STORE, MANUAL_QR_TRANSFER] }
+        orderType: { type: [string, 'null'] }
+        isEnabled: { type: boolean }
+        prepaymentRequirement: { $ref: '#/components/schemas/PrepaymentRequirement' }
+        deposit:
+          oneOf:
+            - $ref: '#/components/schemas/PaymentDeposit'
+            - type: 'null'
+        dueMinutes: { type: [integer, 'null'], format: int32 }
+        reviewGraceMinutes: { type: [integer, 'null'], format: int32 }
+        transactionTtlMinutes: { type: [integer, 'null'], format: int32 }
+        qrReceiver:
+          oneOf:
+            - $ref: '#/components/schemas/QrReceiver'
+            - type: 'null'
+        version: { type: integer, format: int64, description: '`0` until first saved.' }
+    PaymentMethodConfigList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/PaymentMethodConfig' }
     BranchList:
       type: object
       required: [items]
@@ -5199,6 +5337,11 @@ components:
           schema: { $ref: '#/components/schemas/Problem' }
     FulfillmentConfigInvalid:
       description: '`FULFILLMENT_CONFIG_INVALID` with `errors[]` (Decision R3)'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    PaymentConfigInvalid:
+      description: '`PAYMENT_CONFIG_INVALID` with `errors[]` (API 05 §3.5)'
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
