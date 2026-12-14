@@ -39,6 +39,8 @@ import vn.hayi.shop.fulfillment.api.SlotCalendar;
 import vn.hayi.shop.fulfillment.api.SlotDay;
 import vn.hayi.shop.fulfillment.api.SlotQuery;
 import vn.hayi.shop.identity.api.CustomerContacts;
+import vn.hayi.shop.payment.api.PaymentMethodConfigs;
+import vn.hayi.shop.payment.api.PaymentMethodConfigs.PaymentQuote;
 import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.shared.error.RuleViolationsException;
@@ -55,8 +57,6 @@ public class CheckoutPreviewService {
 
 	public static final String PAY_AT_STORE = "PAY_AT_STORE";
 
-	public static final String MANUAL_QR_TRANSFER = "MANUAL_QR_TRANSFER";
-
 	private final CartRepository carts;
 
 	private final CatalogSelectionResolver resolver;
@@ -67,13 +67,16 @@ public class CheckoutPreviewService {
 
 	private final CustomerContacts contacts;
 
+	private final PaymentMethodConfigs paymentMethods;
+
 	CheckoutPreviewService(CartRepository carts, CatalogSelectionResolver resolver, PickupSlots slots,
-			CustomerProfiles customers, CustomerContacts contacts) {
+			CustomerProfiles customers, CustomerContacts contacts, PaymentMethodConfigs paymentMethods) {
 		this.carts = carts;
 		this.resolver = resolver;
 		this.slots = slots;
 		this.customers = customers;
 		this.contacts = contacts;
+		this.paymentMethods = paymentMethods;
 	}
 
 	/**
@@ -171,14 +174,22 @@ public class CheckoutPreviewService {
 		long gross = lines.stream().map(Line::grossLineTotal).filter(Objects::nonNull).mapToLong(Long::longValue).sum();
 		CheckoutPreview.Totals totals = new CheckoutPreview.Totals(gross, 0, 0, 0, 0, gross);
 
+		// Payment computes what each method asks of this total, as it will when the Order is placed (Payment §9.6).
 		String method = (request.paymentMethod() != null) ? request.paymentMethod() : PAY_AT_STORE;
-		PaymentOption payAtStore = new PaymentOption(PAY_AT_STORE, "NOT_REQUIRED", 0, null);
-		PaymentOption payment = payAtStore;
-		if (MANUAL_QR_TRANSFER.equals(method)) {
-			// Not offered until the Branch's QR configuration exists (S7).
+		List<PaymentQuote> quotes = this.paymentMethods.quotes(branchId, totals.grandTotal());
+		PaymentQuote chosen = quotes.stream()
+			.filter(quote -> quote.method().equals(method))
+			.findFirst()
+			.orElseThrow(() -> new IllegalArgumentException("Unknown payment method " + method));
+		if (!chosen.enabled()) {
+			// The Branch does not offer it, possibly no method at all (Decision BC10).
 			issues.add(new Issue("PAYMENT_METHOD_NOT_AVAILABLE", Severity.BLOCKING, null));
-			payment = new PaymentOption(MANUAL_QR_TRANSFER, "FULL_PREPAYMENT_REQUIRED", gross, null);
 		}
+		PaymentOption payment = option(chosen);
+		List<PaymentOption> available = quotes.stream()
+			.filter(PaymentQuote::enabled)
+			.map(CheckoutPreviewService::option)
+			.toList();
 
 		Recipient recipient = (request.recipient() != null) ? request.recipient() : defaultRecipient;
 
@@ -187,9 +198,14 @@ public class CheckoutPreviewService {
 				: issues.stream().anyMatch(issue -> issue.severity() == Severity.ACK_REQUIRED)
 						? PricingResult.REQUIRES_ACKNOWLEDGMENT : PricingResult.VALID;
 		String fingerprint = fingerprint(customerId, cartId, cartVersion, items, lines, totals, fulfillment, recipient,
-				method, issues);
+				payment, issues);
 		return new Evaluation(new CheckoutPreview(result, fingerprint, cartVersion, lines, totals, fulfillment,
-				recipient, payment, List.of(payAtStore), issues), resolved, items);
+				recipient, payment, available, issues), resolved, items);
+	}
+
+	private static PaymentOption option(PaymentQuote quote) {
+		return new PaymentOption(quote.method(), quote.prepaymentRequirement(), quote.requiredPrepaymentAmount(),
+				quote.paymentDueInMinutes());
 	}
 
 	private CheckoutPreview.Fulfillment fulfillment(UUID branchId, Request request, int itemCount, List<Issue> issues) {
@@ -270,10 +286,10 @@ public class CheckoutPreviewService {
 	 */
 	private static String fingerprint(UUID customerId, UUID cartId, long cartVersion, List<Item> items,
 			List<Line> lines, CheckoutPreview.Totals totals, CheckoutPreview.Fulfillment fulfillment,
-			Recipient recipient, String method, List<Issue> issues) {
+			Recipient recipient, PaymentOption payment, List<Issue> issues) {
 		// v4: what each line is, not only its ref, and whose order it is, so lines without a Cart (BE #142) cannot
-		// change, nor go to another Customer, unseen.
-		Fingerprint fingerprint = Fingerprint.of("checkout-v4")
+		// change, nor go to another Customer, unseen. v5: the chosen payment's rule, not only its method (BE #158).
+		Fingerprint fingerprint = Fingerprint.of("checkout-v5")
 			.add(customerId)
 			.add(cartId)
 			.add(cartVersion)
@@ -302,7 +318,10 @@ public class CheckoutPreviewService {
 			.add(fulfillment.ok() ? "OK" : "BLOCKED")
 			.add(recipient.name())
 			.add(recipient.phone())
-			.add(method)
+			.add(payment.method())
+			.add(payment.prepaymentRequirement())
+			.add(payment.requiredPrepaymentAmount())
+			.add(payment.paymentDueInMinutes())
 			.add(issues.size());
 		issues.forEach(issue -> fingerprint.add(issue.code()).add(issue.severity()).add(issue.cartItemId()));
 		return fingerprint.sha256Hex();

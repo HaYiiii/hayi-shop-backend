@@ -10,34 +10,57 @@ import org.springframework.transaction.annotation.Transactional;
 
 import vn.hayi.shop.payment.api.PaymentObligations;
 import vn.hayi.shop.payment.domain.Payment;
+import vn.hayi.shop.payment.domain.PaymentErrorCode;
+import vn.hayi.shop.payment.domain.PaymentMethod;
+import vn.hayi.shop.payment.domain.PaymentMethodRules;
 import vn.hayi.shop.payment.domain.PaymentRepository;
+import vn.hayi.shop.shared.error.DomainException;
 
 /** Opens Payments for new Orders inside their creating transaction (T1). */
 @Service
 class PaymentObligationService implements PaymentObligations {
 
+	private static final String PAY_BY_QR = "PAY_BY_QR";
+
 	private final PaymentRepository payments;
+
+	private final PaymentMethodConfigService configs;
 
 	private final Clock clock;
 
-	PaymentObligationService(PaymentRepository payments, Clock clock) {
+	PaymentObligationService(PaymentRepository payments, PaymentMethodConfigService configs, Clock clock) {
 		this.payments = payments;
+		this.configs = configs;
 		this.clock = clock;
 	}
 
 	@Override
 	@Transactional(propagation = Propagation.MANDATORY)
-	public PaymentSummary openPayAtStore(UUID orderId, UUID branchId, UUID payerCustomerId, long payableAmount) {
-		Payment payment = this.payments
-			.save(Payment.payAtStore(orderId, branchId, payerCustomerId, payableAmount, this.clock.instant()));
-		return new PaymentSummary(payment.getId(), payment.getPaymentMethod().name(),
-				payment.getSettlementStatus().name(), payment.getRequiredPrepaymentAmount(), payment.getPaymentDueAt());
+	public PaymentSummary open(UUID orderId, UUID branchId, UUID payerCustomerId, String method, long payableAmount) {
+		PaymentMethod chosen = PaymentMethodConfigService.CONFIGURABLE.stream()
+			.filter(candidate -> candidate.name().equals(method))
+			.findFirst()
+			.orElseThrow(() -> notAvailable(method, branchId));
+		PaymentMethodRules rules = this.configs.rulesInForce(branchId).get(chosen);
+		if (!rules.enabled()) {
+			throw notAvailable(method, branchId);
+		}
+		Payment payment = this.payments.save(
+				Payment.open(orderId, branchId, payerCustomerId, chosen, rules, payableAmount, this.clock.instant()));
+		return new PaymentSummary(payment.getId(), chosen.name(), payment.getSettlementStatus().name(),
+				payment.getRequiredPrepaymentAmount(), payment.getPaymentDueAt(),
+				(chosen == PaymentMethod.MANUAL_QR_TRANSFER) ? PAY_BY_QR : null);
+	}
+
+	private static DomainException notAvailable(String method, UUID branchId) {
+		return new DomainException(PaymentErrorCode.PAYMENT_METHOD_NOT_AVAILABLE,
+				"Branch " + branchId + " does not offer " + method);
 	}
 
 	@Override
 	@Transactional(readOnly = true)
 	public PrepaymentEligibility prepaymentEligibility(UUID orderId) {
-		// PAY_AT_STORE only (Decision BA5, S6): nothing to prepay. S7 adds MANUAL_QR_TRANSFER's verified amount.
+		// The verified QR amount arrives with verification (BE #162) and the real guard with BE #163.
 		return this.payments.findByOrderId(orderId)
 			.map(payment -> new PrepaymentEligibility(payment.getRequiredPrepaymentAmount() == 0,
 					payment.getRequiredPrepaymentAmount(), payment.getPaidAmount() - payment.getRefundedAmount(),

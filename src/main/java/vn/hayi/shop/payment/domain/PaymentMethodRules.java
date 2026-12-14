@@ -1,5 +1,6 @@
 package vn.hayi.shop.payment.domain;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -111,6 +112,24 @@ public record PaymentMethodRules(boolean enabled, PrepaymentRequirement prepayme
 		if (value == null || value.isBlank()) {
 			violations.add(new Violation(field, "BLANK"));
 		}
+	}
+
+	/**
+	 * What must be prepaid of {@code payableAmount} (Payment §9.6), in whole VND: all of it, a fixed deposit, or a
+	 * percentage rounded up so the shop never gets less than its share; never more than {@code payableAmount}.
+	 */
+	public long requiredPrepayment(long payableAmount) {
+		long required = switch (this.prepaymentRequirement) {
+			case NOT_REQUIRED -> 0;
+			case FULL_PREPAYMENT_REQUIRED -> payableAmount;
+			case PARTIAL_PREPAYMENT_REQUIRED -> (this.deposit.type() == DepositType.FIXED) ? this.deposit.value()
+					: BigInteger.valueOf(payableAmount)
+						.multiply(BigInteger.valueOf(this.deposit.value()))
+						.add(BigInteger.valueOf(Deposit.FULL_BASIS_POINTS - 1))
+						.divide(BigInteger.valueOf(Deposit.FULL_BASIS_POINTS))
+						.longValueExact();
+		};
+		return Math.min(required, payableAmount);
 	}
 
 	/** The fields whose value differs from {@code previous}, by API name: {@code [old, new]} maps for Audit. */

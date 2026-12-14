@@ -2,6 +2,7 @@ package vn.hayi.shop.payment.application;
 
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -76,6 +77,30 @@ public class PaymentMethodConfigService implements PaymentMethodConfigs {
 	@Transactional(readOnly = true)
 	public List<EffectivePaymentMethod> effective(UUID branchId) {
 		return views(branchId).stream().map(PaymentMethodConfigView::config).toList();
+	}
+
+	/** A plain read: Create Order prices inside its own transaction (T1), the preview inside a read-only one. */
+	@Override
+	public List<PaymentQuote> quotes(UUID branchId, long payableAmount) {
+		Map<PaymentMethod, PaymentMethodRules> rules = rulesInForce(branchId);
+		return CONFIGURABLE.stream().map(method -> {
+			PaymentMethodRules rule = rules.get(method);
+			return new PaymentQuote(method.name(), rule.enabled(), rule.prepaymentRequirement().name(),
+					rule.requiredPrepayment(payableAmount),
+					(method == PaymentMethod.MANUAL_QR_TRANSFER) ? rule.dueMinutes() : null);
+		}).toList();
+	}
+
+	/**
+	 * Every configurable method's rules in force at the Branch: saved, or still the default. Public so a call through
+	 * the transactional proxy reaches the target; a plain read in the caller's transaction (T1 for Create Order).
+	 */
+	public Map<PaymentMethod, PaymentMethodRules> rulesInForce(UUID branchId) {
+		Map<PaymentMethod, PaymentMethodRules> saved = new EnumMap<>(PaymentMethod.class);
+		this.configs.findByBranchIdAndOrderTypeIsNull(branchId)
+			.forEach(config -> saved.put(config.getMethod(), config.rules()));
+		CONFIGURABLE.forEach(method -> saved.putIfAbsent(method, PaymentMethodRules.defaultsFor(method)));
+		return saved;
 	}
 
 	/**

@@ -12,10 +12,14 @@ import java.util.UUID;
 public interface PaymentObligations {
 
 	/**
-	 * A {@code PAY_AT_STORE} Payment of {@code payableAmount}: nothing to prepay, {@code UNPAID}, no due time (S5 only
-	 * offers this method, Decision BA5).
+	 * A {@code UNPAID} Payment of {@code payableAmount} by {@code method}, with the Branch's prepayment rule for it at
+	 * this moment (API 05 §3.5): {@code PAY_AT_STORE} has nothing to prepay and no due time; {@code MANUAL_QR_TRANSFER}
+	 * requires its share and is due {@code dueMinutes} from now.
+	 * @param method {@code PAY_AT_STORE} or {@code MANUAL_QR_TRANSFER}
+	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_METHOD_NOT_AVAILABLE} when the Branch does not
+	 * offer it (the checkout already blocks this; a config changed in between lands here)
 	 */
-	PaymentSummary openPayAtStore(UUID orderId, UUID branchId, UUID payerCustomerId, long payableAmount);
+	PaymentSummary open(UUID orderId, UUID branchId, UUID payerCustomerId, String method, long payableAmount);
 
 	/**
 	 * The Order was cancelled (AGGREGATE-MAP T5): a Payment with nothing collected becomes {@code CANCELLED}, in the
@@ -45,9 +49,10 @@ public interface PaymentObligations {
 	/**
 	 * What a Customer sees of a Payment (API 03 §3).
 	 * @param paymentDueAt {@code null} for {@code PAY_AT_STORE}
+	 * @param nextAction {@code PAY_BY_QR} for {@code MANUAL_QR_TRANSFER}, else {@code null}
 	 */
 	record PaymentSummary(UUID paymentId, String method, String settlementStatus, long requiredPrepaymentAmount,
-			Instant paymentDueAt) {
+			Instant paymentDueAt, String nextAction) {
 	}
 
 }
