@@ -8,12 +8,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import vn.hayi.shop.payment.api.PaymentMethodConfigs.PaymentQuote;
 import vn.hayi.shop.payment.api.PaymentObligations;
 import vn.hayi.shop.payment.domain.Payment;
 import vn.hayi.shop.payment.domain.PaymentErrorCode;
 import vn.hayi.shop.payment.domain.PaymentMethod;
-import vn.hayi.shop.payment.domain.PaymentMethodRules;
 import vn.hayi.shop.payment.domain.PaymentRepository;
+import vn.hayi.shop.payment.domain.PrepaymentRequirement;
 import vn.hayi.shop.shared.error.DomainException;
 
 /** Opens Payments for new Orders inside their creating transaction (T1). */
@@ -24,29 +25,28 @@ class PaymentObligationService implements PaymentObligations {
 
 	private final PaymentRepository payments;
 
-	private final PaymentMethodConfigService configs;
-
 	private final Clock clock;
 
-	PaymentObligationService(PaymentRepository payments, PaymentMethodConfigService configs, Clock clock) {
+	PaymentObligationService(PaymentRepository payments, Clock clock) {
 		this.payments = payments;
-		this.configs = configs;
 		this.clock = clock;
 	}
 
 	@Override
 	@Transactional(propagation = Propagation.MANDATORY)
-	public PaymentSummary open(UUID orderId, UUID branchId, UUID payerCustomerId, String method, long payableAmount) {
+	public PaymentSummary open(UUID orderId, UUID branchId, UUID payerCustomerId, PaymentQuote quote,
+			long payableAmount) {
 		PaymentMethod chosen = PaymentMethodConfigService.CONFIGURABLE.stream()
-			.filter(candidate -> candidate.name().equals(method))
+			.filter(candidate -> candidate.name().equals(quote.method()))
 			.findFirst()
-			.orElseThrow(() -> notAvailable(method, branchId));
-		PaymentMethodRules rules = this.configs.rulesInForce(branchId).get(chosen);
-		if (!rules.enabled()) {
-			throw notAvailable(method, branchId);
+			.orElseThrow(() -> notAvailable(quote.method(), branchId));
+		if (!quote.enabled()) {
+			throw notAvailable(quote.method(), branchId);
 		}
-		Payment payment = this.payments.save(
-				Payment.open(orderId, branchId, payerCustomerId, chosen, rules, payableAmount, this.clock.instant()));
+		// The rule quoted in this request, not a second read of the config (BE #169).
+		Payment payment = this.payments.save(Payment.open(orderId, branchId, payerCustomerId, chosen,
+				PrepaymentRequirement.valueOf(quote.prepaymentRequirement()), quote.requiredPrepaymentAmount(),
+				quote.paymentDueInMinutes(), payableAmount, this.clock.instant()));
 		return new PaymentSummary(payment.getId(), chosen.name(), payment.getSettlementStatus().name(),
 				payment.getRequiredPrepaymentAmount(), payment.getPaymentDueAt(),
 				(chosen == PaymentMethod.MANUAL_QR_TRANSFER) ? PAY_BY_QR : null);
