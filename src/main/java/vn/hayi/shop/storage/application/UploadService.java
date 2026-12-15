@@ -14,7 +14,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.DomainException;
-import vn.hayi.shop.storage.domain.ImageType;
+import vn.hayi.shop.storage.domain.FileType;
 import vn.hayi.shop.storage.domain.StorageErrorCode;
 import vn.hayi.shop.storage.domain.StoredObject;
 import vn.hayi.shop.storage.domain.StoredObjectRepository;
@@ -51,17 +51,19 @@ public class UploadService {
 	public UploadIntent createIntent(String purpose, String fileName, String contentType, long sizeBytes,
 			String checksumSha256, UUID userId) {
 		UploadPurpose uploadPurpose = UploadPurpose.valueOf(purpose);
-		ImageType type = ImageType.ofMimeType(contentType)
+		FileType type = FileType.ofMimeType(contentType)
 			.orElseThrow(() -> new IllegalArgumentException("Not an accepted type: " + contentType));
 		Instant now = this.clock.instant();
-		StoredObject object = StoredObject.intent(uploadPurpose, this.store.provider(), this.store.publicBucket(),
-				fileName, type, sizeBytes, checksumSha256, userId, now);
+		String bucket = (uploadPurpose.visibility() == Visibility.PUBLIC) ? this.store.publicBucket()
+				: this.store.privateBucket();
+		StoredObject object = StoredObject.intent(uploadPurpose, this.store.provider(), bucket, fileName, type,
+				sizeBytes, checksumSha256, userId, now);
 		this.objects.saveAndFlush(object);
 		ObjectStore.PresignedPut put = this.store.presignPut(object.getBucket(), object.getObjectKey(),
 				type.mimeType(), StoredObject.UPLOAD_TTL);
 		return new UploadIntent(object.getId(), put.url().toString(), put.headers(), object.getUploadExpiresAt(),
 				uploadPurpose.maxSizeBytes(),
-				uploadPurpose.allowedTypes().stream().map(ImageType::mimeType).toList());
+				uploadPurpose.allowedTypes().stream().map(FileType::mimeType).toList());
 	}
 
 	/**

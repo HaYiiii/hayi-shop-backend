@@ -23,6 +23,8 @@ tags:
     description: Server-Sent Events (API 15 §4, Decision G9)
   - name: Payments
     description: The Payment of the caller's own Orders and paying it by VietQR transfer (API 05 §1–§2, Payment §9.7)
+  - name: Uploads
+    description: Customer file uploads, payment evidence only (API 06 §1, Decision G8)
 security:
   - accessCookie: []
 paths:
@@ -797,7 +799,8 @@ paths:
         relative path the browser loads through the same-origin `/api/*` (Decision AU1).
         Refused: an Order not paid by `MANUAL_QR_TRANSFER`, or a Branch whose receiver is missing or at a bank not in
         the VietQR list → `422 PAYMENT_METHOD_NOT_AVAILABLE`; a Payment `CANCELLED` or refunded, in
-        `REVIEW_REQUIRED`, or past `paymentDueAt` with the prepayment still missing → `409
+        `REVIEW_REQUIRED`, with a `CUSTOMER_REPORTED` transaction waiting for Staff (Decision BG7), or past
+        `paymentDueAt` with the prepayment still missing → `409
         PAYMENT_TRANSACTION_INVALID_STATE` (Decision BD2: a valid transaction is not answered either); nothing left to
         pay → `409 PAYMENT_ALREADY_SETTLED`. Another Customer's Order → `404 ORDER_NOT_FOUND`. Requires
         `X-CSRF-Token` and `Idempotency-Key`.
@@ -877,6 +880,124 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
         '422':
           description: '`PAYMENT_METHOD_NOT_AVAILABLE` (the Branch receiver was removed)'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /orders/{orderId}/payment/qr-transactions/{transactionId}/report-transferred:
+    parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: transactionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Payments]
+      operationId: reportQrTransferred
+      summary: Tell the shop the transfer was made ("đã chuyển")
+      description: |
+        API 05 §2 "Báo đã chuyển", Payment §9.7. An open QR transaction (`CREATED`, before `expiresAt`) becomes
+        `CUSTOMER_REPORTED` and the Payment waits for Staff: `workflowState = PENDING_VERIFICATION` (a Payment already
+        `REVIEW_REQUIRED` stays so). **Nothing is paid** until Staff verify it; until then no new QR is issued
+        (`409`). Reporting again changes nothing, except that `evidenceObjectId` sent later is attached when there was
+        none. Answers the Payment. `evidenceObjectId` is optional: the caller's own `ACTIVE` `PAYMENT_EVIDENCE`
+        upload (`POST /uploads`); unknown, someone else's, another purpose or not `ACTIVE` →
+        `400 VALIDATION_FAILED` on `evidenceObjectId` (`NOT_USABLE`). An expired or closed transaction →
+        `409 PAYMENT_TRANSACTION_INVALID_STATE` (ask for a new QR). Requires `X-CSRF-Token`; `Idempotency-Key`
+        optional (API README §7).
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportTransferredRequest' }
+      responses:
+        '200':
+          description: The Payment, now waiting for Staff.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomerPayment' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: '`ORDER_NOT_FOUND` or `PAYMENT_TRANSACTION_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`PAYMENT_TRANSACTION_INVALID_STATE`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /uploads:
+    post:
+      tags: [Uploads]
+      operationId: createCustomerUpload
+      summary: Ask for a pre-signed URL to upload a transfer screenshot or receipt
+      description: |
+        API 06 §1, customer surface (BE #160): only `PAYMENT_EVIDENCE` — `PRIVATE`, at most 5 MB, jpeg/png/webp/pdf.
+        Another purpose or type, more than 5 MB or a malformed checksum → `400` (as Decision AF1). Returns the `PUT`
+        to send the bytes to, valid 10 minutes, with the headers it was signed with, then call `finalize`. The object
+        lands in the private bucket and is never readable by URL. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UploadIntentRequest' }
+      responses:
+        '201':
+          description: The upload intent.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UploadIntent' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /uploads/{storedObjectId}/finalize:
+    parameters:
+      - name: storedObjectId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Uploads]
+      operationId: finalizeCustomerUpload
+      summary: Check the uploaded bytes and make the file usable
+      description: |
+        Only the Customer who asked for the upload (else `403 PERMISSION_DENIED`). The server reads the object
+        (Decision AF2): missing → `422 UPLOAD_NOT_FOUND_IN_STORAGE` (upload, then finalize again); over 5 MB →
+        `422 UPLOAD_TOO_LARGE`; real type not the declared one → `422 UPLOAD_MIME_MISMATCH`; SHA-256 differs →
+        `422 UPLOAD_CHECKSUM_MISMATCH` (these three end the intent). A PDF, or an image whose size is readable →
+        `ACTIVE`; an image whose size is not → `QUARANTINED`. `publicUrl` is always `null` (private). Already
+        finalized → `409 UPLOAD_ALREADY_FINALIZED`; unknown → `404 UPLOAD_NOT_FOUND`. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: The checked object.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UploadFinalized' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`UPLOAD_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`UPLOAD_ALREADY_FINALIZED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          description: '`UPLOAD_NOT_FOUND_IN_STORAGE`, `UPLOAD_TOO_LARGE`, `UPLOAD_MIME_MISMATCH` or `UPLOAD_CHECKSUM_MISMATCH`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -1522,6 +1643,57 @@ components:
         transferContent: { type: string, description: The text to transfer with; equals `transactionCode`. }
         qrPayload: { type: string, description: 'VietQR (NAPAS) payload, CRC included; built by the server.' }
         qrImageUrl: { type: string, description: 'Relative path of the PNG, under `/api/customer/v1` (Decision AU1).' }
+    ReportTransferredRequest:
+      type: object
+      properties:
+        evidenceObjectId:
+          type: [string, 'null']
+          format: uuid
+          description: The caller's own `ACTIVE` `PAYMENT_EVIDENCE` upload (transfer screenshot or receipt).
+    UploadIntentRequest:
+      type: object
+      required: [purpose, fileName, contentType, sizeBytes, checksumSha256]
+      properties:
+        purpose: { type: string, enum: [PAYMENT_EVIDENCE], description: The only purpose of the customer surface (API 06 §1). }
+        fileName: { type: string, minLength: 1, maxLength: 255 }
+        contentType: { type: string, enum: [image/jpeg, image/png, image/webp, application/pdf] }
+        sizeBytes: { type: integer, format: int64, minimum: 1, maximum: 5242880 }
+        checksumSha256: { type: string, pattern: '^[0-9a-fA-F]{64}$', description: Hex SHA-256 of the bytes. }
+    UploadIntent:
+      type: object
+      required: [storedObjectId, upload, constraints]
+      properties:
+        storedObjectId: { type: string, format: uuid }
+        upload:
+          type: object
+          required: [method, url, headers, expiresAt]
+          properties:
+            method: { type: string, enum: [PUT] }
+            url: { type: string }
+            headers:
+              type: object
+              additionalProperties: { type: string }
+              description: Send exactly these headers with the `PUT`.
+            expiresAt: { type: string, format: date-time }
+        constraints:
+          type: object
+          required: [maxSizeBytes, allowedMimeTypes]
+          properties:
+            maxSizeBytes: { type: integer, format: int64 }
+            allowedMimeTypes:
+              type: array
+              items: { type: string }
+    UploadFinalized:
+      type: object
+      required: [storedObjectId, status, detectedMimeType, sizeBytes, width, height, publicUrl]
+      properties:
+        storedObjectId: { type: string, format: uuid }
+        status: { type: string, enum: [ACTIVE, QUARANTINED] }
+        detectedMimeType: { type: string }
+        sizeBytes: { type: integer, format: int64 }
+        width: { type: [integer, 'null'], format: int32, description: '`null` for a PDF.' }
+        height: { type: [integer, 'null'], format: int32 }
+        publicUrl: { type: [string, 'null'], description: 'Always `null`: evidence is private.' }
     QrReceiverInfo:
       type: object
       required: [bankCode, bankName, accountNo, accountName]

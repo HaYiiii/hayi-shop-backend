@@ -25,6 +25,7 @@ import vn.hayi.shop.platform.web.spec.customer.model.CustomerPaymentDto;
 import vn.hayi.shop.platform.web.spec.customer.model.PaymentTransactionDto;
 import vn.hayi.shop.platform.web.spec.customer.model.QrReceiverInfoDto;
 import vn.hayi.shop.platform.web.spec.customer.model.QrTransactionDto;
+import vn.hayi.shop.platform.web.spec.customer.model.ReportTransferredRequestDto;
 import vn.hayi.shop.platform.web.spec.customer.model.SettlementStatusDto;
 
 /**
@@ -60,6 +61,19 @@ class CustomerOrderPaymentController implements PaymentsApi {
 				Isolation.READ_COMMITTED, () -> {
 			QrTransfer qr = this.payments.requestQr(userId, orderId);
 			return ResponseEntity.status(qr.created() ? HttpStatus.CREATED : HttpStatus.OK).body(toDto(orderId, qr));
+		});
+	}
+
+	@Override
+	public ResponseEntity<CustomerPaymentDto> reportQrTransferred(UUID orderId, UUID transactionId, String xCsrfToken,
+			String idempotencyKey, ReportTransferredRequestDto body) {
+		UUID userId = AuthenticatedSession.require().userId();
+		UUID evidence = (body != null) ? body.getEvidenceObjectId() : null;
+		return this.idempotent.optional("PAYMENT_REPORT_TRANSFERRED", idempotencyKey, body,
+				CustomerPaymentDto.class, Isolation.READ_COMMITTED, () -> {
+			CustomerOrderPayments.OrderPayment reported = this.payments.reportTransferred(userId, orderId,
+					transactionId, evidence);
+			return ResponseEntity.ok(toDto(orderId, reported.orderCode(), reported.payment()));
 		});
 	}
 

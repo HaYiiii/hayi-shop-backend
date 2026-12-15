@@ -8,12 +8,13 @@ import java.util.Optional;
  */
 public record ImageDimensions(int width, int height) {
 
-	public static Optional<ImageDimensions> read(ImageType type, byte[] bytes) {
+	public static Optional<ImageDimensions> read(FileType type, byte[] bytes) {
 		try {
 			Optional<ImageDimensions> found = switch (type) {
 				case PNG -> png(bytes);
 				case JPEG -> jpeg(bytes);
 				case WEBP -> webp(bytes);
+				case PDF -> Optional.<ImageDimensions>empty();
 			};
 			return found.filter(dimensions -> dimensions.width > 0 && dimensions.height > 0);
 		}
@@ -24,7 +25,7 @@ public record ImageDimensions(int width, int height) {
 
 	/** {@code IHDR} is the first chunk: width and height as big-endian ints at 16 and 20. */
 	private static Optional<ImageDimensions> png(byte[] bytes) {
-		if (!ImageType.startsWith(bytes, 12, 'I', 'H', 'D', 'R')) {
+		if (!FileType.startsWith(bytes, 12, 'I', 'H', 'D', 'R')) {
 			return Optional.empty();
 		}
 		return Optional.of(new ImageDimensions(int32(bytes, 16), int32(bytes, 20)));
@@ -58,15 +59,15 @@ public record ImageDimensions(int width, int height) {
 
 	/** The first chunk: lossy {@code VP8 }, lossless {@code VP8L} or extended {@code VP8X}. */
 	private static Optional<ImageDimensions> webp(byte[] bytes) {
-		if (ImageType.startsWith(bytes, 12, 'V', 'P', '8', 'X')) {
+		if (FileType.startsWith(bytes, 12, 'V', 'P', '8', 'X')) {
 			return Optional.of(new ImageDimensions(uint24le(bytes, 24) + 1, uint24le(bytes, 27) + 1));
 		}
-		if (ImageType.startsWith(bytes, 12, 'V', 'P', '8', 'L') && (bytes[20] & 0xFF) == 0x2F) {
+		if (FileType.startsWith(bytes, 12, 'V', 'P', '8', 'L') && (bytes[20] & 0xFF) == 0x2F) {
 			int bits = (bytes[21] & 0xFF) | (bytes[22] & 0xFF) << 8 | (bytes[23] & 0xFF) << 16
 					| (bytes[24] & 0xFF) << 24;
 			return Optional.of(new ImageDimensions((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1));
 		}
-		if (ImageType.startsWith(bytes, 12, 'V', 'P', '8', ' ') && ImageType.startsWith(bytes, 23, 0x9D, 0x01, 0x2A)) {
+		if (FileType.startsWith(bytes, 12, 'V', 'P', '8', ' ') && FileType.startsWith(bytes, 23, 0x9D, 0x01, 0x2A)) {
 			return Optional.of(new ImageDimensions(uint16le(bytes, 26) & 0x3FFF, uint16le(bytes, 28) & 0x3FFF));
 		}
 		return Optional.empty();

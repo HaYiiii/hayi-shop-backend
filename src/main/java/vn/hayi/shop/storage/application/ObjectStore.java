@@ -14,6 +14,9 @@ public interface ObjectStore {
 	/** The bucket for {@code PUBLIC} objects. */
 	String publicBucket();
 
+	/** The bucket for {@code PRIVATE} objects, never read anonymously (Storage §18.7). */
+	String privateBucket();
+
 	/** A {@code PUT} the browser sends the bytes to, signed with {@code contentType}, valid for {@code ttl}. */
 	PresignedPut presignPut(String bucket, String key, String contentType, Duration ttl);
 

@@ -23,6 +23,10 @@ import vn.hayi.shop.shared.id.UuidV7;
 @Table(name = "pay_payment")
 public class Payment {
 
+	private static final String NONE = "NONE";
+
+	private static final String PENDING_VERIFICATION = "PENDING_VERIFICATION";
+
 	private static final String REVIEW_REQUIRED = "REVIEW_REQUIRED";
 
 	@Id
@@ -149,6 +153,27 @@ public class Payment {
 			throw new DomainException(PaymentErrorCode.PAYMENT_ALREADY_SETTLED, "Payment " + this.id + " is settled");
 		}
 		return amount;
+	}
+
+	/**
+	 * A transfer of this Payment was reported by the Customer (Payment §9.7): it waits for Staff,
+	 * {@code PENDING_VERIFICATION}, and nothing is paid yet. A Payment already in review stays {@code REVIEW_REQUIRED}:
+	 * Staff have it in front of them either way.
+	 * @return whether the workflow state changed
+	 * @throws DomainException {@code PAYMENT_TRANSACTION_INVALID_STATE} when the Payment is cancelled or refunded
+	 */
+	public boolean transferReported(Instant now) {
+		if (this.settlementStatus == SettlementStatus.CANCELLED
+				|| this.settlementStatus == SettlementStatus.PARTIALLY_REFUNDED
+				|| this.settlementStatus == SettlementStatus.REFUNDED) {
+			throw invalidState(this.settlementStatus.name());
+		}
+		if (!NONE.equals(this.workflowState)) {
+			return false;
+		}
+		this.workflowState = PENDING_VERIFICATION;
+		this.updatedAt = now;
+		return true;
 	}
 
 	private DomainException invalidState(String why) {

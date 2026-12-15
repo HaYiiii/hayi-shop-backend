@@ -71,22 +71,23 @@ class S3ObjectStore implements ObjectStore, AutoCloseable {
 		this.client = clientBuilder.build();
 		this.presigner = presignerBuilder.build();
 		if (properties.createBucket()) {
-			createPublicBucketIfMissing();
+			createBucketIfMissing(publicBucket());
+			createBucketIfMissing(privateBucket());
 		}
 	}
 
-	private void createPublicBucketIfMissing() {
+	private void createBucketIfMissing(String bucket) {
 		try {
-			this.client.headBucket(HeadBucketRequest.builder().bucket(publicBucket()).build());
+			this.client.headBucket(HeadBucketRequest.builder().bucket(bucket).build());
 		}
 		catch (NoSuchBucketException ex) {
-			this.client.createBucket(builder -> builder.bucket(publicBucket()));
+			this.client.createBucket(builder -> builder.bucket(bucket));
 		}
 		catch (S3Exception ex) {
 			if (ex.statusCode() != 404) {
 				throw ex;
 			}
-			this.client.createBucket(builder -> builder.bucket(publicBucket()));
+			this.client.createBucket(builder -> builder.bucket(bucket));
 		}
 	}
 
@@ -98,6 +99,11 @@ class S3ObjectStore implements ObjectStore, AutoCloseable {
 	@Override
 	public String publicBucket() {
 		return this.properties.publicBucket();
+	}
+
+	@Override
+	public String privateBucket() {
+		return this.properties.privateBucket();
 	}
 
 	@Override

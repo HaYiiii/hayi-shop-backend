@@ -92,7 +92,7 @@ public class StoredObject {
 	 * against the purpose's policy.
 	 */
 	public static StoredObject intent(UploadPurpose purpose, String provider, String bucket, String fileName,
-			ImageType declaredType, long declaredSize, String checksumSha256, UUID userId, Instant now) {
+			FileType declaredType, long declaredSize, String checksumSha256, UUID userId, Instant now) {
 		StoredObject object = new StoredObject();
 		object.id = UuidV7.generate();
 		ZonedDateTime utc = now.atZone(ZoneOffset.UTC);
@@ -134,7 +134,7 @@ public class StoredObject {
 		if (actualSize > this.purpose.maxSizeBytes()) {
 			throw fail(StorageErrorCode.UPLOAD_TOO_LARGE, now);
 		}
-		Optional<ImageType> detected = ImageType.detect(bytes);
+		Optional<FileType> detected = FileType.detect(bytes);
 		if (detected.isEmpty() || !detected.get().mimeType().equals(this.detectedMimeType)
 				|| !this.purpose.allowedTypes().contains(detected.get())) {
 			throw fail(StorageErrorCode.UPLOAD_MIME_MISMATCH, now);
@@ -146,7 +146,9 @@ public class StoredObject {
 		this.sizeBytes = actualSize;
 		this.width = dimensions.map(ImageDimensions::width).orElse(null);
 		this.height = dimensions.map(ImageDimensions::height).orElse(null);
-		this.status = dimensions.isPresent() ? StoredObjectStatus.ACTIVE : StoredObjectStatus.QUARANTINED;
+		// An image whose size cannot be read is quarantined (AF2); a PDF has no dimensions to read.
+		this.status = (dimensions.isPresent() || !detected.get().isImage()) ? StoredObjectStatus.ACTIVE
+				: StoredObjectStatus.QUARANTINED;
 		this.finalizedAt = now;
 		this.updatedAt = now;
 		return this.status;
