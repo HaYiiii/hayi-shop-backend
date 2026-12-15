@@ -3815,7 +3815,7 @@ components:
         transactionCode: { type: string }
         method: { type: string, enum: [PAY_AT_STORE, MANUAL_QR_TRANSFER] }
         amount: { type: integer, format: int64, description: What was asked. }
-        receivedAmount: { type: [integer, 'null'], format: int64, description: 'What arrived, once verified or collected (Decision BI2).' }
+        receivedAmount: { type: [integer, 'null'], format: int64, description: 'What arrived, once verified or collected (Decision BI).' }
         status:
           type: string
           enum: [CREATED, PENDING, CUSTOMER_REPORTED, PROCESSING, SUCCEEDED, FAILED, EXPIRED, CANCELLED, REVERSED]
