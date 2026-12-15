@@ -70,6 +70,14 @@ class PaymentObligationService implements PaymentObligations {
 
 	@Override
 	@Transactional(propagation = Propagation.MANDATORY)
+	public boolean holdsVerifiedMoney(UUID orderId) {
+		return this.payments.lockByOrderId(orderId)
+			.map(payment -> payment.getPaidAmount() - payment.getRefundedAmount() > 0)
+			.orElse(false);
+	}
+
+	@Override
+	@Transactional(propagation = Propagation.MANDATORY)
 	public void cancelForOrder(UUID orderId) {
 		this.payments.findByOrderId(orderId)
 			.ifPresent(payment -> payment.cancelUncollected(this.clock.instant()));

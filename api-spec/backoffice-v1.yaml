@@ -2722,7 +2722,7 @@ paths:
       summary: Cancel many Orders
       description: |
         Bulk `cancel` (`ORDER_CANCEL`; after `PREPARING` each Order also needs `ORDER_CANCEL_PRIVILEGED` and a `reason`,
-        as the single command); as `bulk/confirm`. Requires `X-CSRF-Token`.
+        as the single command); as `bulk/confirm`. An Order holding verified money fails with `ORDER_CANCEL_REFUND_REQUIRED` (Decision BI13). Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyRequired'
@@ -2959,7 +2959,7 @@ paths:
         (missing → `422 CANCEL_REASON_REQUIRED`). Once `PREPARING` or `READY` it is exceptional: `ORDER_CANCEL_PRIVILEGED`
         (missing → `403 PERMISSION_DENIED`) and a `reason` (missing → `422 CANCEL_REASON_REQUIRED`). Same consequences as
         T5: the slot is released, a Payment with nothing collected becomes `CANCELLED`, `OrderCancelled` is published.
-        Audited. `COMPLETED` / `CANCELLED` → `409 ORDER_INVALID_TRANSITION`. Requires `X-CSRF-Token`.
+        Audited. `COMPLETED` / `CANCELLED` → `409 ORDER_INVALID_TRANSITION`; an Order whose Payment holds verified money → `409 ORDER_CANCEL_REFUND_REQUIRED` until S8 Refunds (Decision BI13). Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IfMatchOptional'
@@ -2988,7 +2988,7 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`ORDER_INVALID_TRANSITION` with `currentStatus`, `CONCURRENT_MODIFICATION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`ORDER_INVALID_TRANSITION` with `currentStatus`, `ORDER_CANCEL_REFUND_REQUIRED`, `CONCURRENT_MODIFICATION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }

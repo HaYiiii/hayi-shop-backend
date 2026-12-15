@@ -196,6 +196,54 @@ class PaymentSettlementFlowTest extends CustomerOrderTestSupport {
 			.isEqualTo(40_000);
 	}
 
+	// --- cancel while money is held (Decision BI13) -------------------------------------------------------------
+
+	@Test
+	void anOrderHoldingVerifiedMoneyIsNotCancelledOnAnyPath() throws Exception {
+		assertThat(collect("PAY_AT_STORE", 10_000, null, UUID.randomUUID()).getStatus()).isEqualTo(200);
+
+		assertProblem(perform(this.customer, post("/api/customer/v1/orders/" + this.orderId + "/cancel")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"reasonCode\": \"CHANGED_MIND\"}")), 409, "ORDER_CANCEL_REFUND_REQUIRED");
+		assertProblem(perform(this.manager, post(
+				"/api/backoffice/v1/branches/" + this.branch + "/orders/" + this.orderId + "/cancel")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"reasonCode\": \"CUSTOMER_REQUEST\"}")), 409, "ORDER_CANCEL_REFUND_REQUIRED");
+		String unpaid = placeOrder(this.customer, this.branch, 1);
+		MockHttpServletResponse bulk = perform(this.manager,
+				post("/api/backoffice/v1/branches/" + this.branch + "/orders/bulk/cancel")
+					.header("Idempotency-Key", UUID.randomUUID().toString())
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("{\"orderIds\": [\"" + this.orderId + "\", \"" + unpaid
+							+ "\"], \"reasonCode\": \"CUSTOMER_REQUEST\"}"));
+
+		assertThat(bulk.getStatus()).as(bulk.getContentAsString()).isEqualTo(200);
+		assertThat(JsonPath.<List<String>>read(bulk.getContentAsString(), "$.results[*].status"))
+			.containsExactly("FAILED", "SUCCEEDED");
+		assertThat(JsonPath.<String>read(bulk.getContentAsString(), "$.results[0].code"))
+			.isEqualTo("ORDER_CANCEL_REFUND_REQUIRED");
+		assertThat(orderStatus()).isEqualTo("PENDING");
+		assertThat(paid()).isEqualTo(10_000);
+		assertThat(count("SELECT COUNT(*) FROM pay_payment WHERE id = UUID_TO_BIN(?)"
+				+ " AND settlement_status = 'PARTIALLY_PAID'", this.paymentId))
+			.isEqualTo(1);
+	}
+
+	@Test
+	void anOrderWhoseOnlyTransferWasRejectedIsStillCancelled() throws Exception {
+		UUID reported = transaction("CUSTOMER_REPORTED", 20_000);
+		reject(reported, "Không thấy tiền về", null);
+
+		MockHttpServletResponse cancelled = perform(this.customer,
+				post("/api/customer/v1/orders/" + this.orderId + "/cancel").contentType(MediaType.APPLICATION_JSON)
+					.content("{\"reasonCode\": \"CHANGED_MIND\"}"));
+
+		assertThat(cancelled.getStatus()).as(cancelled.getContentAsString()).isEqualTo(200);
+		assertThat(count("SELECT COUNT(*) FROM pay_payment WHERE id = UUID_TO_BIN(?)"
+				+ " AND settlement_status = 'CANCELLED'", this.paymentId))
+			.isEqualTo(1);
+	}
+
 	// --- reject -------------------------------------------------------------------------------------------------
 
 	@Test
