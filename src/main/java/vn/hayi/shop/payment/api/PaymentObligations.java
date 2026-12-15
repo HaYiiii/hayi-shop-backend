@@ -12,14 +12,16 @@ import java.util.UUID;
 public interface PaymentObligations {
 
 	/**
-	 * A {@code UNPAID} Payment of {@code payableAmount} by {@code method}, with the Branch's prepayment rule for it at
-	 * this moment (API 05 §3.5): {@code PAY_AT_STORE} has nothing to prepay and no due time; {@code MANUAL_QR_TRANSFER}
-	 * requires its share and is due {@code dueMinutes} from now.
-	 * @param method {@code PAY_AT_STORE} or {@code MANUAL_QR_TRANSFER}
-	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_METHOD_NOT_AVAILABLE} when the Branch does not
-	 * offer it (the checkout already blocks this; a config changed in between lands here)
+	 * A {@code UNPAID} Payment of {@code payableAmount} with the rule {@code quote} that Payment computed for this
+	 * checkout in the same request ({@link PaymentMethodConfigs#quotes}; Decision BE3–BE4): the config is not read
+	 * again, so the Payment matches what the Customer acknowledged. {@code PAY_AT_STORE} has nothing to prepay and no
+	 * due time; {@code MANUAL_QR_TRANSFER} requires the quoted share and is due {@code paymentDueInMinutes} from now.
+	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_METHOD_NOT_AVAILABLE} when the quote is of a
+	 * method not offered (the checkout already blocks this)
+	 * @throws IllegalArgumentException when the quote does not fit {@code payableAmount}
 	 */
-	PaymentSummary open(UUID orderId, UUID branchId, UUID payerCustomerId, String method, long payableAmount);
+	PaymentSummary open(UUID orderId, UUID branchId, UUID payerCustomerId, PaymentMethodConfigs.PaymentQuote quote,
+			long payableAmount);
 
 	/**
 	 * The Order was cancelled (AGGREGATE-MAP T5): a Payment with nothing collected becomes {@code CANCELLED}, in the

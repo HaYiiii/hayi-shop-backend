@@ -73,23 +73,30 @@ public class Payment {
 	}
 
 	/**
-	 * The obligation of a new Order (Payment §9.6, T1): {@code method} with the Branch's {@code rules} at placing
-	 * time. Nothing is collected yet ({@code UNPAID}). A {@code MANUAL_QR_TRANSFER} is due {@code dueMinutes} after
-	 * {@code now} (§9.8); {@code PAY_AT_STORE} has no due time.
+	 * The obligation of a new Order (Payment §9.6, T1): {@code method} with the rule quoted at placing time
+	 * ({@link PaymentMethodRules#requiredPrepayment}). Nothing is collected yet ({@code UNPAID}). A
+	 * {@code MANUAL_QR_TRANSFER} is due {@code dueMinutes} after {@code now} (§9.8); {@code PAY_AT_STORE} has no due
+	 * time.
+	 * @throws IllegalArgumentException when the required amount is negative or above {@code payableAmount}
 	 */
 	public static Payment open(UUID orderId, UUID branchId, UUID payerCustomerId, PaymentMethod method,
-			PaymentMethodRules rules, long payableAmount, Instant now) {
+			PrepaymentRequirement requirement, long requiredPrepaymentAmount, Integer dueMinutes, long payableAmount,
+			Instant now) {
+		if (requiredPrepaymentAmount < 0 || requiredPrepaymentAmount > payableAmount) {
+			throw new IllegalArgumentException("Required prepayment " + requiredPrepaymentAmount
+					+ " does not fit the payable amount " + payableAmount);
+		}
 		Payment payment = new Payment();
 		payment.id = UuidV7.generate();
 		payment.orderId = orderId;
 		payment.branchId = branchId;
 		payment.payerCustomerId = payerCustomerId;
 		payment.paymentMethod = method;
-		payment.prepaymentRequirement = rules.prepaymentRequirement().name();
+		payment.prepaymentRequirement = requirement.name();
 		payment.payableAmount = payableAmount;
-		payment.requiredPrepaymentAmount = rules.requiredPrepayment(payableAmount);
-		payment.paymentDueAt = (method == PaymentMethod.MANUAL_QR_TRANSFER && rules.dueMinutes() != null)
-				? now.plus(Duration.ofMinutes(rules.dueMinutes())) : null;
+		payment.requiredPrepaymentAmount = requiredPrepaymentAmount;
+		payment.paymentDueAt = (method == PaymentMethod.MANUAL_QR_TRANSFER && dueMinutes != null)
+				? now.plus(Duration.ofMinutes(dueMinutes)) : null;
 		payment.settlementStatus = SettlementStatus.UNPAID;
 		payment.workflowState = "NONE";
 		payment.createdAt = now;

@@ -32,6 +32,7 @@ import vn.hayi.shop.order.domain.OrderItem;
 import vn.hayi.shop.order.domain.OrderItemOption;
 import vn.hayi.shop.order.domain.OrderRepository;
 import vn.hayi.shop.order.domain.OrderSource;
+import vn.hayi.shop.payment.api.PaymentMethodConfigs.PaymentQuote;
 import vn.hayi.shop.payment.api.PaymentObligations;
 import vn.hayi.shop.payment.api.PaymentObligations.PaymentSummary;
 import vn.hayi.shop.platform.outbox.OutboxWriter;
@@ -193,9 +194,12 @@ public class CreateOrderService {
 				recipient.phone(), customerNote, items(priced.lines(), now), selfCancelDeadline), source, userId, now);
 		this.orders.saveAndFlush(order);
 
-		// The pricing above carries the chosen method; Payment applies the Branch's rule for it (Payment §9.6).
+		// The rule Payment quoted for this pricing (and its fingerprint), not a second config read (BE #169, BE3–BE4).
+		CheckoutPreview.PaymentOption quoted = pricing.payment();
 		PaymentSummary payment = this.payments.open(orderId, branchId, priced.customerId(),
-				pricing.payment().method(), order.getGrandTotal());
+				new PaymentQuote(quoted.method(), true, quoted.prepaymentRequirement(),
+						quoted.requiredPrepaymentAmount(), quoted.paymentDueInMinutes()),
+				order.getGrandTotal());
 		this.outbox.append(ORDER_CREATED, "order", "Order", orderId,
 				new OrderCreated(orderId, order.getOrderCode(), priced.customerId(), branchId, order.getGrandTotal(),
 						payment.method(), date, request.slotStart().toString(), now, priced.cartId()));
