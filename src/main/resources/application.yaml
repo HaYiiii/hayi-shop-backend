@@ -69,6 +69,9 @@ hayi:
       # Decision AU3); otherwise every client counts as the proxy's IP. Also used for OTP (AN5) and login (AO4).
       trusted-proxies: ${HAYI_RATE_LIMIT_TRUSTED_PROXIES:}
       max-tracked-clients: ${HAYI_RATE_LIMIT_MAX_TRACKED:100000}   # in-memory counters per instance, LRU above it
+  payment:
+    review:
+      expiring-window: ${HAYI_PAYMENT_REVIEW_EXPIRING_WINDOW:5m}   # PAYMENT_EXPIRING this long before paymentDueAt (Decision BH)
   storage:                                      # S3-compatible object storage (Decision H5, AF4)
     endpoint: ${HAYI_STORAGE_ENDPOINT:http://localhost:8333}   # local SeaweedFS (compose.yaml)
     region: ${HAYI_STORAGE_REGION:us-east-1}

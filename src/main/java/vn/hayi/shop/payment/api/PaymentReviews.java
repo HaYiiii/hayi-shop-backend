@@ -1,0 +1,61 @@
+package vn.hayi.shop.payment.api;
+
+import java.net.URI;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * What Staff read to review the Payments of a Branch (API 05 §3.1–§3.2, BE #161). The Order context serves it, since
+ * the queue shows Order fields too; the caller has checked {@code PAYMENT_VIEW} at {@code branchId}. A Payment of
+ * another Branch is unknown here.
+ */
+public interface PaymentReviews {
+
+	/**
+	 * The Payments of the Branch with at least one label (or {@code label}), by {@code paymentDueAt} (none last),
+	 * then creation. Three queries whatever the page size.
+	 */
+	ReviewPage queue(UUID branchId, String label, int page, int size);
+
+	/**
+	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_NOT_FOUND}
+	 */
+	StaffPayment payment(UUID branchId, UUID paymentId);
+
+	/**
+	 * A short-lived signed URL of the transaction's evidence (API 06 §2).
+	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_NOT_FOUND},
+	 * {@code PAYMENT_TRANSACTION_NOT_FOUND}, {@code PAYMENT_EVIDENCE_NOT_FOUND}
+	 */
+	EvidenceLink evidence(UUID branchId, UUID paymentId, UUID transactionId);
+
+	record ReviewPage(List<ReviewItem> items, long totalItems) {
+	}
+
+	record ReviewItem(UUID paymentId, UUID orderId, List<String> labels, String method,
+			long requiredPrepaymentAmount, long verifiedNetPaidAmount, List<ReportedTransaction> reportedTransactions,
+			Instant paymentDueAt) {
+	}
+
+	/** @param evidenceUsedElsewhere the same evidence is linked to a transaction of another Payment */
+	record ReportedTransaction(UUID transactionId, String transactionCode, long amount, Instant reportedAt,
+			boolean hasEvidence, boolean evidenceUsedElsewhere) {
+	}
+
+	/** API 05 §1 as Staff see it. */
+	record StaffPayment(UUID paymentId, UUID orderId, UUID branchId, String method, String prepaymentRequirement,
+			long payableAmount, long requiredPrepaymentAmount, long paidAmount, long refundedAmount,
+			long verifiedNetPaidAmount, long outstandingAmount, String settlementStatus, String workflowState,
+			Instant paymentDueAt, List<String> labels, List<StaffTransaction> transactions, long version) {
+	}
+
+	record StaffTransaction(UUID transactionId, String transactionCode, String method, long amount, String status,
+			Instant customerReportedAt, Instant verifiedAt, Instant expiresAt, boolean hasEvidence,
+			String providerReference, String failureReason) {
+	}
+
+	record EvidenceLink(URI url, Instant expiresAt) {
+	}
+
+}

@@ -48,6 +48,8 @@ tags:
     description: Server-Sent Events of a Branch (API 15 §4, Decision G9)
   - name: PaymentMethodConfigs
     description: Which payment methods a Branch offers and their prepayment rules (Payment §9.5–9.6, API 05 §3.5)
+  - name: PaymentReview
+    description: The Payment Review queue, a Payment as Staff see it and its transfer evidence (API 05 §3.1–§3.2, Staff Ops §16.6)
 security:
   - accessCookie: []
 paths:
@@ -3274,6 +3276,105 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/payment-review-queue:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+    get:
+      tags: [PaymentReview]
+      operationId: listPaymentReviewQueue
+      summary: The Payments of a Branch that need a look
+      description: |
+        `PAYMENT_VIEW` at the Branch (API 05 §3.1, Staff Ops §16.6, Decision BH). Labels are a projection of the
+        Payment, not a Payment state: `PENDING_VERIFICATION` (a `CUSTOMER_REPORTED` transaction), `PARTIALLY_PAID`
+        (settlement status), `REVIEW_REQUIRED` (workflow state), `PAYMENT_EXPIRING` (due within
+        `hayi.payment.review.expiring-window`, default 5 minutes, with the deposit still missing), `OVERPAYMENT` (verified net paid above payable), `UNDERPAYMENT` (a verified transfer
+        and the deposit still short). `STAFF_HOLD` comes with holds (BE #165) and refund labels with S8; cancelled or
+        refunded Payments are not listed. Only Payments with a label (or `label`), by `paymentDueAt` (none last), then
+        creation. Offset paged (README §5).
+        `reportedTransactions[].evidenceUsedElsewhere`: the same evidence is linked to another Payment's transaction.
+      parameters:
+        - name: label
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/PaymentReviewLabel' }
+        - name: page
+          in: query
+          required: false
+          schema: { type: integer, format: int32, minimum: 0, default: 0 }
+        - name: size
+          in: query
+          required: false
+          schema: { type: integer, format: int32, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200':
+          description: One page of the queue.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentReviewPage' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /branches/{branchId}/payments/{paymentId}:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - name: paymentId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [PaymentReview]
+      operationId: getBranchPayment
+      summary: A Payment as Staff see it
+      description: |
+        `PAYMENT_VIEW` at the Branch (API 05 §3.2). The Payment representation of API 05 §1 with its review `labels`
+        and, per transaction, whether it has evidence, the bank reference and the failure reason. A Payment of another
+        Branch, or an unknown one → `404 PAYMENT_NOT_FOUND`.
+      responses:
+        '200':
+          description: The Payment.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BranchPayment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`PAYMENT_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/payments/{paymentId}/transactions/{transactionId}/evidence:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - name: paymentId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: transactionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [PaymentReview]
+      operationId: getTransactionEvidence
+      summary: A short-lived link to the transfer evidence
+      description: |
+        `PAYMENT_VIEW` at the Branch (API 05 §3.2, API 06 §2, Storage §18.7). A signed `GET` of the private object,
+        valid 5 minutes; ask again for a new one. Payment of another Branch or unknown → `404 PAYMENT_NOT_FOUND`;
+        transaction not of this Payment → `404 PAYMENT_TRANSACTION_NOT_FOUND`; no evidence, or it is no longer usable
+        → `404 PAYMENT_EVIDENCE_NOT_FOUND`. `Cache-Control: no-store`.
+      responses:
+        '200':
+          description: The link.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DownloadLink' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`PAYMENT_NOT_FOUND`, `PAYMENT_TRANSACTION_NOT_FOUND` or `PAYMENT_EVIDENCE_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /branches/{branchId}/payment-method-configs:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3485,6 +3586,96 @@ components:
     SettlementStatus:
       type: string
       enum: [UNPAID, PARTIALLY_PAID, PAID, PARTIALLY_REFUNDED, REFUNDED, CANCELLED]
+    PaymentReviewLabel:
+      type: string
+      enum: [PENDING_VERIFICATION, PARTIALLY_PAID, REVIEW_REQUIRED, PAYMENT_EXPIRING, OVERPAYMENT, UNDERPAYMENT,
+        STAFF_HOLD]
+      description: Staff Ops §16.6; refund labels come with S8.
+    PaymentReviewItem:
+      type: object
+      required: [paymentId, orderId, orderCode, labels, method, requiredPrepaymentAmount, verifiedNetPaidAmount,
+        reportedTransactions, paymentDueAt, orderStatus, slotStart, requestedDate]
+      properties:
+        paymentId: { type: string, format: uuid }
+        orderId: { type: string, format: uuid }
+        orderCode: { type: string }
+        labels:
+          type: array
+          items: { $ref: '#/components/schemas/PaymentReviewLabel' }
+        method: { type: string, enum: [PAY_AT_STORE, MANUAL_QR_TRANSFER] }
+        requiredPrepaymentAmount: { type: integer, format: int64 }
+        verifiedNetPaidAmount: { type: integer, format: int64 }
+        reportedTransactions:
+          type: array
+          items: { $ref: '#/components/schemas/ReportedTransaction' }
+        paymentDueAt: { type: [string, 'null'], format: date-time }
+        orderStatus: { $ref: '#/components/schemas/OrderStatus' }
+        slotStart: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        requestedDate: { type: string, format: date }
+    ReportedTransaction:
+      type: object
+      required: [transactionId, transactionCode, amount, reportedAt, hasEvidence, evidenceUsedElsewhere]
+      properties:
+        transactionId: { type: string, format: uuid }
+        transactionCode: { type: string }
+        amount: { type: integer, format: int64 }
+        reportedAt: { type: string, format: date-time }
+        hasEvidence: { type: boolean }
+        evidenceUsedElsewhere: { type: boolean, description: The same evidence is linked to another Payment's transaction. }
+    BranchPayment:
+      type: object
+      description: API 05 §1 as Staff see it (API 05 §3.2).
+      required: [paymentId, orderId, orderCode, branchId, method, prepaymentRequirement, payableAmount,
+        requiredPrepaymentAmount, paidAmount, refundedAmount, verifiedNetPaidAmount, outstandingAmount,
+        settlementStatus, workflowState, paymentDueAt, labels, transactions, version]
+      properties:
+        paymentId: { type: string, format: uuid }
+        orderId: { type: string, format: uuid }
+        orderCode: { type: string }
+        branchId: { type: string, format: uuid }
+        method: { type: string, enum: [PAY_AT_STORE, MANUAL_QR_TRANSFER] }
+        prepaymentRequirement: { type: string, enum: [NOT_REQUIRED, FULL_PREPAYMENT_REQUIRED, PARTIAL_PREPAYMENT_REQUIRED] }
+        payableAmount: { type: integer, format: int64 }
+        requiredPrepaymentAmount: { type: integer, format: int64 }
+        paidAmount: { type: integer, format: int64 }
+        refundedAmount: { type: integer, format: int64 }
+        verifiedNetPaidAmount: { type: integer, format: int64 }
+        outstandingAmount: { type: integer, format: int64 }
+        settlementStatus: { $ref: '#/components/schemas/SettlementStatus' }
+        workflowState: { type: string, enum: [NONE, PENDING_VERIFICATION, REVIEW_REQUIRED] }
+        paymentDueAt: { type: [string, 'null'], format: date-time }
+        labels:
+          type: array
+          items: { $ref: '#/components/schemas/PaymentReviewLabel' }
+        transactions:
+          type: array
+          items: { $ref: '#/components/schemas/BranchPaymentTransaction' }
+        version: { type: integer, format: int64 }
+    BranchPaymentTransaction:
+      type: object
+      required: [transactionId, transactionCode, method, amount, status, customerReportedAt, verifiedAt, expiresAt,
+        hasEvidence, providerReference, failureReason]
+      properties:
+        transactionId: { type: string, format: uuid }
+        transactionCode: { type: string }
+        method: { type: string, enum: [PAY_AT_STORE, MANUAL_QR_TRANSFER] }
+        amount: { type: integer, format: int64 }
+        status:
+          type: string
+          enum: [CREATED, PENDING, CUSTOMER_REPORTED, PROCESSING, SUCCEEDED, FAILED, EXPIRED, CANCELLED, REVERSED]
+        customerReportedAt: { type: [string, 'null'], format: date-time }
+        verifiedAt: { type: [string, 'null'], format: date-time }
+        expiresAt: { type: [string, 'null'], format: date-time }
+        hasEvidence: { type: boolean }
+        providerReference: { type: [string, 'null'] }
+        failureReason: { type: [string, 'null'] }
+    DownloadLink:
+      type: object
+      description: API 06 §2.
+      required: [url, expiresAt]
+      properties:
+        url: { type: string }
+        expiresAt: { type: string, format: date-time }
     StaffOrderAction:
       type: string
       enum: [CONFIRM, START_PREPARING, MARK_READY, COMPLETE, CANCEL]
@@ -5007,6 +5198,14 @@ components:
             - $ref: '#/components/schemas/QrReceiver'
             - type: 'null'
         version: { type: integer, format: int64, description: '`0` until first saved.' }
+    PaymentReviewPage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/PaymentReviewItem' }
+        page: { $ref: './components/common.yaml#/components/schemas/OffsetPage' }
     PaymentMethodConfigList:
       type: object
       required: [items]

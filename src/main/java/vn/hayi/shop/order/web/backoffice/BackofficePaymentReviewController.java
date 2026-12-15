@@ -1,0 +1,112 @@
+package vn.hayi.shop.order.web.backoffice;
+
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.UUID;
+
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.RestController;
+
+import vn.hayi.shop.order.application.BranchPaymentReviews;
+import vn.hayi.shop.payment.api.PaymentReviews.EvidenceLink;
+import vn.hayi.shop.payment.api.PaymentReviews.ReviewItem;
+import vn.hayi.shop.payment.api.PaymentReviews.StaffPayment;
+import vn.hayi.shop.platform.security.Permission;
+import vn.hayi.shop.platform.security.RequiresPermission;
+import vn.hayi.shop.platform.web.spec.backoffice.api.PaymentReviewApi;
+import vn.hayi.shop.platform.web.spec.backoffice.model.BranchPaymentDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.BranchPaymentTransactionDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.DownloadLinkDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.OrderStatusDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PaymentReviewItemDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PaymentReviewLabelDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PaymentReviewPageDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.ProductPagePageDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.ReportedTransactionDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.SettlementStatusDto;
+
+/**
+ * The Payment Review screens (API 05 §3.1–§3.2, BE #161). Served by Order because the queue shows Order fields and
+ * Order may call {@code payment.api}, not the other way round (as the Customer payment endpoints, BE #159).
+ */
+@RestController
+class BackofficePaymentReviewController implements PaymentReviewApi {
+
+	private final BranchPaymentReviews reviews;
+
+	BackofficePaymentReviewController(BranchPaymentReviews reviews) {
+		this.reviews = reviews;
+	}
+
+	@Override
+	@RequiresPermission(Permission.PAYMENT_VIEW)
+	public ResponseEntity<PaymentReviewPageDto> listPaymentReviewQueue(UUID branchId, PaymentReviewLabelDto label,
+			Integer page, Integer size) {
+		int pageNumber = (page != null) ? page : 0;
+		int pageSize = (size != null) ? size : 50;
+		BranchPaymentReviews.QueuePage queue = this.reviews.queue(branchId, (label != null) ? label.getValue() : null,
+				pageNumber, pageSize);
+		int totalPages = (int) ((queue.totalItems() + pageSize - 1) / pageSize);
+		return ResponseEntity.ok(new PaymentReviewPageDto(
+				queue.items().stream().map(BackofficePaymentReviewController::toDto).toList(),
+				new ProductPagePageDto(pageNumber, pageSize, queue.totalItems(), totalPages)));
+	}
+
+	@Override
+	@RequiresPermission(Permission.PAYMENT_VIEW)
+	public ResponseEntity<BranchPaymentDto> getBranchPayment(UUID branchId, UUID paymentId) {
+		BranchPaymentReviews.BranchPayment found = this.reviews.payment(branchId, paymentId);
+		StaffPayment p = found.payment();
+		return ResponseEntity.ok(new BranchPaymentDto(p.paymentId(), p.orderId(), found.orderCode(), p.branchId(),
+				BranchPaymentDto.MethodEnum.fromValue(p.method()),
+				BranchPaymentDto.PrepaymentRequirementEnum.fromValue(p.prepaymentRequirement()), p.payableAmount(),
+				p.requiredPrepaymentAmount(), p.paidAmount(), p.refundedAmount(), p.verifiedNetPaidAmount(),
+				p.outstandingAmount(), SettlementStatusDto.fromValue(p.settlementStatus()),
+				BranchPaymentDto.WorkflowStateEnum.fromValue(p.workflowState()), utc(p.paymentDueAt()),
+				labels(p.labels()),
+				p.transactions()
+					.stream()
+					.map(t -> new BranchPaymentTransactionDto(t.transactionId(), t.transactionCode(),
+							BranchPaymentTransactionDto.MethodEnum.fromValue(t.method()), t.amount(),
+							BranchPaymentTransactionDto.StatusEnum.fromValue(t.status()), utc(t.customerReportedAt()),
+							utc(t.verifiedAt()), utc(t.expiresAt()), t.hasEvidence(), t.providerReference(),
+							t.failureReason()))
+					.toList(),
+				p.version()));
+	}
+
+	@Override
+	@RequiresPermission(Permission.PAYMENT_VIEW)
+	public ResponseEntity<DownloadLinkDto> getTransactionEvidence(UUID branchId, UUID paymentId, UUID transactionId) {
+		EvidenceLink link = this.reviews.evidence(branchId, paymentId, transactionId);
+		return ResponseEntity.ok()
+			.cacheControl(CacheControl.noStore())
+			.body(new DownloadLinkDto(link.url().toString(), utc(link.expiresAt())));
+	}
+
+	private static PaymentReviewItemDto toDto(BranchPaymentReviews.QueueItem item) {
+		ReviewItem p = item.payment();
+		return new PaymentReviewItemDto(p.paymentId(), p.orderId(), item.orderCode(), labels(p.labels()),
+				PaymentReviewItemDto.MethodEnum.fromValue(p.method()), p.requiredPrepaymentAmount(),
+				p.verifiedNetPaidAmount(),
+				p.reportedTransactions()
+					.stream()
+					.map(t -> new ReportedTransactionDto(t.transactionId(), t.transactionCode(), t.amount(),
+							utc(t.reportedAt()), t.hasEvidence(), t.evidenceUsedElsewhere()))
+					.toList(),
+				utc(p.paymentDueAt()), OrderStatusDto.fromValue(item.orderStatus()), item.slotStart().toString(),
+				item.requestedDate());
+	}
+
+	private static List<PaymentReviewLabelDto> labels(List<String> labels) {
+		return labels.stream().map(PaymentReviewLabelDto::fromValue).toList();
+	}
+
+	private static OffsetDateTime utc(Instant instant) {
+		return (instant != null) ? instant.atOffset(ZoneOffset.UTC) : null;
+	}
+
+}

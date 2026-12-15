@@ -17,6 +17,8 @@ public interface PaymentRepository extends Repository<Payment, UUID> {
 
 	Optional<Payment> findByOrderId(UUID orderId);
 
+	Optional<Payment> findByIdAndBranchId(UUID id, UUID branchId);
+
 	/** The Payment, write-locked until the transaction ends: commands on its transactions run one at a time. */
 	@Lock(LockModeType.PESSIMISTIC_WRITE)
 	@Query("select p from Payment p where p.orderId = :orderId")

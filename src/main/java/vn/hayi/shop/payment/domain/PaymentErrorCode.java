@@ -14,7 +14,11 @@ public enum PaymentErrorCode implements ErrorCode {
 	PAYMENT_TRANSACTION_INVALID_STATE(ErrorKind.CONFLICT),
 	/** Nothing is left to pay. */
 	PAYMENT_ALREADY_SETTLED(ErrorKind.CONFLICT),
-	PAYMENT_TRANSACTION_NOT_FOUND(ErrorKind.NOT_FOUND);
+	PAYMENT_TRANSACTION_NOT_FOUND(ErrorKind.NOT_FOUND),
+	/** No Payment with that id at the Branch (another Branch's is unknown too). */
+	PAYMENT_NOT_FOUND(ErrorKind.NOT_FOUND),
+	/** The transaction has no evidence, or it is no longer usable (BE #161). */
+	PAYMENT_EVIDENCE_NOT_FOUND(ErrorKind.NOT_FOUND);
 
 	private final ErrorKind kind;
 
