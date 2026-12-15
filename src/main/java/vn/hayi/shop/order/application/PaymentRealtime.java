@@ -3,6 +3,8 @@ package vn.hayi.shop.order.application;
 import java.util.Map;
 import java.util.UUID;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,6 +28,8 @@ class PaymentRealtime implements OutboxHandler {
 
 	/** The event type Payment writes ({@code PaymentSettlementService.PAYMENT_CHANGED}). */
 	static final String PAYMENT_CHANGED = "PaymentChanged";
+
+	private static final Logger LOG = LoggerFactory.getLogger(PaymentRealtime.class);
 
 	private final OrderRepository orders;
 
@@ -56,6 +60,8 @@ class PaymentRealtime implements OutboxHandler {
 		UUID orderId = UUID.fromString(payload.path("orderId").asString());
 		Order order = this.orders.findById(orderId).orElse(null);
 		if (order == null) {
+			LOG.warn("PaymentChanged {} names Order {}, which does not exist; no signal sent", message.eventId(),
+					orderId);
 			return;
 		}
 		RealtimeHub.Event event = new RealtimeHub.Event(message.eventId().toString(), "payment.changed",

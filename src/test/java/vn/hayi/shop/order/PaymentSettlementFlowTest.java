@@ -92,6 +92,21 @@ class PaymentSettlementFlowTest extends CustomerOrderTestSupport {
 	}
 
 	@Test
+	void theOrderCanBeConfirmedExactlyWhenTheAnswerSaysSo() throws Exception {
+		UUID reported = transaction("CUSTOMER_REPORTED", 20_000);
+		String partial = verify(reported, 15_000, "FT-CONF1-" + reported, UUID.randomUUID()).getContentAsString();
+		assertThat(JsonPath.<Boolean>read(partial, "$.orderEligibleForConfirmation")).isFalse();
+		assertThat(confirm().getStatus()).isEqualTo(422);
+
+		String met = collect("PAY_AT_STORE", 5_000, null, UUID.randomUUID()).getContentAsString();
+
+		assertThat(JsonPath.<Boolean>read(met, "$.orderEligibleForConfirmation")).isTrue();
+		MockHttpServletResponse confirmed = confirm();
+		assertThat(confirmed.getStatus()).as(confirmed.getContentAsString()).isEqualTo(200);
+		assertThat(orderStatus()).isEqualTo("CONFIRMED");
+	}
+
+	@Test
 	void anotherReportedTransferKeepsThePaymentPending() throws Exception {
 		UUID first = transaction("CUSTOMER_REPORTED", 20_000);
 		transaction("CUSTOMER_REPORTED", 20_000);
@@ -293,6 +308,13 @@ class PaymentSettlementFlowTest extends CustomerOrderTestSupport {
 					{"method": "%s", "amount": %d, "providerReference": %s}
 					""".formatted(method, amount, ref));
 		return (key != null) ? request.header("Idempotency-Key", key.toString()) : request;
+	}
+
+	private MockHttpServletResponse confirm() throws Exception {
+		return perform(this.manager,
+				post("/api/backoffice/v1/branches/" + this.branch + "/orders/" + this.orderId + "/confirm")
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("{}"));
 	}
 
 	private String path() {

@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 import vn.hayi.shop.order.domain.Order;
 import vn.hayi.shop.order.domain.OrderRepository;
 import vn.hayi.shop.payment.api.PaymentReviews;
+import vn.hayi.shop.payment.api.PaymentObligations;
 import vn.hayi.shop.payment.api.PaymentSettlements;
 import vn.hayi.shop.payment.api.PaymentReviews.EvidenceLink;
 import vn.hayi.shop.payment.api.PaymentReviews.ReviewItem;
@@ -33,9 +34,13 @@ public class BranchPaymentReviews {
 
 	private final OrderRepository orders;
 
-	BranchPaymentReviews(PaymentReviews reviews, PaymentSettlements settlements, OrderRepository orders) {
+	private final PaymentObligations obligations;
+
+	BranchPaymentReviews(PaymentReviews reviews, PaymentSettlements settlements, PaymentObligations obligations,
+			OrderRepository orders) {
 		this.reviews = reviews;
 		this.settlements = settlements;
+		this.obligations = obligations;
 		this.orders = orders;
 	}
 
@@ -106,9 +111,8 @@ public class BranchPaymentReviews {
 
 	private Settled settled(UUID branchId, UUID paymentId) {
 		BranchPayment found = payment(branchId, paymentId);
-		StaffPayment p = found.payment();
-		boolean eligible = "NOT_REQUIRED".equals(p.prepaymentRequirement())
-				|| p.verifiedNetPaidAmount() >= p.requiredPrepaymentAmount();
+		// The same answer the confirm guard gives (Order §7.11–§7.12).
+		boolean eligible = this.obligations.prepaymentEligibility(found.payment().orderId()).eligible();
 		return new Settled(found, eligible);
 	}
 

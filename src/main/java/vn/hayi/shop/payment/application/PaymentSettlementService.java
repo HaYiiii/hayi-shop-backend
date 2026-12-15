@@ -42,6 +42,9 @@ class PaymentSettlementService implements PaymentSettlements {
 	/** The outbox event of every change Staff make to a Payment (Decision BI11). */
 	static final String PAYMENT_CHANGED = "PaymentChanged";
 
+	/** The unique key that backs the reference dedup (ERD 09). */
+	private static final String REFERENCE_KEY = "uk_pay_payment_transaction__method_reference";
+
 	private static final char[] CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ".toCharArray();
 
 	private final PaymentRepository payments;
@@ -166,7 +169,10 @@ class PaymentSettlementService implements PaymentSettlements {
 			this.transactions.saveAndFlush(transaction);
 		}
 		catch (DataIntegrityViolationException ex) {
-			throw duplicate(transaction.getMethod(), transaction.getProviderReference());
+			if (String.valueOf(ex.getMostSpecificCause().getMessage()).contains(REFERENCE_KEY)) {
+				throw duplicate(transaction.getMethod(), transaction.getProviderReference());
+			}
+			throw ex;
 		}
 	}
 

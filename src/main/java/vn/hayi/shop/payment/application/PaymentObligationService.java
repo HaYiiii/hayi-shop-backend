@@ -60,11 +60,11 @@ class PaymentObligationService implements PaymentObligations {
 	@Override
 	@Transactional(readOnly = true)
 	public PrepaymentEligibility prepaymentEligibility(UUID orderId) {
-		// The verified QR amount arrives with verification (BE #162) and the real guard with BE #163.
+		// Payment §9.12 through the one rule Staff verification also answers with (BE #162); BE #163 adds the rest.
 		return this.payments.findByOrderId(orderId)
-			.map(payment -> new PrepaymentEligibility(payment.getRequiredPrepaymentAmount() == 0,
+			.map(payment -> new PrepaymentEligibility(payment.prepaymentSatisfied(),
 					payment.getRequiredPrepaymentAmount(), payment.getPaidAmount() - payment.getRefundedAmount(),
-					(payment.getRequiredPrepaymentAmount() == 0) ? List.of() : List.of("PREPAYMENT_REQUIRED")))
+					payment.prepaymentSatisfied() ? List.of() : List.of("PREPAYMENT_REQUIRED")))
 			.orElseThrow(() -> new IllegalStateException("Order " + orderId + " has no Payment"));
 	}
 
