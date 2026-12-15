@@ -93,6 +93,11 @@ public record PaymentMethodRules(boolean enabled, PrepaymentRequirement prepayme
 			return;
 		}
 		notBlank(this.qrReceiver.bankCode(), "qrReceiver.bankCode", violations);
+		if (this.qrReceiver.bankCode() != null && !this.qrReceiver.bankCode().isBlank()
+				&& VietQrBank.of(this.qrReceiver.bankCode()).isEmpty()) {
+			// A QR to a bank outside the list could not be built (BE #159).
+			violations.add(new Violation("qrReceiver.bankCode", "NOT_SUPPORTED"));
+		}
 		notBlank(this.qrReceiver.accountNo(), "qrReceiver.accountNo", violations);
 		notBlank(this.qrReceiver.accountName(), "qrReceiver.accountName", violations);
 	}

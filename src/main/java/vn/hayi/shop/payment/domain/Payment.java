@@ -12,6 +12,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 
+import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.shared.id.UuidV7;
 
 /**
@@ -21,6 +22,8 @@ import vn.hayi.shop.shared.id.UuidV7;
 @Entity
 @Table(name = "pay_payment")
 public class Payment {
+
+	private static final String REVIEW_REQUIRED = "REVIEW_REQUIRED";
 
 	@Id
 	private UUID id;
@@ -112,8 +115,54 @@ public class Payment {
 		this.updatedAt = now;
 	}
 
+	/**
+	 * What a new QR transfer asks for now (API 05 §2): the part of {@code requiredPrepaymentAmount} still missing, or,
+	 * once that is met (or none is required), the whole outstanding.
+	 * @throws DomainException {@code PAYMENT_METHOD_NOT_AVAILABLE} when the Order is not paid by QR;
+	 * {@code PAYMENT_TRANSACTION_INVALID_STATE} when the Payment is cancelled or refunded, in review (Decision BD2) or
+	 * past {@code paymentDueAt} with the prepayment missing (what the Payment Expiry job flags as review, §9.8);
+	 * {@code PAYMENT_ALREADY_SETTLED} when nothing is left to pay
+	 */
+	public long qrAmountDue(Instant now) {
+		if (this.paymentMethod != PaymentMethod.MANUAL_QR_TRANSFER) {
+			throw new DomainException(PaymentErrorCode.PAYMENT_METHOD_NOT_AVAILABLE,
+					"Payment " + this.id + " is " + this.paymentMethod + ", not paid by QR");
+		}
+		if (this.settlementStatus == SettlementStatus.CANCELLED
+				|| this.settlementStatus == SettlementStatus.PARTIALLY_REFUNDED
+				|| this.settlementStatus == SettlementStatus.REFUNDED || REVIEW_REQUIRED.equals(this.workflowState)) {
+			throw invalidState(this.settlementStatus + " / " + this.workflowState);
+		}
+		long missing = this.requiredPrepaymentAmount - (this.paidAmount - this.refundedAmount);
+		if (missing > 0 && this.paymentDueAt != null && !now.isBefore(this.paymentDueAt)) {
+			throw invalidState("past its payment due time " + this.paymentDueAt);
+		}
+		long amount = (missing > 0) ? missing : getOutstandingAmount();
+		if (amount <= 0) {
+			throw new DomainException(PaymentErrorCode.PAYMENT_ALREADY_SETTLED, "Payment " + this.id + " is settled");
+		}
+		return amount;
+	}
+
+	private DomainException invalidState(String why) {
+		return new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_INVALID_STATE,
+				"Payment " + this.id + " takes no QR transfer: " + why);
+	}
+
 	public UUID getId() {
 		return this.id;
+	}
+
+	public UUID getBranchId() {
+		return this.branchId;
+	}
+
+	public String getPrepaymentRequirement() {
+		return this.prepaymentRequirement;
+	}
+
+	public long getVersion() {
+		return this.version;
 	}
 
 	public UUID getOrderId() {

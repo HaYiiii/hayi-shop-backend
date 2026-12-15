@@ -9,7 +9,12 @@ public enum PaymentErrorCode implements ErrorCode {
 	/** A payment method config breaks a value rule of API 05 §3.5; sent with {@code errors[]}. */
 	PAYMENT_CONFIG_INVALID(ErrorKind.BUSINESS_RULE),
 	/** The Branch does not offer the chosen method (API 05 §5, Decision BC10). */
-	PAYMENT_METHOD_NOT_AVAILABLE(ErrorKind.BUSINESS_RULE);
+	PAYMENT_METHOD_NOT_AVAILABLE(ErrorKind.BUSINESS_RULE),
+	/** The Payment's state does not allow the transaction command (cancelled, in review: Decision BD2). */
+	PAYMENT_TRANSACTION_INVALID_STATE(ErrorKind.CONFLICT),
+	/** Nothing is left to pay. */
+	PAYMENT_ALREADY_SETTLED(ErrorKind.CONFLICT),
+	PAYMENT_TRANSACTION_NOT_FOUND(ErrorKind.NOT_FOUND);
 
 	private final ErrorKind kind;
 
