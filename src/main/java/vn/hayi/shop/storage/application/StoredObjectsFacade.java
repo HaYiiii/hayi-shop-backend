@@ -66,7 +66,8 @@ class StoredObjectsFacade implements StoredObjects {
 						? this.store.publicUrl(object.getBucket(), object.getObjectKey()) : null;
 		return new StoredObjectInfo(object.getId(), StoredObjectInfo.Status.valueOf(object.getStatus().name()),
 				StoredObjectInfo.Visibility.valueOf(object.getVisibility().name()),
-				StoredObjectInfo.Purpose.valueOf(object.getPurpose().name()), publicUrl);
+				StoredObjectInfo.Purpose.valueOf(object.getPurpose().name()), publicUrl,
+				object.getUploadedByUserId());
 	}
 
 }

@@ -37,6 +37,7 @@ public class StorageTestcontainersConfiguration {
 			registry.add("hayi.storage.access-key", () -> "hayi_s3_dev");
 			registry.add("hayi.storage.secret-key", () -> "hayi_s3_dev_secret");
 			registry.add("hayi.storage.public-bucket", () -> "hayi-public-test");
+			registry.add("hayi.storage.private-bucket", () -> "hayi-private-test");
 			registry.add("hayi.storage.create-bucket", () -> "true");
 		};
 	}
