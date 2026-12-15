@@ -53,6 +53,11 @@ public class PaymentTransaction implements Persistable<UUID> {
 
 	private Instant verifiedAt;
 
+	/** The bank's reference, set when Staff verify (BE #162); unique per method (dedup, Payment §9.7). */
+	private String providerReference;
+
+	private String failureReason;
+
 	@Column(updatable = false)
 	private Instant expiresAt;
 
@@ -168,6 +173,14 @@ public class PaymentTransaction implements Persistable<UUID> {
 
 	public UUID getEvidenceObjectId() {
 		return this.evidenceObjectId;
+	}
+
+	public String getProviderReference() {
+		return this.providerReference;
+	}
+
+	public String getFailureReason() {
+		return this.failureReason;
 	}
 
 	public Instant getVerifiedAt() {

@@ -20,6 +20,9 @@ public interface ObjectStore {
 	/** A {@code PUT} the browser sends the bytes to, signed with {@code contentType}, valid for {@code ttl}. */
 	PresignedPut presignPut(String bucket, String key, String contentType, Duration ttl);
 
+	/** A {@code GET} of a private object, valid for {@code ttl} (Storage §18.7, API 06 §2). */
+	URI presignGet(String bucket, String key, Duration ttl);
+
 	/**
 	 * The object's size and, when it is at most {@code maxBytes}, its bytes; empty when there is no such object.
 	 */

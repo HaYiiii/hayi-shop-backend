@@ -1,5 +1,7 @@
 package vn.hayi.shop.storage.api;
 
+import java.net.URI;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
@@ -22,5 +24,16 @@ public interface StoredObjects {
 	 * @throws IllegalStateException when the object is unknown or neither {@code ACTIVE} nor {@code ARCHIVED}
 	 */
 	void archive(UUID storedObjectId);
+
+	/**
+	 * A short-lived signed {@code GET} of an {@code ACTIVE} object (API 06 §2: at most 5 minutes). The caller has
+	 * already decided the user may see it; Storage does not authorize.
+	 * @return empty when the object is unknown or not {@code ACTIVE}
+	 */
+	Optional<DownloadLink> downloadLink(UUID storedObjectId);
+
+	/** API 06 §2: {@code { url, expiresAt }}. */
+	record DownloadLink(URI url, Instant expiresAt) {
+	}
 
 }

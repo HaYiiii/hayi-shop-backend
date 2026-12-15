@@ -115,6 +115,15 @@ class S3ObjectStore implements ObjectStore, AutoCloseable {
 	}
 
 	@Override
+	public URI presignGet(String bucket, String key, Duration ttl) {
+		return URI.create(this.presigner
+			.presignGetObject(builder -> builder.signatureDuration(ttl)
+				.getObjectRequest(GetObjectRequest.builder().bucket(bucket).key(key).build()))
+			.url()
+			.toString());
+	}
+
+	@Override
 	public Optional<StoredBytes> read(String bucket, String key, long maxBytes) {
 		HeadObjectResponse head;
 		try {

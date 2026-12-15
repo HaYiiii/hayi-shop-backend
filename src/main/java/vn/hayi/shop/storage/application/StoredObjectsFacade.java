@@ -1,6 +1,8 @@
 package vn.hayi.shop.storage.application;
 
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
@@ -58,6 +60,19 @@ class StoredObjectsFacade implements StoredObjects {
 		if (object.archive(this.clock.instant())) {
 			this.objects.saveAndFlush(object);
 		}
+	}
+
+	/** 5 minutes, the most API 06 §2 allows. */
+	static final Duration DOWNLOAD_TTL = Duration.ofMinutes(5);
+
+	@Override
+	@Transactional(readOnly = true)
+	public Optional<DownloadLink> downloadLink(UUID storedObjectId) {
+		Instant expiresAt = this.clock.instant().plus(DOWNLOAD_TTL);
+		return this.objects.findById(storedObjectId)
+			.filter(object -> object.getStatus() == StoredObjectStatus.ACTIVE)
+			.map(object -> new DownloadLink(
+					this.store.presignGet(object.getBucket(), object.getObjectKey(), DOWNLOAD_TTL), expiresAt));
 	}
 
 	private StoredObjectInfo info(StoredObject object) {

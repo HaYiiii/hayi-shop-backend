@@ -1,0 +1,213 @@
+package vn.hayi.shop.payment.application;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import vn.hayi.shop.payment.api.PaymentReviews;
+import vn.hayi.shop.payment.domain.Payment;
+import vn.hayi.shop.payment.domain.PaymentErrorCode;
+import vn.hayi.shop.payment.domain.PaymentRepository;
+import vn.hayi.shop.payment.domain.PaymentTransaction;
+import vn.hayi.shop.payment.domain.PaymentTransactionRepository;
+import vn.hayi.shop.payment.domain.ReviewLabel;
+import vn.hayi.shop.payment.domain.TransactionStatus;
+import vn.hayi.shop.platform.persistence.UuidBinary;
+import vn.hayi.shop.shared.error.DomainException;
+import vn.hayi.shop.storage.api.StoredObjects;
+
+/**
+ * The Payment Review queue, the Staff view of a Payment and its evidence (API 05 §3.1–§3.2, BE #161). The queue
+ * filters and pages in SQL with the same rules as {@link ReviewLabel#of}, then derives the labels of the page in Java
+ * from the same facts: a count, a page and its reported transactions, whatever the page size.
+ */
+@Service
+class PaymentReviewService implements PaymentReviews {
+
+	/** The SQL of each label; the queue shows a Payment when one holds. Must match {@link ReviewLabel#of}. */
+	private static final Map<ReviewLabel, String> LABEL_SQL = new LinkedHashMap<>();
+
+	static {
+		LABEL_SQL.put(ReviewLabel.PENDING_VERIFICATION, "EXISTS (SELECT 1 FROM pay_payment_transaction t"
+				+ " WHERE t.payment_id = p.id AND t.status = 'CUSTOMER_REPORTED')");
+		LABEL_SQL.put(ReviewLabel.PARTIALLY_PAID, "p.settlement_status = 'PARTIALLY_PAID'");
+		LABEL_SQL.put(ReviewLabel.REVIEW_REQUIRED, "p.workflow_state = 'REVIEW_REQUIRED'");
+		LABEL_SQL.put(ReviewLabel.PAYMENT_EXPIRING, "(p.payment_due_at > :now AND p.payment_due_at <= :expiringBefore"
+				+ " AND p.verified_net_paid_amount < p.required_prepayment_amount)");
+		LABEL_SQL.put(ReviewLabel.OVERPAYMENT, "p.verified_net_paid_amount > p.payable_amount");
+		LABEL_SQL.put(ReviewLabel.UNDERPAYMENT, "(p.verified_net_paid_amount < p.required_prepayment_amount"
+				+ " AND EXISTS (SELECT 1 FROM pay_payment_transaction t WHERE t.payment_id = p.id"
+				+ " AND t.status = 'SUCCEEDED'))");
+		LABEL_SQL.put(ReviewLabel.STAFF_HOLD, "FALSE");
+	}
+
+	/** Out of the queue until S8 brings the refund labels (Decision BH1). */
+	private static final String IN_SCOPE = "p.branch_id = :branchId AND p.settlement_status NOT IN ('CANCELLED', 'REFUNDED')";
+
+	private final JdbcClient jdbc;
+
+	private final PaymentRepository payments;
+
+	private final PaymentTransactionRepository transactions;
+
+	private final StoredObjects storedObjects;
+
+	private final Clock clock;
+
+	PaymentReviewService(JdbcClient jdbc, PaymentRepository payments, PaymentTransactionRepository transactions,
+			StoredObjects storedObjects, Clock clock) {
+		this.jdbc = jdbc;
+		this.payments = payments;
+		this.transactions = transactions;
+		this.storedObjects = storedObjects;
+		this.clock = clock;
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public ReviewPage queue(UUID branchId, String label, int page, int size) {
+		Instant now = this.clock.instant();
+		Map<String, Object> params = new LinkedHashMap<>();
+		params.put("branchId", UuidBinary.toBytes(branchId));
+		params.put("now", Timestamp.from(now));
+		params.put("expiringBefore", Timestamp.from(now.plus(ReviewLabel.EXPIRING_WINDOW)));
+		String labelled = (label != null) ? LABEL_SQL.get(ReviewLabel.valueOf(label))
+				: LABEL_SQL.values().stream().collect(Collectors.joining(" OR ", "(", ")"));
+		String where = IN_SCOPE + " AND " + labelled;
+		long total = this.jdbc.sql("SELECT COUNT(*) FROM pay_payment p WHERE " + where)
+			.params(params)
+			.query(Long.class)
+			.single();
+		params.put("limit", size);
+		params.put("offset", (long) page * size);
+		List<Row> rows = this.jdbc.sql("""
+				SELECT p.id, p.order_id, p.payment_method, p.payable_amount, p.required_prepayment_amount,
+				  p.verified_net_paid_amount, p.settlement_status, p.workflow_state, p.payment_due_at,
+				  EXISTS (SELECT 1 FROM pay_payment_transaction t WHERE t.payment_id = p.id
+				    AND t.status = 'CUSTOMER_REPORTED') AS has_reported,
+				  EXISTS (SELECT 1 FROM pay_payment_transaction t WHERE t.payment_id = p.id
+				    AND t.status = 'SUCCEEDED') AS has_verified
+				FROM pay_payment p
+				WHERE %s
+				ORDER BY p.payment_due_at IS NULL, p.payment_due_at, p.created_at, p.id
+				LIMIT :limit OFFSET :offset
+				""".formatted(where)).params(params).query(PaymentReviewService::row).list();
+		Map<UUID, List<ReportedTransaction>> reported = reported(rows.stream().map(Row::paymentId).toList());
+		List<ReviewItem> items = rows.stream()
+			.map(row -> new ReviewItem(row.paymentId(), row.orderId(), names(ReviewLabel.of(row.facts(), now)),
+					row.method(), row.facts().requiredPrepayment(), row.facts().verifiedNetPaid(),
+					reported.getOrDefault(row.paymentId(), List.of()), row.facts().paymentDueAt()))
+			.toList();
+		return new ReviewPage(items, total);
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public StaffPayment payment(UUID branchId, UUID paymentId) {
+		Payment payment = atBranch(branchId, paymentId);
+		List<PaymentTransaction> attempts = this.transactions.findByPaymentIdOrderByCreatedAtAscIdAsc(paymentId);
+		ReviewLabel.Facts facts = new ReviewLabel.Facts(payment.getSettlementStatus().name(),
+				payment.getWorkflowState(), payment.getPayableAmount(), payment.getRequiredPrepaymentAmount(),
+				payment.getPaidAmount() - payment.getRefundedAmount(), payment.getPaymentDueAt(),
+				attempts.stream().anyMatch(t -> t.getStatus() == TransactionStatus.CUSTOMER_REPORTED),
+				attempts.stream().anyMatch(t -> t.getStatus() == TransactionStatus.SUCCEEDED));
+		boolean outOfQueue = "CANCELLED".equals(facts.settlementStatus()) || "REFUNDED".equals(facts.settlementStatus());
+		return new StaffPayment(payment.getId(), payment.getOrderId(), payment.getBranchId(),
+				payment.getPaymentMethod().name(), payment.getPrepaymentRequirement(), payment.getPayableAmount(),
+				payment.getRequiredPrepaymentAmount(), payment.getPaidAmount(), payment.getRefundedAmount(),
+				facts.verifiedNetPaid(), payment.getOutstandingAmount(), facts.settlementStatus(),
+				payment.getWorkflowState(), payment.getPaymentDueAt(),
+				outOfQueue ? List.of() : names(ReviewLabel.of(facts, this.clock.instant())),
+				attempts.stream()
+					.map(t -> new StaffTransaction(t.getId(), t.getTransactionCode(), t.getMethod().name(),
+							t.getAmount(), t.getStatus().name(), t.getCustomerReportedAt(), t.getVerifiedAt(),
+							t.getExpiresAt(), t.getEvidenceObjectId() != null, t.getProviderReference(),
+							t.getFailureReason()))
+					.toList(),
+				payment.getVersion());
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public EvidenceLink evidence(UUID branchId, UUID paymentId, UUID transactionId) {
+		atBranch(branchId, paymentId);
+		PaymentTransaction transaction = this.transactions.findByIdAndPaymentId(transactionId, paymentId)
+			.orElseThrow(() -> new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_NOT_FOUND,
+					"No transaction " + transactionId + " of Payment " + paymentId));
+		if (transaction.getEvidenceObjectId() == null) {
+			throw new DomainException(PaymentErrorCode.PAYMENT_EVIDENCE_NOT_FOUND,
+					"Transaction " + transactionId + " has no evidence");
+		}
+		return this.storedObjects.downloadLink(transaction.getEvidenceObjectId())
+			.map(link -> new EvidenceLink(link.url(), link.expiresAt()))
+			.orElseThrow(() -> new DomainException(PaymentErrorCode.PAYMENT_EVIDENCE_NOT_FOUND,
+					"The evidence of transaction " + transactionId + " is no longer usable"));
+	}
+
+	private Payment atBranch(UUID branchId, UUID paymentId) {
+		return this.payments.findByIdAndBranchId(paymentId, branchId)
+			.orElseThrow(() -> new DomainException(PaymentErrorCode.PAYMENT_NOT_FOUND, "No Payment " + paymentId));
+	}
+
+	/** The reported transactions of a page, oldest first, each knowing whether its evidence is linked elsewhere. */
+	private Map<UUID, List<ReportedTransaction>> reported(List<UUID> paymentIds) {
+		if (paymentIds.isEmpty()) {
+			return Map.of();
+		}
+		Map<UUID, List<ReportedTransaction>> byPayment = new LinkedHashMap<>();
+		this.jdbc.sql("""
+				SELECT t.payment_id, t.id, t.transaction_code, t.amount, t.customer_reported_at,
+				  t.evidence_object_id IS NOT NULL AS has_evidence,
+				  EXISTS (SELECT 1 FROM pay_payment_transaction o WHERE o.evidence_object_id = t.evidence_object_id
+				    AND o.payment_id <> t.payment_id) AS used_elsewhere
+				FROM pay_payment_transaction t
+				WHERE t.payment_id IN (:paymentIds) AND t.status = 'CUSTOMER_REPORTED'
+				ORDER BY t.customer_reported_at, t.id
+				""")
+			.param("paymentIds", paymentIds.stream().map(UuidBinary::toBytes).toList())
+			.query((rs, n) -> {
+				byPayment.computeIfAbsent(UuidBinary.fromBytes(rs.getBytes("payment_id")), id -> new ArrayList<>())
+					.add(new ReportedTransaction(UuidBinary.fromBytes(rs.getBytes("id")),
+							rs.getString("transaction_code"), rs.getLong("amount"),
+							instant(rs, "customer_reported_at"), rs.getBoolean("has_evidence"),
+							rs.getBoolean("used_elsewhere")));
+				return null;
+			})
+			.list();
+		return byPayment;
+	}
+
+	private static List<String> names(java.util.Set<ReviewLabel> labels) {
+		return labels.stream().map(Enum::name).toList();
+	}
+
+	private record Row(UUID paymentId, UUID orderId, String method, ReviewLabel.Facts facts) {
+	}
+
+	private static Row row(ResultSet rs, int n) throws SQLException {
+		return new Row(UuidBinary.fromBytes(rs.getBytes("id")), UuidBinary.fromBytes(rs.getBytes("order_id")),
+				rs.getString("payment_method"),
+				new ReviewLabel.Facts(rs.getString("settlement_status"), rs.getString("workflow_state"),
+						rs.getLong("payable_amount"), rs.getLong("required_prepayment_amount"),
+						rs.getLong("verified_net_paid_amount"), instant(rs, "payment_due_at"),
+						rs.getBoolean("has_reported"), rs.getBoolean("has_verified")));
+	}
+
+	private static Instant instant(ResultSet rs, String column) throws SQLException {
+		Timestamp value = rs.getTimestamp(column);
+		return (value != null) ? value.toInstant() : null;
+	}
+
+}
