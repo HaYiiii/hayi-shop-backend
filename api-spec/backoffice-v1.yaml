@@ -3286,8 +3286,8 @@ paths:
       description: |
         `PAYMENT_VIEW` at the Branch (API 05 §3.1, Staff Ops §16.6, Decision BH). Labels are a projection of the
         Payment, not a Payment state: `PENDING_VERIFICATION` (a `CUSTOMER_REPORTED` transaction), `PARTIALLY_PAID`
-        (settlement status), `REVIEW_REQUIRED` (workflow state), `PAYMENT_EXPIRING` (due within 30 minutes with the
-        deposit still missing), `OVERPAYMENT` (verified net paid above payable), `UNDERPAYMENT` (a verified transfer
+        (settlement status), `REVIEW_REQUIRED` (workflow state), `PAYMENT_EXPIRING` (due within
+        `hayi.payment.review.expiring-window`, default 5 minutes, with the deposit still missing), `OVERPAYMENT` (verified net paid above payable), `UNDERPAYMENT` (a verified transfer
         and the deposit still short). `STAFF_HOLD` comes with holds (BE #165) and refund labels with S8; cancelled or
         refunded Payments are not listed. Only Payments with a label (or `label`), by `paymentDueAt` (none last), then
         creation. Offset paged (README §5).

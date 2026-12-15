@@ -18,7 +18,7 @@ public enum ReviewLabel {
 	PARTIALLY_PAID,
 	/** Workflow state {@code REVIEW_REQUIRED}. */
 	REVIEW_REQUIRED,
-	/** Due within {@link #EXPIRING_WINDOW} with the deposit still missing. */
+	/** Due within the expiring window ({@code hayi.payment.review.expiring-window}) with the deposit still missing. */
 	PAYMENT_EXPIRING,
 	/** Verified net paid above the payable amount. */
 	OVERPAYMENT,
@@ -26,8 +26,6 @@ public enum ReviewLabel {
 	UNDERPAYMENT,
 	/** An active Staff hold (BE #165); never derived yet. */
 	STAFF_HOLD;
-
-	public static final Duration EXPIRING_WINDOW = Duration.ofMinutes(30);
 
 	/** What the labels are read from: the Payment row and two facts about its transactions. */
 	public record Facts(String settlementStatus, String workflowState, long payable, long requiredPrepayment,
@@ -39,7 +37,8 @@ public enum ReviewLabel {
 
 	}
 
-	public static Set<ReviewLabel> of(Facts facts, Instant now) {
+	/** @param expiringWindow how long before {@code paymentDueAt} a missing deposit is {@code PAYMENT_EXPIRING} */
+	public static Set<ReviewLabel> of(Facts facts, Instant now, Duration expiringWindow) {
 		EnumSet<ReviewLabel> labels = EnumSet.noneOf(ReviewLabel.class);
 		if (facts.hasReportedTransfer()) {
 			labels.add(PENDING_VERIFICATION);
@@ -51,7 +50,7 @@ public enum ReviewLabel {
 			labels.add(REVIEW_REQUIRED);
 		}
 		Instant due = facts.paymentDueAt();
-		if (due != null && facts.depositMissing() && due.isAfter(now) && !due.isAfter(now.plus(EXPIRING_WINDOW))) {
+		if (due != null && facts.depositMissing() && due.isAfter(now) && !due.isAfter(now.plus(expiringWindow))) {
 			labels.add(PAYMENT_EXPIRING);
 		}
 		if (facts.verifiedNetPaid() > facts.payable()) {

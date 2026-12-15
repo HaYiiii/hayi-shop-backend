@@ -54,7 +54,9 @@ class PaymentReviewQueueTest extends CustomerOrderTestSupport {
 		set(review, "workflow_state = 'REVIEW_REQUIRED'");
 		deposit(review, 50_000, now.minus(Duration.ofMinutes(5)));
 		String expiring = placeOrder(this.customer, this.branch, 1);
-		deposit(expiring, 50_000, now.plus(Duration.ofMinutes(10)));
+		deposit(expiring, 50_000, now.plus(Duration.ofMinutes(3)));
+		String notYet = placeOrder(this.customer, this.branch, 1);
+		deposit(notYet, 50_000, now.plus(Duration.ofMinutes(15)));
 		String over = placeOrder(this.customer, this.branch, 1);
 		set(over, "paid_amount = payable_amount + 5000, settlement_status = 'PAID'");
 		String under = placeOrder(this.customer, this.branch, 1);

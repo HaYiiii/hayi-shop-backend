@@ -4,6 +4,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -12,6 +13,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -66,8 +68,13 @@ class PaymentReviewService implements PaymentReviews {
 
 	private final Clock clock;
 
+	/** {@code PAYMENT_EXPIRING} this long before {@code paymentDueAt} (Decision BH, default 5 minutes). */
+	private final Duration expiringWindow;
+
 	PaymentReviewService(JdbcClient jdbc, PaymentRepository payments, PaymentTransactionRepository transactions,
-			StoredObjects storedObjects, Clock clock) {
+			StoredObjects storedObjects, Clock clock,
+			@Value("${hayi.payment.review.expiring-window:5m}") Duration expiringWindow) {
+		this.expiringWindow = expiringWindow;
 		this.jdbc = jdbc;
 		this.payments = payments;
 		this.transactions = transactions;
@@ -82,7 +89,7 @@ class PaymentReviewService implements PaymentReviews {
 		Map<String, Object> params = new LinkedHashMap<>();
 		params.put("branchId", UuidBinary.toBytes(branchId));
 		params.put("now", Timestamp.from(now));
-		params.put("expiringBefore", Timestamp.from(now.plus(ReviewLabel.EXPIRING_WINDOW)));
+		params.put("expiringBefore", Timestamp.from(now.plus(this.expiringWindow)));
 		String labelled = (label != null) ? LABEL_SQL.get(ReviewLabel.valueOf(label))
 				: LABEL_SQL.values().stream().collect(Collectors.joining(" OR ", "(", ")"));
 		String where = IN_SCOPE + " AND " + labelled;
@@ -106,7 +113,7 @@ class PaymentReviewService implements PaymentReviews {
 				""".formatted(where)).params(params).query(PaymentReviewService::row).list();
 		Map<UUID, List<ReportedTransaction>> reported = reported(rows.stream().map(Row::paymentId).toList());
 		List<ReviewItem> items = rows.stream()
-			.map(row -> new ReviewItem(row.paymentId(), row.orderId(), names(ReviewLabel.of(row.facts(), now)),
+			.map(row -> new ReviewItem(row.paymentId(), row.orderId(), names(ReviewLabel.of(row.facts(), now, this.expiringWindow)),
 					row.method(), row.facts().requiredPrepayment(), row.facts().verifiedNetPaid(),
 					reported.getOrDefault(row.paymentId(), List.of()), row.facts().paymentDueAt()))
 			.toList();
@@ -129,7 +136,7 @@ class PaymentReviewService implements PaymentReviews {
 				payment.getRequiredPrepaymentAmount(), payment.getPaidAmount(), payment.getRefundedAmount(),
 				facts.verifiedNetPaid(), payment.getOutstandingAmount(), facts.settlementStatus(),
 				payment.getWorkflowState(), payment.getPaymentDueAt(),
-				outOfQueue ? List.of() : names(ReviewLabel.of(facts, this.clock.instant())),
+				outOfQueue ? List.of() : names(ReviewLabel.of(facts, this.clock.instant(), this.expiringWindow)),
 				attempts.stream()
 					.map(t -> new StaffTransaction(t.getId(), t.getTransactionCode(), t.getMethod().name(),
 							t.getAmount(), t.getStatus().name(), t.getCustomerReportedAt(), t.getVerifiedAt(),
