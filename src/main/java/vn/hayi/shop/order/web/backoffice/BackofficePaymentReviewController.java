@@ -6,12 +6,23 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 
+import jakarta.servlet.http.HttpServletRequest;
+
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.RestController;
 
 import vn.hayi.shop.order.application.BranchPaymentReviews;
 import vn.hayi.shop.payment.api.PaymentReviews.EvidenceLink;
+import vn.hayi.shop.payment.api.PaymentSettlements;
+import vn.hayi.shop.platform.idempotency.IdempotentCommands;
+import vn.hayi.shop.platform.security.AuthenticatedSession;
+import vn.hayi.shop.platform.security.ClientInfo;
+import vn.hayi.shop.platform.web.spec.backoffice.model.CollectPaymentRequestDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PaymentSettledDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.RejectTransactionRequestDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.VerifyTransactionRequestDto;
 import vn.hayi.shop.payment.api.PaymentReviews.ReviewItem;
 import vn.hayi.shop.payment.api.PaymentReviews.StaffPayment;
 import vn.hayi.shop.platform.security.Permission;
@@ -37,8 +48,15 @@ class BackofficePaymentReviewController implements PaymentReviewApi {
 
 	private final BranchPaymentReviews reviews;
 
-	BackofficePaymentReviewController(BranchPaymentReviews reviews) {
+	private final IdempotentCommands idempotent;
+
+	private final HttpServletRequest request;
+
+	BackofficePaymentReviewController(BranchPaymentReviews reviews, IdempotentCommands idempotent,
+			HttpServletRequest request) {
 		this.reviews = reviews;
+		this.idempotent = idempotent;
+		this.request = request;
 	}
 
 	@Override
@@ -58,9 +76,56 @@ class BackofficePaymentReviewController implements PaymentReviewApi {
 	@Override
 	@RequiresPermission(Permission.PAYMENT_VIEW)
 	public ResponseEntity<BranchPaymentDto> getBranchPayment(UUID branchId, UUID paymentId) {
-		BranchPaymentReviews.BranchPayment found = this.reviews.payment(branchId, paymentId);
+		return ResponseEntity.ok(toDto(this.reviews.payment(branchId, paymentId)));
+	}
+
+	@Override
+	@RequiresPermission(Permission.PAYMENT_VERIFY)
+	public ResponseEntity<PaymentSettledDto> verifyPaymentTransaction(UUID branchId, UUID paymentId,
+			UUID transactionId, VerifyTransactionRequestDto body, String xCsrfToken, String idempotencyKey) {
+		PaymentSettlements.Actor actor = actor();
+		PaymentSettlements.Verify input = new PaymentSettlements.Verify(body.getReceivedAmount(),
+				body.getProviderReference(), body.getNote());
+		return this.idempotent.required("PAYMENT_VERIFY", idempotencyKey, body, PaymentSettledDto.class,
+				Isolation.READ_COMMITTED,
+				() -> ResponseEntity.ok(toDto(this.reviews.verify(branchId, paymentId, transactionId, input, actor))));
+	}
+
+	@Override
+	@RequiresPermission(Permission.PAYMENT_VERIFY)
+	public ResponseEntity<PaymentSettledDto> rejectPaymentTransaction(UUID branchId, UUID paymentId,
+			UUID transactionId, RejectTransactionRequestDto body, String xCsrfToken, String idempotencyKey) {
+		PaymentSettlements.Actor actor = actor();
+		return this.idempotent.optional("PAYMENT_REJECT", idempotencyKey, body, PaymentSettledDto.class,
+				Isolation.READ_COMMITTED, () -> ResponseEntity
+					.ok(toDto(this.reviews.reject(branchId, paymentId, transactionId, body.getReason(), actor))));
+	}
+
+	@Override
+	@RequiresPermission(Permission.PAYMENT_VERIFY)
+	public ResponseEntity<PaymentSettledDto> collectPayment(UUID branchId, UUID paymentId,
+			CollectPaymentRequestDto body, String xCsrfToken, String idempotencyKey) {
+		PaymentSettlements.Actor actor = actor();
+		PaymentSettlements.Collect input = new PaymentSettlements.Collect(body.getMethod().getValue(),
+				body.getAmount(), body.getProviderReference(), body.getNote());
+		return this.idempotent.required("PAYMENT_COLLECT", idempotencyKey, body, PaymentSettledDto.class,
+				Isolation.READ_COMMITTED,
+				() -> ResponseEntity.ok(toDto(this.reviews.collect(branchId, paymentId, input, actor))));
+	}
+
+	private PaymentSettlements.Actor actor() {
+		ClientInfo client = ClientInfo.from(this.request);
+		return new PaymentSettlements.Actor(AuthenticatedSession.require().userId(), client.ipAddress(),
+				client.userAgent());
+	}
+
+	private static PaymentSettledDto toDto(BranchPaymentReviews.Settled settled) {
+		return new PaymentSettledDto(toDto(settled.payment()), settled.orderEligibleForConfirmation());
+	}
+
+	private static BranchPaymentDto toDto(BranchPaymentReviews.BranchPayment found) {
 		StaffPayment p = found.payment();
-		return ResponseEntity.ok(new BranchPaymentDto(p.paymentId(), p.orderId(), found.orderCode(), p.branchId(),
+		return new BranchPaymentDto(p.paymentId(), p.orderId(), found.orderCode(), p.branchId(),
 				BranchPaymentDto.MethodEnum.fromValue(p.method()),
 				BranchPaymentDto.PrepaymentRequirementEnum.fromValue(p.prepaymentRequirement()), p.payableAmount(),
 				p.requiredPrepaymentAmount(), p.paidAmount(), p.refundedAmount(), p.verifiedNetPaidAmount(),
@@ -71,11 +136,11 @@ class BackofficePaymentReviewController implements PaymentReviewApi {
 					.stream()
 					.map(t -> new BranchPaymentTransactionDto(t.transactionId(), t.transactionCode(),
 							BranchPaymentTransactionDto.MethodEnum.fromValue(t.method()), t.amount(),
-							BranchPaymentTransactionDto.StatusEnum.fromValue(t.status()), utc(t.customerReportedAt()),
-							utc(t.verifiedAt()), utc(t.expiresAt()), t.hasEvidence(), t.providerReference(),
-							t.failureReason()))
+							t.receivedAmount(), BranchPaymentTransactionDto.StatusEnum.fromValue(t.status()),
+							utc(t.customerReportedAt()), utc(t.verifiedAt()), utc(t.expiresAt()), t.hasEvidence(),
+							t.providerReference(), t.failureReason()))
 					.toList(),
-				p.version()));
+				p.version());
 	}
 
 	@Override

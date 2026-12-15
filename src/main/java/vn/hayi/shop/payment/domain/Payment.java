@@ -63,6 +63,10 @@ public class Payment {
 
 	private Instant paymentDueAt;
 
+	private Instant reviewRequiredAt;
+
+	private Instant reviewExpiresAt;
+
 	private Instant cancelledAt;
 
 	@Column(updatable = false)
@@ -174,6 +178,71 @@ public class Payment {
 		this.workflowState = PENDING_VERIFICATION;
 		this.updatedAt = now;
 		return true;
+	}
+
+	/**
+	 * Staff verified or collected {@code amount} (API 05 §3.2): it is added exactly to {@code paidAmount}, the
+	 * settlement status follows the verified net paid (Payment §9.3), and the workflow state is worked out again.
+	 * @param stillReported another {@code CUSTOMER_REPORTED} transaction still waits for Staff
+	 * @throws DomainException {@code PAYMENT_TRANSACTION_INVALID_STATE} when the Payment is cancelled or refunded
+	 */
+	public void received(long amount, boolean stillReported, Instant now) {
+		if (amount <= 0) {
+			throw new IllegalArgumentException("A receipt is positive: " + amount);
+		}
+		requireOpen();
+		this.paidAmount = Math.addExact(this.paidAmount, amount);
+		long net = this.paidAmount - this.refundedAmount;
+		this.settlementStatus = (net >= this.payableAmount) ? SettlementStatus.PAID
+				: (net > 0) ? SettlementStatus.PARTIALLY_PAID : SettlementStatus.UNPAID;
+		transfersSettled(stillReported, now);
+	}
+
+	/**
+	 * The workflow state once Staff settled a transfer (Decision BI): a transfer still reported keeps it
+	 * {@code PENDING_VERIFICATION}; a review lasts until the deposit is met; otherwise nothing waits ({@code NONE}).
+	 * @param stillReported another {@code CUSTOMER_REPORTED} transaction still waits for Staff
+	 */
+	public void transfersSettled(boolean stillReported, Instant now) {
+		requireOpen();
+		if (REVIEW_REQUIRED.equals(this.workflowState) && !prepaymentSatisfied()) {
+			this.updatedAt = now;
+			return;
+		}
+		this.reviewRequiredAt = null;
+		this.reviewExpiresAt = null;
+		this.workflowState = stillReported ? PENDING_VERIFICATION : NONE;
+		this.updatedAt = now;
+	}
+
+	/**
+	 * The due time passed with the deposit missing (Payment §9.8): {@code REVIEW_REQUIRED} until {@code now + grace}.
+	 * Used by the Payment Expiry job (BE #164).
+	 */
+	public void reviewRequired(Instant now, Duration grace) {
+		this.workflowState = REVIEW_REQUIRED;
+		this.reviewRequiredAt = now;
+		this.reviewExpiresAt = now.plus(grace);
+		this.updatedAt = now;
+	}
+
+	/** Payment §9.12: no deposit asked, or the verified net paid covers it. */
+	public boolean prepaymentSatisfied() {
+		return PrepaymentRequirement.NOT_REQUIRED.name().equals(this.prepaymentRequirement)
+				|| this.paidAmount - this.refundedAmount >= this.requiredPrepaymentAmount;
+	}
+
+	private void requireOpen() {
+		if (this.settlementStatus == SettlementStatus.CANCELLED
+				|| this.settlementStatus == SettlementStatus.PARTIALLY_REFUNDED
+				|| this.settlementStatus == SettlementStatus.REFUNDED) {
+			throw new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_INVALID_STATE,
+					"Payment " + this.id + " is " + this.settlementStatus);
+		}
+	}
+
+	public Instant getReviewExpiresAt() {
+		return this.reviewExpiresAt;
 	}
 
 	private DomainException invalidState(String why) {

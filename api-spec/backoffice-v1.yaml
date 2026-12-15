@@ -3342,6 +3342,161 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/payments/{paymentId}/transactions/{transactionId}/verify:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - name: paymentId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: transactionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [PaymentReview]
+      operationId: verifyPaymentTransaction
+      summary: Staff found the QR transfer in the bank
+      description: |
+        `PAYMENT_VERIFY` at the Branch (API 05 §3.2, Payment §9.7, Decision BI). A `MANUAL_QR_TRANSFER` transaction
+        that is `CUSTOMER_REPORTED`, `CREATED` or `EXPIRED` (a late transfer is still money, BD1) becomes `SUCCEEDED`
+        with `receivedAmount`, which may differ from the expected `amount`: `paidAmount` grows by exactly that, the
+        settlement status follows (`UNPAID` / `PARTIALLY_PAID` / `PAID`) and the labels show `UNDERPAYMENT` /
+        `OVERPAYMENT`. `workflowState` becomes `NONE` unless another transfer is still reported or a review still
+        waits for the deposit. `providerReference` is unique per method across verify and collect →
+        `409 PAYMENT_REFERENCE_DUPLICATE`. Settled or failed transaction, cancelled or refunded Payment →
+        `409 PAYMENT_TRANSACTION_INVALID_STATE`. Never confirms the Order (Decision C):
+        `orderEligibleForConfirmation` tells the UI whether it may. Audited (`PAYMENT_VERIFY`); signals
+        `payment.changed`. Requires `X-CSRF-Token` and `Idempotency-Key`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/VerifyTransactionRequest' }
+      responses:
+        '200':
+          description: The Payment after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentSettled' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`PAYMENT_NOT_FOUND` or `PAYMENT_TRANSACTION_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`PAYMENT_TRANSACTION_INVALID_STATE`, `PAYMENT_REFERENCE_DUPLICATE`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '428':
+          description: '`IDEMPOTENCY_KEY_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/payments/{paymentId}/transactions/{transactionId}/reject:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - name: paymentId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: transactionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [PaymentReview]
+      operationId: rejectPaymentTransaction
+      summary: Staff found no such transfer
+      description: |
+        `PAYMENT_VERIFY` at the Branch (API 05 §3.2, Decision BI). A `CUSTOMER_REPORTED` or `CREATED` transaction
+        becomes `FAILED` with `reason`; no money changes and the Payment itself never fails. `workflowState` as for
+        verify. Anything else → `409 PAYMENT_TRANSACTION_INVALID_STATE`. Audited (`PAYMENT_REJECT`); signals
+        `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RejectTransactionRequest' }
+      responses:
+        '200':
+          description: The Payment after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentSettled' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`PAYMENT_NOT_FOUND` or `PAYMENT_TRANSACTION_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`PAYMENT_TRANSACTION_INVALID_STATE`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/payments/{paymentId}/collect:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - name: paymentId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [PaymentReview]
+      operationId: collectPayment
+      summary: Staff took money at the counter, or a transfer outside the app QR
+      description: |
+        `PAYMENT_VERIFY` at the Branch (API 05 §3.2, Decision BD1, BI). A new `SUCCEEDED` transaction of `amount`:
+        `PAY_AT_STORE` (cash; `providerReference` optional) or `MANUAL_QR_TRANSFER` (a transfer not made through the
+        app QR; `providerReference` **required** → else `400`). Whatever the Payment's method; more than outstanding is
+        taken (`OVERPAYMENT`). Reference dedup and settlement as for verify. Cancelled or refunded Payment →
+        `409 PAYMENT_TRANSACTION_INVALID_STATE`. Audited (`PAYMENT_COLLECT`); signals `payment.changed`. Requires
+        `X-CSRF-Token` and `Idempotency-Key`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CollectPaymentRequest' }
+      responses:
+        '200':
+          description: The Payment after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentSettled' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`PAYMENT_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`PAYMENT_TRANSACTION_INVALID_STATE`, `PAYMENT_REFERENCE_DUPLICATE`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '428':
+          description: '`IDEMPOTENCY_KEY_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /branches/{branchId}/payments/{paymentId}/transactions/{transactionId}/evidence:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3654,12 +3809,13 @@ components:
     BranchPaymentTransaction:
       type: object
       required: [transactionId, transactionCode, method, amount, status, customerReportedAt, verifiedAt, expiresAt,
-        hasEvidence, providerReference, failureReason]
+        hasEvidence, providerReference, failureReason, receivedAmount]
       properties:
         transactionId: { type: string, format: uuid }
         transactionCode: { type: string }
         method: { type: string, enum: [PAY_AT_STORE, MANUAL_QR_TRANSFER] }
-        amount: { type: integer, format: int64 }
+        amount: { type: integer, format: int64, description: What was asked. }
+        receivedAmount: { type: [integer, 'null'], format: int64, description: 'What arrived, once verified or collected (Decision BI2).' }
         status:
           type: string
           enum: [CREATED, PENDING, CUSTOMER_REPORTED, PROCESSING, SUCCEEDED, FAILED, EXPIRED, CANCELLED, REVERSED]
@@ -3669,6 +3825,34 @@ components:
         hasEvidence: { type: boolean }
         providerReference: { type: [string, 'null'] }
         failureReason: { type: [string, 'null'] }
+    VerifyTransactionRequest:
+      type: object
+      required: [receivedAmount, providerReference]
+      properties:
+        receivedAmount: { type: integer, format: int64, minimum: 1, description: What arrived; may differ from the expected amount. }
+        providerReference: { type: string, minLength: 1, maxLength: 128, description: 'The bank reference, e.g. `FT25284123456`; trimmed.' }
+        note: { type: [string, 'null'], maxLength: 500 }
+    RejectTransactionRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 255 }
+    CollectPaymentRequest:
+      type: object
+      required: [method, amount]
+      properties:
+        method: { type: string, enum: [PAY_AT_STORE, MANUAL_QR_TRANSFER] }
+        amount: { type: integer, format: int64, minimum: 1 }
+        providerReference: { type: [string, 'null'], minLength: 1, maxLength: 128, description: 'Required for `MANUAL_QR_TRANSFER` (Decision BD1).' }
+        note: { type: [string, 'null'], maxLength: 500 }
+    PaymentSettled:
+      type: object
+      required: [payment, orderEligibleForConfirmation]
+      properties:
+        payment: { $ref: '#/components/schemas/BranchPayment' }
+        orderEligibleForConfirmation:
+          type: boolean
+          description: Payment §9.12 — no deposit asked, or the verified net paid covers it. The Order is not confirmed (Decision C).
     DownloadLink:
       type: object
       description: API 06 §2.

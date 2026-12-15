@@ -70,6 +70,35 @@ class RealtimeTest extends CustomerOrderTestSupport {
 	}
 
 	@Test
+	void aPaymentStaffSettledReachesItsBranchAndCustomerStreams() throws Exception {
+		String orderId = placeOrder(this.customer, this.branch, 1);
+		String paymentId = this.jdbc.sql("SELECT BIN_TO_UUID(id) FROM pay_payment WHERE order_id = UUID_TO_BIN(?)")
+			.param(orderId)
+			.query(String.class)
+			.single();
+		Session manager = staffAt(this.branch, "MANAGER");
+		MvcResult branchStream = open(branchStream(manager, this.branch, null));
+		MvcResult customerStream = open(customerStream(this.customer, null));
+		MvcResult otherCustomerStream = open(customerStream(signIn("Lan"), null));
+
+		MockHttpServletResponse collected = perform(manager,
+				post("/api/backoffice/v1/branches/" + this.branch + "/payments/" + paymentId + "/collect")
+					.header("Idempotency-Key", UUID.randomUUID().toString())
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("{\"method\": \"PAY_AT_STORE\", \"amount\": 10000}"));
+		assertThat(collected.getStatus()).as(collected.getContentAsString()).isEqualTo(200);
+		for (int pass = 0; pass < 200 && count("SELECT COUNT(*) FROM evt_outbox_event WHERE aggregate_id ="
+				+ " UUID_TO_BIN(?) AND status = 'DISPATCHED'", paymentId) == 0; pass++) {
+			this.relay.drain();
+		}
+
+		assertThat(branchStream.getResponse().getContentAsString()).contains("event:payment.changed", orderId,
+				paymentId, "\"settlementStatus\":\"PARTIALLY_PAID\"");
+		assertThat(customerStream.getResponse().getContentAsString()).contains("event:payment.changed", orderId);
+		assertThat(otherCustomerStream.getResponse().getContentAsString()).doesNotContain(orderId);
+	}
+
+	@Test
 	void aReconnectWithLastEventIdGetsWhatItMissed() throws Exception {
 		Session manager = staffAt(this.branch, "MANAGER");
 		String first = placeOrder(this.customer, this.branch, 1);
