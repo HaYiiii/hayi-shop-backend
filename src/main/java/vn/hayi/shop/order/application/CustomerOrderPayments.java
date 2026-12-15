@@ -3,6 +3,7 @@ package vn.hayi.shop.order.application;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import vn.hayi.shop.customer.api.CustomerProfiles;
@@ -47,6 +48,18 @@ public class CustomerOrderPayments {
 	@Transactional
 	public QrTransfer requestQr(UUID userId, UUID orderId) {
 		return this.payments.requestQr(own(userId, orderId).getId());
+	}
+
+	/**
+	 * "Đã chuyển" (API 05 §2). {@code READ_COMMITTED}: once the Payment lock is granted, a second report must see the
+	 * transaction the first one committed. Under an idempotency key it joins that transaction, which the controller
+	 * opens with the same isolation.
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public OrderPayment reportTransferred(UUID userId, UUID orderId, UUID transactionId, UUID evidenceObjectId) {
+		Order order = own(userId, orderId);
+		return new OrderPayment(order.getOrderCode(),
+				this.payments.reportTransferred(order.getId(), transactionId, evidenceObjectId, userId));
 	}
 
 	@Transactional(readOnly = true)

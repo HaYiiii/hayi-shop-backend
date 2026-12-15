@@ -24,7 +24,12 @@ import vn.hayi.shop.payment.domain.QrReceiver;
 import vn.hayi.shop.payment.domain.VietQrBank;
 import vn.hayi.shop.payment.domain.VietQrPayload;
 import vn.hayi.shop.payment.infrastructure.QrCodePng;
+import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.DomainException;
+import vn.hayi.shop.shared.error.RuleViolationsException;
+import vn.hayi.shop.shared.error.RuleViolationsException.Violation;
+import vn.hayi.shop.storage.api.StoredObjectInfo;
+import vn.hayi.shop.storage.api.StoredObjects;
 
 /**
  * The Customer's Payment and its VietQR transfers (API 05 §1–§2, BE #159). The QR pays into the Branch's receiver as
@@ -46,15 +51,18 @@ class CustomerPaymentService implements CustomerPayments {
 
 	private final PaymentMethodConfigService configs;
 
+	private final StoredObjects storedObjects;
+
 	private final Clock clock;
 
 	private final RandomGenerator random = new SecureRandom();
 
 	CustomerPaymentService(PaymentRepository payments, PaymentTransactionRepository transactions,
-			PaymentMethodConfigService configs, Clock clock) {
+			PaymentMethodConfigService configs, StoredObjects storedObjects, Clock clock) {
 		this.payments = payments;
 		this.transactions = transactions;
 		this.configs = configs;
+		this.storedObjects = storedObjects;
 		this.clock = clock;
 	}
 
@@ -111,6 +119,43 @@ class CustomerPaymentService implements CustomerPayments {
 		PaymentTransaction created = this.transactions.save(PaymentTransaction.qr(payment.getId(), newCode(), amount,
 				now.plus(Duration.ofMinutes(rules.transactionTtlMinutes())), now));
 		return transfer(true, created, receiver);
+	}
+
+	/** Runs {@code READ_COMMITTED} in the caller's transaction, as {@link #requestQr}. */
+	@Override
+	@Transactional
+	public PaymentDetail reportTransferred(UUID orderId, UUID transactionId, UUID evidenceObjectId, UUID userId) {
+		Instant now = this.clock.instant();
+		Payment payment = this.payments.lockByOrderId(orderId)
+			.orElseThrow(() -> new IllegalStateException("Order " + orderId + " has no Payment"));
+		PaymentTransaction transaction = this.transactions.findByIdAndPaymentId(transactionId, payment.getId())
+			.filter(found -> found.getMethod() == PaymentMethod.MANUAL_QR_TRANSFER)
+			.orElseThrow(() -> new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_NOT_FOUND,
+					"No QR transaction " + transactionId + " of Order " + orderId));
+		if (evidenceObjectId != null) {
+			requireOwnEvidence(evidenceObjectId, userId);
+		}
+		boolean paymentChanged = payment.transferReported(now);
+		if (transaction.reportTransferred(evidenceObjectId, now)) {
+			this.transactions.save(transaction);
+		}
+		if (paymentChanged) {
+			this.payments.save(payment);
+		}
+		return ofOrder(orderId);
+	}
+
+	/** Unknown, someone else's, not evidence, or not {@code ACTIVE}: one answer, so nothing leaks. */
+	private void requireOwnEvidence(UUID evidenceObjectId, UUID userId) {
+		boolean usable = this.storedObjects.find(evidenceObjectId)
+			.filter(info -> userId.equals(info.uploadedByUserId()))
+			.filter(info -> info.purpose() == StoredObjectInfo.Purpose.PAYMENT_EVIDENCE)
+			.filter(StoredObjectInfo::isActive)
+			.isPresent();
+		if (!usable) {
+			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED,
+					List.of(new Violation("evidenceObjectId", "NOT_USABLE")));
+		}
 	}
 
 	@Override

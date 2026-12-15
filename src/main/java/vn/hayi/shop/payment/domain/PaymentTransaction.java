@@ -15,6 +15,7 @@ import jakarta.persistence.Transient;
 
 import org.springframework.data.domain.Persistable;
 
+import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.shared.id.UuidV7;
 
 /**
@@ -44,6 +45,9 @@ public class PaymentTransaction implements Persistable<UUID> {
 
 	@Enumerated(EnumType.STRING)
 	private TransactionStatus status;
+
+	/** The Customer's transfer screenshot or receipt ({@code sto_stored_object}, {@code PRIVATE}). */
+	private UUID evidenceObjectId;
 
 	private Instant customerReportedAt;
 
@@ -82,6 +86,34 @@ public class PaymentTransaction implements Persistable<UUID> {
 	/** Still waiting for the Customer's transfer and not yet expired. */
 	public boolean isOpenAt(Instant now) {
 		return this.status == TransactionStatus.CREATED && this.expiresAt != null && now.isBefore(this.expiresAt);
+	}
+
+	/**
+	 * The Customer says they transferred (Payment §9.7): {@code CUSTOMER_REPORTED}, never a payment by itself; Staff
+	 * verify it. Reporting again changes nothing, except that evidence sent later is attached when there was none.
+	 * @param evidenceObjectId already checked by the caller (the Customer's own {@code ACTIVE} evidence), or
+	 * {@code null}
+	 * @return whether anything changed
+	 * @throws DomainException {@code PAYMENT_TRANSACTION_INVALID_STATE} when it is not open (expired, failed…)
+	 */
+	public boolean reportTransferred(UUID evidenceObjectId, Instant now) {
+		if (this.status == TransactionStatus.CUSTOMER_REPORTED) {
+			if (this.evidenceObjectId == null && evidenceObjectId != null) {
+				this.evidenceObjectId = evidenceObjectId;
+				this.updatedAt = now;
+				return true;
+			}
+			return false;
+		}
+		if (!isOpenAt(now)) {
+			throw new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_INVALID_STATE,
+					"Transaction " + this.id + " is " + this.status + ", expiring " + this.expiresAt);
+		}
+		this.status = TransactionStatus.CUSTOMER_REPORTED;
+		this.customerReportedAt = now;
+		this.evidenceObjectId = evidenceObjectId;
+		this.updatedAt = now;
+		return true;
 	}
 
 	/** A {@code CREATED} transaction past {@code expiresAt} becomes {@code EXPIRED} (API 05 §4, Payment Expiry). */
@@ -132,6 +164,10 @@ public class PaymentTransaction implements Persistable<UUID> {
 
 	public Instant getCustomerReportedAt() {
 		return this.customerReportedAt;
+	}
+
+	public UUID getEvidenceObjectId() {
+		return this.evidenceObjectId;
 	}
 
 	public Instant getVerifiedAt() {

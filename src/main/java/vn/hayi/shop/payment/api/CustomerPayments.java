@@ -32,6 +32,15 @@ public interface CustomerPayments {
 	 */
 	byte[] qrImage(UUID orderId, UUID transactionId);
 
+	/**
+	 * "Đã chuyển" (API 05 §2, Payment §9.7): the transaction becomes {@code CUSTOMER_REPORTED} and the Payment waits
+	 * for Staff ({@code PENDING_VERIFICATION}); nothing is paid. Again → no change. Answers the Payment.
+	 * @param evidenceObjectId optional; must be {@code userId}'s own {@code ACTIVE} {@code PAYMENT_EVIDENCE}
+	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_TRANSACTION_NOT_FOUND},
+	 * {@code PAYMENT_TRANSACTION_INVALID_STATE}; {@code VALIDATION_FAILED} for evidence that cannot be used
+	 */
+	PaymentDetail reportTransferred(UUID orderId, UUID transactionId, UUID evidenceObjectId, UUID userId);
+
 	/** API 05 §1. */
 	record PaymentDetail(UUID paymentId, String method, String prepaymentRequirement, long payableAmount,
 			long requiredPrepaymentAmount, long paidAmount, long refundedAmount, long verifiedNetPaidAmount,

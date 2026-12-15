@@ -882,6 +882,56 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /orders/{orderId}/payment/qr-transactions/{transactionId}/report-transferred:
+    parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: transactionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Payments]
+      operationId: reportQrTransferred
+      summary: Tell the shop the transfer was made ("đã chuyển")
+      description: |
+        API 05 §2 "Báo đã chuyển", Payment §9.7. An open QR transaction (`CREATED`, before `expiresAt`) becomes
+        `CUSTOMER_REPORTED` and the Payment waits for Staff: `workflowState = PENDING_VERIFICATION` (a Payment already
+        `REVIEW_REQUIRED` stays so). **Nothing is paid** until Staff verify it; until then no new QR is issued
+        (`409`). Reporting again changes nothing, except that `evidenceObjectId` sent later is attached when there was
+        none. Answers the Payment. `evidenceObjectId` is optional: the caller's own `ACTIVE` `PAYMENT_EVIDENCE`
+        upload (`POST /uploads`); unknown, someone else's, another purpose or not `ACTIVE` →
+        `400 VALIDATION_FAILED` on `evidenceObjectId` (`NOT_USABLE`). An expired or closed transaction →
+        `409 PAYMENT_TRANSACTION_INVALID_STATE` (ask for a new QR). Requires `X-CSRF-Token`; `Idempotency-Key`
+        optional (API README §7).
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportTransferredRequest' }
+      responses:
+        '200':
+          description: The Payment, now waiting for Staff.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomerPayment' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: '`ORDER_NOT_FOUND` or `PAYMENT_TRANSACTION_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`PAYMENT_TRANSACTION_INVALID_STATE`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /uploads:
     post:
       tags: [Uploads]
@@ -1592,6 +1642,13 @@ components:
         transferContent: { type: string, description: The text to transfer with; equals `transactionCode`. }
         qrPayload: { type: string, description: 'VietQR (NAPAS) payload, CRC included; built by the server.' }
         qrImageUrl: { type: string, description: 'Relative path of the PNG, under `/api/customer/v1` (Decision AU1).' }
+    ReportTransferredRequest:
+      type: object
+      properties:
+        evidenceObjectId:
+          type: [string, 'null']
+          format: uuid
+          description: The caller's own `ACTIVE` `PAYMENT_EVIDENCE` upload (transfer screenshot or receipt).
     UploadIntentRequest:
       type: object
       required: [purpose, fileName, contentType, sizeBytes, checksumSha256]
