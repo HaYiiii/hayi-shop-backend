@@ -109,6 +109,15 @@ class PaymentMethodRulesTest {
 	}
 
 	@Test
+	void receiverBankMustBeOnTheVietQrList() {
+		PaymentMethodRules rules = new PaymentMethodRules(true, PrepaymentRequirement.FULL_PREPAYMENT_REQUIRED, null,
+				15, 60, 30, new QrReceiver("XYZBANK", "0123456789", "NGUYEN VAN A"));
+
+		assertThat(violations(rules, PaymentMethod.MANUAL_QR_TRANSFER))
+			.containsExactly(new Violation("qrReceiver.bankCode", "NOT_SUPPORTED"));
+	}
+
+	@Test
 	void payAtStoreHasNothingToPrepay() {
 		PaymentMethodRules rules = new PaymentMethodRules(true, PrepaymentRequirement.PARTIAL_PREPAYMENT_REQUIRED,
 				new Deposit(DepositType.FIXED, 10_000), null, null, null, RECEIVER);

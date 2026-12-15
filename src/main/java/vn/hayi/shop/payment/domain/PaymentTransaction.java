@@ -1,0 +1,145 @@
+package vn.hayi.shop.payment.domain;
+
+import java.time.Instant;
+import java.util.UUID;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
+
+import org.springframework.data.domain.Persistable;
+
+import vn.hayi.shop.shared.id.UuidV7;
+
+/**
+ * One attempt to pay a Payment (Payment §9.4, ERD 09 {@code pay_payment_transaction}). A QR transaction carries the
+ * unique {@code transactionCode} the Customer transfers with, and expires on its own clock, apart from the Payment's
+ * {@code paymentDueAt} (§9.8). Changed only while its Payment is locked, so it has no version of its own.
+ */
+@Entity
+@Table(name = "pay_payment_transaction")
+public class PaymentTransaction implements Persistable<UUID> {
+
+	@Id
+	private UUID id;
+
+	@Column(updatable = false)
+	private UUID paymentId;
+
+	@Column(updatable = false)
+	private String transactionCode;
+
+	@Enumerated(EnumType.STRING)
+	@Column(updatable = false)
+	private PaymentMethod method;
+
+	@Column(updatable = false)
+	private long amount;
+
+	@Enumerated(EnumType.STRING)
+	private TransactionStatus status;
+
+	private Instant customerReportedAt;
+
+	private Instant verifiedAt;
+
+	@Column(updatable = false)
+	private Instant expiresAt;
+
+	@Column(updatable = false)
+	private Instant createdAt;
+
+	private Instant updatedAt;
+
+	@Transient
+	private boolean isNew;
+
+	protected PaymentTransaction() {
+	}
+
+	/** A new QR transfer of {@code amount} with {@code code} as transfer content, valid until {@code expiresAt}. */
+	public static PaymentTransaction qr(UUID paymentId, String code, long amount, Instant expiresAt, Instant now) {
+		PaymentTransaction transaction = new PaymentTransaction();
+		transaction.id = UuidV7.generate();
+		transaction.paymentId = paymentId;
+		transaction.transactionCode = code;
+		transaction.method = PaymentMethod.MANUAL_QR_TRANSFER;
+		transaction.amount = amount;
+		transaction.status = TransactionStatus.CREATED;
+		transaction.expiresAt = expiresAt;
+		transaction.createdAt = now;
+		transaction.updatedAt = now;
+		transaction.isNew = true;
+		return transaction;
+	}
+
+	/** Still waiting for the Customer's transfer and not yet expired. */
+	public boolean isOpenAt(Instant now) {
+		return this.status == TransactionStatus.CREATED && this.expiresAt != null && now.isBefore(this.expiresAt);
+	}
+
+	/** A {@code CREATED} transaction past {@code expiresAt} becomes {@code EXPIRED} (API 05 §4, Payment Expiry). */
+	public boolean expireIfLapsed(Instant now) {
+		if (this.status != TransactionStatus.CREATED || this.expiresAt == null || now.isBefore(this.expiresAt)) {
+			return false;
+		}
+		this.status = TransactionStatus.EXPIRED;
+		this.updatedAt = now;
+		return true;
+	}
+
+	@Override
+	public UUID getId() {
+		return this.id;
+	}
+
+	@Override
+	public boolean isNew() {
+		return this.isNew;
+	}
+
+	@PostPersist
+	@PostLoad
+	void markNotNew() {
+		this.isNew = false;
+	}
+
+	public UUID getPaymentId() {
+		return this.paymentId;
+	}
+
+	public String getTransactionCode() {
+		return this.transactionCode;
+	}
+
+	public PaymentMethod getMethod() {
+		return this.method;
+	}
+
+	public long getAmount() {
+		return this.amount;
+	}
+
+	public TransactionStatus getStatus() {
+		return this.status;
+	}
+
+	public Instant getCustomerReportedAt() {
+		return this.customerReportedAt;
+	}
+
+	public Instant getVerifiedAt() {
+		return this.verifiedAt;
+	}
+
+	public Instant getExpiresAt() {
+		return this.expiresAt;
+	}
+
+}

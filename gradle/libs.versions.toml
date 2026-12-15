@@ -9,6 +9,7 @@ shedlock = "7.10.1"
 openapi-generator = "7.26.0"
 bouncycastle = "1.86"
 awssdk = "2.57.8"
+zxing = "3.5.3"
 
 [libraries]
 spring-modulith-bom = { module = "org.springframework.modulith:spring-modulith-bom", version.ref = "spring-modulith" }
@@ -20,6 +21,8 @@ shedlock-jdbc = { module = "net.javacrumbs.shedlock:shedlock-provider-jdbc-templ
 bouncycastle-prov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
 # S3-compatible object storage: SeaweedFS locally, managed S3 in production (Decision H5, G8, AF4)
 awssdk-bom = { module = "software.amazon.awssdk:bom", version.ref = "awssdk" }
+# QR code image of a VietQR payload (API 05 §2, BE #159); core only, the PNG is drawn with ImageIO
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 
 [plugins]
 spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }

@@ -5,6 +5,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import jakarta.persistence.LockModeType;
+
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 
@@ -13,6 +16,11 @@ public interface PaymentRepository extends Repository<Payment, UUID> {
 	Payment save(Payment payment);
 
 	Optional<Payment> findByOrderId(UUID orderId);
+
+	/** The Payment, write-locked until the transaction ends: commands on its transactions run one at a time. */
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@Query("select p from Payment p where p.orderId = :orderId")
+	Optional<Payment> lockByOrderId(UUID orderId);
 
 	List<Payment> findByOrderIdIn(Collection<UUID> orderIds);
 

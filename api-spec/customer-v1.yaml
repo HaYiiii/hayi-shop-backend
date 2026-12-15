@@ -21,6 +21,8 @@ tags:
     description: The signed-in Customer's orders (API 03 §3, API 04 §2)
   - name: Realtime
     description: Server-Sent Events (API 15 §4, Decision G9)
+  - name: Payments
+    description: The Payment of the caller's own Orders and paying it by VietQR transfer (API 05 §1–§2, Payment §9.7)
 security:
   - accessCookie: []
 paths:
@@ -749,6 +751,135 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '412': { $ref: '#/components/responses/VersionConflict' }
+  /orders/{orderId}/payment:
+    parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Payments]
+      operationId: getMyOrderPayment
+      summary: The Payment of one of the caller's Orders
+      description: |
+        The Payment representation of API 05 §1 with its transactions, oldest first. Another Customer's Order, or an
+        unknown id → `404 ORDER_NOT_FOUND` (API README §3.2). Refunds come with S8 (Decision G6): `refunds` is empty
+        until then.
+      responses:
+        '200':
+          description: The Payment.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomerPayment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: '`ORDER_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /orders/{orderId}/payment/qr-transactions:
+    parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Payments]
+      operationId: createQrTransaction
+      summary: Get a VietQR code to pay one of the caller's Orders
+      description: |
+        API 05 §2 "Tạo QR". A transaction still valid (`CREATED`, before `expiresAt`) is answered again with `200`;
+        otherwise a new one is created (`201`) and the lapsed ones become `EXPIRED`. `amount` = what is still missing
+        of `requiredPrepaymentAmount`, or the whole outstanding when the prepayment is met (or none is required).
+        `expiresAt` = now + the Branch's `transactionTtlMinutes`. `transactionCode` is unique and is the transfer
+        content Staff reconcile by. `qrPayload` is a VietQR (NAPAS) string built by the server from the Branch's
+        `qrReceiver` (bank BIN by `bankCode`), the amount and `transferContent`, with its CRC; `qrImageUrl` is a
+        relative path the browser loads through the same-origin `/api/*` (Decision AU1).
+        Refused: an Order not paid by `MANUAL_QR_TRANSFER`, or a Branch whose receiver is missing or at a bank not in
+        the VietQR list → `422 PAYMENT_METHOD_NOT_AVAILABLE`; a Payment `CANCELLED` or refunded, in
+        `REVIEW_REQUIRED`, or past `paymentDueAt` with the prepayment still missing → `409
+        PAYMENT_TRANSACTION_INVALID_STATE` (Decision BD2: a valid transaction is not answered either); nothing left to
+        pay → `409 PAYMENT_ALREADY_SETTLED`. Another Customer's Order → `404 ORDER_NOT_FOUND`. Requires
+        `X-CSRF-Token` and `Idempotency-Key`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      responses:
+        '200':
+          description: The transaction still valid.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/QrTransaction' }
+        '201':
+          description: A new transaction.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/QrTransaction' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`ORDER_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`PAYMENT_TRANSACTION_INVALID_STATE`, `PAYMENT_ALREADY_SETTLED`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS` (with `Retry-After`)'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          description: '`PAYMENT_METHOD_NOT_AVAILABLE`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '428':
+          description: '`IDEMPOTENCY_KEY_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /orders/{orderId}/payment/qr-transactions/{transactionId}/qr.png:
+    parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: transactionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Payments]
+      operationId: getQrTransactionImage
+      summary: The QR code of a transaction as a PNG
+      description: |
+        The `qrPayload` of the transaction drawn as a QR code (Decision AU1: loaded through the same-origin `/api/*`,
+        so the Customer cookie goes with it). `Cache-Control: no-cache, private`. Only an open transaction (`CREATED`,
+        before `expiresAt`) is drawn; an expired or closed one → `409 PAYMENT_TRANSACTION_INVALID_STATE` (ask for a
+        new QR). Another Customer's Order, or a transaction of another Order → `404 ORDER_NOT_FOUND` /
+        `PAYMENT_TRANSACTION_NOT_FOUND`.
+      responses:
+        '200':
+          description: The QR code.
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: '`ORDER_NOT_FOUND` or `PAYMENT_TRANSACTION_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`PAYMENT_TRANSACTION_INVALID_STATE` (the transaction expired or is closed)'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          description: '`PAYMENT_METHOD_NOT_AVAILABLE` (the Branch receiver was removed)'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
 components:
   securitySchemes:
     accessCookie:
@@ -1332,6 +1463,73 @@ components:
     SettlementStatus:
       type: string
       enum: [UNPAID, PARTIALLY_PAID, PAID, PARTIALLY_REFUNDED, REFUNDED, CANCELLED]
+    CustomerPayment:
+      type: object
+      description: |
+        API 05 §1. `verifiedNetPaidAmount` = paid − refunded; `outstandingAmount` = payable − that, never below 0.
+        `requiredPrepaymentAmount` was fixed when the Order was placed (Decision BE1).
+      required: [paymentId, orderId, orderCode, method, prepaymentRequirement, payableAmount, requiredPrepaymentAmount,
+        paidAmount, refundedAmount, verifiedNetPaidAmount, outstandingAmount, settlementStatus, workflowState,
+        paymentDueAt, transactions, refunds, version]
+      properties:
+        paymentId: { type: string, format: uuid }
+        orderId: { type: string, format: uuid }
+        orderCode: { type: string }
+        method: { type: string, enum: [PAY_AT_STORE, MANUAL_QR_TRANSFER] }
+        prepaymentRequirement: { type: string, enum: [NOT_REQUIRED, FULL_PREPAYMENT_REQUIRED, PARTIAL_PREPAYMENT_REQUIRED] }
+        payableAmount: { type: integer, format: int64 }
+        requiredPrepaymentAmount: { type: integer, format: int64 }
+        paidAmount: { type: integer, format: int64 }
+        refundedAmount: { type: integer, format: int64 }
+        verifiedNetPaidAmount: { type: integer, format: int64 }
+        outstandingAmount: { type: integer, format: int64 }
+        settlementStatus: { $ref: '#/components/schemas/SettlementStatus' }
+        workflowState: { type: string, enum: [NONE, PENDING_VERIFICATION, REVIEW_REQUIRED] }
+        paymentDueAt: { type: [string, 'null'], format: date-time, description: '`null` for `PAY_AT_STORE`.' }
+        transactions:
+          type: array
+          items: { $ref: '#/components/schemas/PaymentTransaction' }
+        refunds:
+          type: array
+          description: Refunds of the Payment (S8, Decision G6); always empty for now.
+          maxItems: 0
+          items: { type: object }
+        version: { type: integer, format: int64 }
+    PaymentTransaction:
+      type: object
+      required: [transactionId, transactionCode, method, amount, status, customerReportedAt, verifiedAt, expiresAt]
+      properties:
+        transactionId: { type: string, format: uuid }
+        transactionCode: { type: string }
+        method: { type: string, enum: [PAY_AT_STORE, MANUAL_QR_TRANSFER] }
+        amount: { type: integer, format: int64 }
+        status:
+          type: string
+          enum: [CREATED, PENDING, CUSTOMER_REPORTED, PROCESSING, SUCCEEDED, FAILED, EXPIRED, CANCELLED, REVERSED]
+        customerReportedAt: { type: [string, 'null'], format: date-time }
+        verifiedAt: { type: [string, 'null'], format: date-time }
+        expiresAt: { type: [string, 'null'], format: date-time }
+    QrTransaction:
+      type: object
+      description: API 05 §2 "Tạo QR — response".
+      required: [transactionId, transactionCode, amount, expiresAt, receiver, transferContent, qrPayload, qrImageUrl]
+      properties:
+        transactionId: { type: string, format: uuid }
+        transactionCode: { type: string, description: '`HYPAY` + 8 random base32 characters, unique.' }
+        amount: { type: integer, format: int64 }
+        expiresAt: { type: string, format: date-time }
+        receiver: { $ref: '#/components/schemas/QrReceiverInfo' }
+        transferContent: { type: string, description: The text to transfer with; equals `transactionCode`. }
+        qrPayload: { type: string, description: 'VietQR (NAPAS) payload, CRC included; built by the server.' }
+        qrImageUrl: { type: string, description: 'Relative path of the PNG, under `/api/customer/v1` (Decision AU1).' }
+    QrReceiverInfo:
+      type: object
+      required: [bankCode, bankName, accountNo, accountName]
+      properties:
+        bankCode: { type: string, description: 'VietQR short code, e.g. `VCB`.' }
+        bankName: { type: string }
+        accountNo: { type: string }
+        accountName: { type: string }
     OrderSummary:
       type: object
       required: [orderId, orderCode, branchName, status, requestedDate, slotStart, grandTotal, itemCount,

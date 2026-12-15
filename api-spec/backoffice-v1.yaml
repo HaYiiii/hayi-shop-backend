@@ -4954,7 +4954,14 @@ components:
       description: The bank account a `MANUAL_QR_TRANSFER` pays into.
       required: [bankCode, accountNo, accountName]
       properties:
-        bankCode: { type: string, minLength: 1, maxLength: 16 }
+        bankCode:
+          type: string
+          minLength: 1
+          maxLength: 16
+          description: |
+            VietQR short code, one of `VCB`, `BIDV`, `ICB`, `TCB`, `MB`, `ACB`, `VPB`, `TPB`, `STB`, `VIB` (the
+            Backoffice list, FE #121); another → `422 PAYMENT_CONFIG_INVALID` with `qrReceiver.bankCode`
+            `NOT_SUPPORTED` (BE #159).
         accountNo: { type: string, pattern: '^[0-9]{1,19}$' }
         accountName: { type: string, minLength: 1, maxLength: 70 }
     PaymentMethodConfigInput:

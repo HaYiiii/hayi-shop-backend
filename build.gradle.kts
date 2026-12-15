@@ -41,6 +41,7 @@ dependencies {
 	implementation(libs.shedlock.spring)
 	implementation(libs.shedlock.jdbc)
 	implementation(libs.bouncycastle.prov)
+	implementation(libs.zxing.core)
 	implementation("com.github.ben-manes.caffeine:caffeine") // version from the Boot BOM
 	implementation(platform(libs.awssdk.bom))
 	implementation("software.amazon.awssdk:s3") { // S3Client + S3Presigner (Decision AF4)
