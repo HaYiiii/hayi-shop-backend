@@ -141,9 +141,7 @@ public class Payment {
 		}
 		if (this.settlementStatus == SettlementStatus.CANCELLED
 				|| this.settlementStatus == SettlementStatus.PARTIALLY_REFUNDED
-				|| this.settlementStatus == SettlementStatus.REFUNDED || REVIEW_REQUIRED.equals(this.workflowState)
-				|| PENDING_VERIFICATION.equals(this.workflowState)) {
-			// In review (BD2) or waiting for Staff to verify a reported transfer (BE #160): no new QR.
+				|| this.settlementStatus == SettlementStatus.REFUNDED || REVIEW_REQUIRED.equals(this.workflowState)) {
 			throw invalidState(this.settlementStatus + " / " + this.workflowState);
 		}
 		long missing = this.requiredPrepaymentAmount - (this.paidAmount - this.refundedAmount);

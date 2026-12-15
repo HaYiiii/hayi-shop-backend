@@ -57,3 +57,13 @@ Quy tắc: module khác chỉ được dùng package `<context>.api`. `Modularit
 
 MinIO không còn phát hành image → dùng **SeaweedFS** (S3-compatible). Credential trong
 `docker/seaweedfs/s3.json` chỉ dành cho dev.
+
+Hai bucket (Storage §18.7, Decision BG1):
+
+| Bucket | Biến môi trường (mặc định) | Dùng cho | Đọc ẩn danh |
+|---|---|---|---|
+| public | `HAYI_STORAGE_PUBLIC_BUCKET` (`hayi-public`) | ảnh sản phẩm, danh mục | có |
+| private | `HAYI_STORAGE_PRIVATE_BUCKET` (`hayi-private`) | chứng từ thanh toán (`PAYMENT_EVIDENCE`) | **không bao giờ** |
+
+Local/test tự tạo bucket (`hayi.storage.create-bucket`). Môi trường khác: tạo sẵn bucket private, không cấp quyền
+đọc ẩn danh, rồi đặt `HAYI_STORAGE_PRIVATE_BUCKET`.

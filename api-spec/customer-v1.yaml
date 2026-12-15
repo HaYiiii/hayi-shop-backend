@@ -799,7 +799,8 @@ paths:
         relative path the browser loads through the same-origin `/api/*` (Decision AU1).
         Refused: an Order not paid by `MANUAL_QR_TRANSFER`, or a Branch whose receiver is missing or at a bank not in
         the VietQR list → `422 PAYMENT_METHOD_NOT_AVAILABLE`; a Payment `CANCELLED` or refunded, in
-        `REVIEW_REQUIRED`, or past `paymentDueAt` with the prepayment still missing → `409
+        `REVIEW_REQUIRED`, with a `CUSTOMER_REPORTED` transaction waiting for Staff (Decision BG7), or past
+        `paymentDueAt` with the prepayment still missing → `409
         PAYMENT_TRANSACTION_INVALID_STATE` (Decision BD2: a valid transaction is not answered either); nothing left to
         pay → `409 PAYMENT_ALREADY_SETTLED`. Another Customer's Order → `404 ORDER_NOT_FOUND`. Requires
         `X-CSRF-Token` and `Idempotency-Key`.

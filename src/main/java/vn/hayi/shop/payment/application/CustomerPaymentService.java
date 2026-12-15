@@ -21,6 +21,7 @@ import vn.hayi.shop.payment.domain.PaymentRepository;
 import vn.hayi.shop.payment.domain.PaymentTransaction;
 import vn.hayi.shop.payment.domain.PaymentTransactionRepository;
 import vn.hayi.shop.payment.domain.QrReceiver;
+import vn.hayi.shop.payment.domain.TransactionStatus;
 import vn.hayi.shop.payment.domain.VietQrBank;
 import vn.hayi.shop.payment.domain.VietQrPayload;
 import vn.hayi.shop.payment.infrastructure.QrCodePng;
@@ -101,6 +102,11 @@ class CustomerPaymentService implements CustomerPayments {
 		Receiver receiver = receiver(rules.qrReceiver(), payment);
 		List<PaymentTransaction> existing = this.transactions
 			.findByPaymentIdOrderByCreatedAtAscIdAsc(payment.getId());
+		// A reported transfer waits for Staff: no new QR until they verify it (Decision BG7).
+		if (existing.stream().anyMatch(transaction -> transaction.getStatus() == TransactionStatus.CUSTOMER_REPORTED)) {
+			throw new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_INVALID_STATE,
+					"Payment " + payment.getId() + " has a reported transfer waiting for Staff");
+		}
 		Optional<PaymentTransaction> open = existing.stream()
 			.filter(transaction -> transaction.isOpenAt(now))
 			.reduce((first, second) -> second);

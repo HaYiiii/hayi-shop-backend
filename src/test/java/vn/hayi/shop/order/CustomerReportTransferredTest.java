@@ -95,6 +95,21 @@ class CustomerReportTransferredTest extends CustomerOrderTestSupport {
 	}
 
 	@Test
+	void aPaymentInReviewStaysInReviewWhenReported() throws Exception {
+		Qr qr = openQr();
+		this.jdbc.sql("UPDATE pay_payment SET workflow_state = 'REVIEW_REQUIRED' WHERE order_id = UUID_TO_BIN(?)")
+			.param(qr.orderId())
+			.update();
+
+		MockHttpServletResponse reported = report(this.customer, qr, null, null);
+
+		assertThat(reported.getStatus()).as(reported.getContentAsString()).isEqualTo(200);
+		assertThat(JsonPath.<String>read(reported.getContentAsString(), "$.workflowState")).isEqualTo("REVIEW_REQUIRED");
+		assertThat(row("SELECT status FROM pay_payment_transaction WHERE id = UUID_TO_BIN(?)", qr.transactionId()))
+			.containsEntry("status", "CUSTOMER_REPORTED");
+	}
+
+	@Test
 	void anExpiredQrCannotBeReported() throws Exception {
 		Qr qr = openQr();
 		this.jdbc.sql("UPDATE pay_payment_transaction SET expires_at = ? WHERE id = UUID_TO_BIN(?)")
