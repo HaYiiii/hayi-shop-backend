@@ -17,15 +17,17 @@ public interface CustomerPayments {
 	PaymentDetail ofOrder(UUID orderId);
 
 	/**
-	 * The QR transaction still open for the Order's Payment, or a new one for what is due now (API 05 §2).
+	 * The QR transaction still open for the Order's Payment, or a new one for what is due now (API 05 §2). The
+	 * caller's transaction must be {@code READ_COMMITTED} so concurrent requests open one transaction.
 	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_METHOD_NOT_AVAILABLE},
 	 * {@code PAYMENT_TRANSACTION_INVALID_STATE}, {@code PAYMENT_ALREADY_SETTLED}
 	 */
 	QrTransfer requestQr(UUID orderId);
 
 	/**
-	 * The QR code of one of the Order's transactions, as a PNG.
+	 * The QR code of one of the Order's transactions, as a PNG; only while it is open ({@code CREATED}, not expired).
 	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_TRANSACTION_NOT_FOUND},
+	 * {@code PAYMENT_TRANSACTION_INVALID_STATE} when it is no longer open,
 	 * {@code PAYMENT_METHOD_NOT_AVAILABLE} when the Branch has no usable receiver any more
 	 */
 	byte[] qrImage(UUID orderId, UUID transactionId);

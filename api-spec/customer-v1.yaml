@@ -854,8 +854,10 @@ paths:
       summary: The QR code of a transaction as a PNG
       description: |
         The `qrPayload` of the transaction drawn as a QR code (Decision AU1: loaded through the same-origin `/api/*`,
-        so the Customer cookie goes with it). `Cache-Control: no-cache, private`. Another Customer's Order, or a
-        transaction of another Order → `404 ORDER_NOT_FOUND` / `PAYMENT_TRANSACTION_NOT_FOUND`.
+        so the Customer cookie goes with it). `Cache-Control: no-cache, private`. Only an open transaction (`CREATED`,
+        before `expiresAt`) is drawn; an expired or closed one → `409 PAYMENT_TRANSACTION_INVALID_STATE` (ask for a
+        new QR). Another Customer's Order, or a transaction of another Order → `404 ORDER_NOT_FOUND` /
+        `PAYMENT_TRANSACTION_NOT_FOUND`.
       responses:
         '200':
           description: The QR code.
@@ -865,6 +867,11 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404':
           description: '`ORDER_NOT_FOUND` or `PAYMENT_TRANSACTION_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`PAYMENT_TRANSACTION_INVALID_STATE` (the transaction expired or is closed)'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }

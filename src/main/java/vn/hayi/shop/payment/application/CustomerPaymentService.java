@@ -76,6 +76,10 @@ class CustomerPaymentService implements CustomerPayments {
 				payment.getVersion());
 	}
 
+	/**
+	 * Runs in the caller's transaction, which must be {@code READ_COMMITTED}: after waiting for the Payment lock, the
+	 * transactions read must include the one another request just committed.
+	 */
 	@Override
 	@Transactional
 	public QrTransfer requestQr(UUID orderId) {
@@ -118,6 +122,11 @@ class CustomerPaymentService implements CustomerPayments {
 			.filter(found -> found.getMethod() == PaymentMethod.MANUAL_QR_TRANSFER)
 			.orElseThrow(() -> new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_NOT_FOUND,
 					"No QR transaction " + transactionId + " of Order " + orderId));
+		if (!transaction.isOpenAt(this.clock.instant())) {
+			// An expired or closed QR is never shown again: it would pay into today's receiver (Decision BF4).
+			throw new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_INVALID_STATE,
+					"QR transaction " + transactionId + " is " + transaction.getStatus() + " or past its expiry");
+		}
 		Receiver receiver = receiver(this.configs.rulesInForce(payment.getBranchId())
 			.get(PaymentMethod.MANUAL_QR_TRANSFER)
 			.qrReceiver(), payment);

@@ -8,8 +8,14 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import javax.imageio.ImageIO;
 
@@ -159,6 +165,48 @@ class CustomerQrPaymentTest extends CustomerOrderTestSupport {
 		assertThat(image.getContentType()).isEqualTo(MediaType.IMAGE_PNG_VALUE);
 		assertThat(image.getHeader("Cache-Control")).isEqualTo("no-cache, private");
 		assertThat(decode(image.getContentAsByteArray())).isEqualTo(JsonPath.read(qr, "$.qrPayload"));
+	}
+
+	@Test
+	void anExpiredQrIsNotDrawnAgain() throws Exception {
+		PaymentConfigFixtures.offerQr(this.jdbc, this.branch, "FULL_PREPAYMENT_REQUIRED", null, null);
+		this.jdbc.sql("UPDATE pay_payment_method_config SET transaction_ttl_minutes = 5 WHERE branch_id = UUID_TO_BIN(?)")
+			.params(this.branch.toString())
+			.update();
+		String orderId = placeQrOrder();
+		this.clock.freeze();
+		String qr = requestQr(orderId, UUID.randomUUID()).getContentAsString();
+
+		this.clock.advance(Duration.ofMinutes(6));
+
+		assertProblem(perform(this.customer, get(JsonPath.<String>read(qr, "$.qrImageUrl"))), 409,
+				"PAYMENT_TRANSACTION_INVALID_STATE");
+	}
+
+	@Test
+	void concurrentRequestsWithDifferentKeysOpenOneTransaction() throws Exception {
+		PaymentConfigFixtures.offerQr(this.jdbc, this.branch, "FULL_PREPAYMENT_REQUIRED", null, null);
+		String orderId = placeQrOrder();
+		int threads = 6;
+		CountDownLatch start = new CountDownLatch(1);
+		List<MockHttpServletResponse> responses = new ArrayList<>();
+		try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+			List<Future<MockHttpServletResponse>> results = new ArrayList<>();
+			for (int i = 0; i < threads; i++) {
+				results.add(pool.submit(() -> {
+					start.await();
+					return requestQr(orderId, UUID.randomUUID());
+				}));
+			}
+			start.countDown();
+			for (Future<MockHttpServletResponse> result : results) {
+				responses.add(result.get(60, TimeUnit.SECONDS));
+			}
+		}
+
+		assertThat(responses).extracting(MockHttpServletResponse::getStatus).containsOnly(200, 201)
+			.containsOnlyOnce(201);
+		assertThat(transactions(orderId)).isEqualTo(1);
 	}
 
 	@Test

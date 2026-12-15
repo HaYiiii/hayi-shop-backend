@@ -12,6 +12,7 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.RestController;
 
 import vn.hayi.shop.order.application.CustomerOrderPayments;
@@ -53,7 +54,10 @@ class CustomerOrderPaymentController implements PaymentsApi {
 	public ResponseEntity<QrTransactionDto> createQrTransaction(UUID orderId, String xCsrfToken,
 			String idempotencyKey) {
 		UUID userId = AuthenticatedSession.require().userId();
-		return this.idempotent.required("PAYMENT_QR_CREATE", idempotencyKey, null, QrTransactionDto.class, () -> {
+		// READ_COMMITTED: once the Payment lock is granted, the waiter must see the transaction the winner committed
+		// (under REPEATABLE READ its snapshot, taken at the ownership read, would not).
+		return this.idempotent.required("PAYMENT_QR_CREATE", idempotencyKey, null, QrTransactionDto.class,
+				Isolation.READ_COMMITTED, () -> {
 			QrTransfer qr = this.payments.requestQr(userId, orderId);
 			return ResponseEntity.status(qr.created() ? HttpStatus.CREATED : HttpStatus.OK).body(toDto(orderId, qr));
 		});
