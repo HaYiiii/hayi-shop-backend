@@ -15,6 +15,8 @@ public interface PaymentRepository extends Repository<Payment, UUID> {
 
 	Payment save(Payment payment);
 
+	Payment saveAndFlush(Payment payment);
+
 	Optional<Payment> findByOrderId(UUID orderId);
 
 	Optional<Payment> findByIdAndBranchId(UUID id, UUID branchId);
@@ -23,6 +25,11 @@ public interface PaymentRepository extends Repository<Payment, UUID> {
 	@Lock(LockModeType.PESSIMISTIC_WRITE)
 	@Query("select p from Payment p where p.orderId = :orderId")
 	Optional<Payment> lockByOrderId(UUID orderId);
+
+	/** As {@link #lockByOrderId}, for Staff commands addressed by Payment and Branch. */
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@Query("select p from Payment p where p.id = :id and p.branchId = :branchId")
+	Optional<Payment> lockByIdAndBranchId(UUID id, UUID branchId);
 
 	List<Payment> findByOrderIdIn(Collection<UUID> orderIds);
 

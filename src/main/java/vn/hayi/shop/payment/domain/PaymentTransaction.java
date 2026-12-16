@@ -53,6 +53,11 @@ public class PaymentTransaction implements Persistable<UUID> {
 
 	private Instant verifiedAt;
 
+	private UUID verifiedByUserId;
+
+	/** What actually arrived, set when Staff verify or collect; {@code amount} keeps what was asked (Decision BI). */
+	private Long receivedAmount;
+
 	/** The bank's reference, set when Staff verify (BE #162); unique per method (dedup, Payment §9.7). */
 	private String providerReference;
 
@@ -91,6 +96,66 @@ public class PaymentTransaction implements Persistable<UUID> {
 	/** Still waiting for the Customer's transfer and not yet expired. */
 	public boolean isOpenAt(Instant now) {
 		return this.status == TransactionStatus.CREATED && this.expiresAt != null && now.isBefore(this.expiresAt);
+	}
+
+	/**
+	 * A payment Staff took at the counter, or a transfer made outside the app QR (API 05 §3.2 collect, Decision BD1):
+	 * {@code SUCCEEDED} at once, with nothing to expire.
+	 */
+	public static PaymentTransaction collected(UUID paymentId, String code, PaymentMethod method, long amount,
+			String providerReference, UUID staffUserId, Instant now) {
+		PaymentTransaction transaction = new PaymentTransaction();
+		transaction.id = UuidV7.generate();
+		transaction.paymentId = paymentId;
+		transaction.transactionCode = code;
+		transaction.method = method;
+		transaction.amount = amount;
+		transaction.receivedAmount = amount;
+		transaction.status = TransactionStatus.SUCCEEDED;
+		transaction.providerReference = providerReference;
+		transaction.verifiedAt = now;
+		transaction.verifiedByUserId = staffUserId;
+		transaction.createdAt = now;
+		transaction.updatedAt = now;
+		transaction.isNew = true;
+		return transaction;
+	}
+
+	/**
+	 * Staff found the transfer in the bank (Payment §9.7): {@code SUCCEEDED} with what arrived. A QR transaction that
+	 * was reported, still open, or expired (money that came late is still money, Decision BD1) can be verified.
+	 * @throws DomainException {@code PAYMENT_TRANSACTION_INVALID_STATE} otherwise
+	 */
+	public void verify(long received, String providerReference, UUID staffUserId, Instant now) {
+		if (this.method != PaymentMethod.MANUAL_QR_TRANSFER || !(this.status == TransactionStatus.CUSTOMER_REPORTED
+				|| this.status == TransactionStatus.CREATED || this.status == TransactionStatus.EXPIRED)) {
+			throw settled("verified");
+		}
+		this.status = TransactionStatus.SUCCEEDED;
+		this.receivedAmount = received;
+		this.providerReference = providerReference;
+		this.verifiedAt = now;
+		this.verifiedByUserId = staffUserId;
+		this.updatedAt = now;
+	}
+
+	/**
+	 * Staff found no such transfer: {@code FAILED} with the reason. Only a reported or still open one; the Payment
+	 * itself never fails.
+	 * @throws DomainException {@code PAYMENT_TRANSACTION_INVALID_STATE} otherwise
+	 */
+	public void reject(String reason, Instant now) {
+		if (!(this.status == TransactionStatus.CUSTOMER_REPORTED || this.status == TransactionStatus.CREATED)) {
+			throw settled("rejected");
+		}
+		this.status = TransactionStatus.FAILED;
+		this.failureReason = reason;
+		this.updatedAt = now;
+	}
+
+	private DomainException settled(String what) {
+		return new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_INVALID_STATE,
+				"Transaction " + this.id + " (" + this.method + ", " + this.status + ") cannot be " + what);
 	}
 
 	/**
@@ -173,6 +238,14 @@ public class PaymentTransaction implements Persistable<UUID> {
 
 	public UUID getEvidenceObjectId() {
 		return this.evidenceObjectId;
+	}
+
+	public Long getReceivedAmount() {
+		return this.receivedAmount;
+	}
+
+	public UUID getVerifiedByUserId() {
+		return this.verifiedByUserId;
 	}
 
 	public String getProviderReference() {

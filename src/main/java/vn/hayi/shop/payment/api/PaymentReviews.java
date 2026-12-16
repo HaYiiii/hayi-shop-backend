@@ -52,7 +52,7 @@ public interface PaymentReviews {
 
 	record StaffTransaction(UUID transactionId, String transactionCode, String method, long amount, String status,
 			Instant customerReportedAt, Instant verifiedAt, Instant expiresAt, boolean hasEvidence,
-			String providerReference, String failureReason) {
+			String providerReference, String failureReason, Long receivedAmount) {
 	}
 
 	record EvidenceLink(URI url, Instant expiresAt) {

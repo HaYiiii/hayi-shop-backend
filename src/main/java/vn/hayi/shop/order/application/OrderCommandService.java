@@ -162,6 +162,7 @@ public class OrderCommandService {
 							"Cancelling Order " + orderId + " after PREPARING needs ORDER_CANCEL_PRIVILEGED");
 				}
 				order.cancelByStaff(input.reasonCode(), input.reason(), userId, now);
+				CancelOrderService.refuseWhenMoneyHeld(this.payments, orderId);
 			}
 		}
 		// Lock order Order → slot → claim (PR #135).

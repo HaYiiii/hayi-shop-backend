@@ -748,7 +748,7 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`ORDER_SELF_CANCEL_NOT_ALLOWED`, `CONCURRENT_MODIFICATION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS` (with `Retry-After`)'
+          description: '`ORDER_SELF_CANCEL_NOT_ALLOWED`, `ORDER_CANCEL_REFUND_REQUIRED` (verified money held until S8 Refunds, Decision BI13), `CONCURRENT_MODIFICATION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS` (with `Retry-After`)'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }

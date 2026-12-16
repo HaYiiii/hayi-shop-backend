@@ -9,11 +9,14 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import vn.hayi.shop.order.domain.Order;
 import vn.hayi.shop.order.domain.OrderRepository;
 import vn.hayi.shop.payment.api.PaymentReviews;
+import vn.hayi.shop.payment.api.PaymentObligations;
+import vn.hayi.shop.payment.api.PaymentSettlements;
 import vn.hayi.shop.payment.api.PaymentReviews.EvidenceLink;
 import vn.hayi.shop.payment.api.PaymentReviews.ReviewItem;
 import vn.hayi.shop.payment.api.PaymentReviews.StaffPayment;
@@ -27,10 +30,17 @@ public class BranchPaymentReviews {
 
 	private final PaymentReviews reviews;
 
+	private final PaymentSettlements settlements;
+
 	private final OrderRepository orders;
 
-	BranchPaymentReviews(PaymentReviews reviews, OrderRepository orders) {
+	private final PaymentObligations obligations;
+
+	BranchPaymentReviews(PaymentReviews reviews, PaymentSettlements settlements, PaymentObligations obligations,
+			OrderRepository orders) {
 		this.reviews = reviews;
+		this.settlements = settlements;
+		this.obligations = obligations;
 		this.orders = orders;
 	}
 
@@ -68,6 +78,42 @@ public class BranchPaymentReviews {
 
 	public EvidenceLink evidence(UUID branchId, UUID paymentId, UUID transactionId) {
 		return this.reviews.evidence(branchId, paymentId, transactionId);
+	}
+
+	/** The Payment after a Staff command, and whether its Order may now be confirmed (Payment §9.12, Decision C). */
+	public record Settled(BranchPayment payment, boolean orderEligibleForConfirmation) {
+	}
+
+	/**
+	 * {@code READ_COMMITTED}: once the Payment lock is granted, the second command must see what the first committed.
+	 * Under an idempotency key it joins that transaction, which the controller opens with the same isolation.
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public Settled verify(UUID branchId, UUID paymentId, UUID transactionId, PaymentSettlements.Verify input,
+			PaymentSettlements.Actor actor) {
+		this.settlements.verify(branchId, paymentId, transactionId, input, actor);
+		return settled(branchId, paymentId);
+	}
+
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public Settled reject(UUID branchId, UUID paymentId, UUID transactionId, String reason,
+			PaymentSettlements.Actor actor) {
+		this.settlements.reject(branchId, paymentId, transactionId, reason, actor);
+		return settled(branchId, paymentId);
+	}
+
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public Settled collect(UUID branchId, UUID paymentId, PaymentSettlements.Collect input,
+			PaymentSettlements.Actor actor) {
+		this.settlements.collect(branchId, paymentId, input, actor);
+		return settled(branchId, paymentId);
+	}
+
+	private Settled settled(UUID branchId, UUID paymentId) {
+		BranchPayment found = payment(branchId, paymentId);
+		// The same answer the confirm guard gives (Order §7.11–§7.12).
+		boolean eligible = this.obligations.prepaymentEligibility(found.payment().orderId()).eligible();
+		return new Settled(found, eligible);
 	}
 
 }

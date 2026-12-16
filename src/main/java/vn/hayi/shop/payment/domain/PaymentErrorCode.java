@@ -15,6 +15,8 @@ public enum PaymentErrorCode implements ErrorCode {
 	/** Nothing is left to pay. */
 	PAYMENT_ALREADY_SETTLED(ErrorKind.CONFLICT),
 	PAYMENT_TRANSACTION_NOT_FOUND(ErrorKind.NOT_FOUND),
+	/** The bank reference was already used for this method (Payment §9.7 dedup, Decision BD1). */
+	PAYMENT_REFERENCE_DUPLICATE(ErrorKind.CONFLICT),
 	/** No Payment with that id at the Branch (another Branch's is unknown too). */
 	PAYMENT_NOT_FOUND(ErrorKind.NOT_FOUND),
 	/** The transaction has no evidence, or it is no longer usable (BE #161). */

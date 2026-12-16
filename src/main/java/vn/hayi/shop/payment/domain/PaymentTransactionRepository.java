@@ -16,4 +16,9 @@ public interface PaymentTransactionRepository extends Repository<PaymentTransact
 
 	Optional<PaymentTransaction> findByIdAndPaymentId(UUID id, UUID paymentId);
 
+	/** Payment §9.7 dedup: a bank reference counts once per method, across verify and collect. */
+	boolean existsByMethodAndProviderReference(PaymentMethod method, String providerReference);
+
+	PaymentTransaction saveAndFlush(PaymentTransaction transaction);
+
 }

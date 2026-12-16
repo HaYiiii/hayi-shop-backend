@@ -141,7 +141,7 @@ class PaymentReviewService implements PaymentReviews {
 					.map(t -> new StaffTransaction(t.getId(), t.getTransactionCode(), t.getMethod().name(),
 							t.getAmount(), t.getStatus().name(), t.getCustomerReportedAt(), t.getVerifiedAt(),
 							t.getExpiresAt(), t.getEvidenceObjectId() != null, t.getProviderReference(),
-							t.getFailureReason()))
+							t.getFailureReason(), t.getReceivedAmount()))
 					.toList(),
 				payment.getVersion());
 	}

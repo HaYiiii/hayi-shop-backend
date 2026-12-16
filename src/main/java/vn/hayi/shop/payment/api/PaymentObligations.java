@@ -24,8 +24,16 @@ public interface PaymentObligations {
 			long payableAmount);
 
 	/**
+	 * Whether the Order's Payment holds verified money (verified net paid &gt; 0), read under the Payment's row lock
+	 * so a verification running at the same time is seen. Until S8 Refunds, such an Order is not cancelled (Decision
+	 * BI13). Call it in the cancelling transaction, after the Order row is locked.
+	 */
+	boolean holdsVerifiedMoney(UUID orderId);
+
+	/**
 	 * The Order was cancelled (AGGREGATE-MAP T5): a Payment with nothing collected becomes {@code CANCELLED}, in the
-	 * caller's transaction. A Payment that collected money needs a Refund (Decision G6, S8); until then it is refused.
+	 * caller's transaction. A Payment that collected money needs a Refund (Decision G6, S8); until then the caller
+	 * refuses the cancel first ({@link #holdsVerifiedMoney}, Decision BI13).
 	 * @throws IllegalStateException when money was collected
 	 */
 	void cancelForOrder(UUID orderId);
