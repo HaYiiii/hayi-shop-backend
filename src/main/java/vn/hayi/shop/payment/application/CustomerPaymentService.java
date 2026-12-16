@@ -151,9 +151,12 @@ class CustomerPaymentService implements CustomerPayments {
 		return ofOrder(orderId);
 	}
 
-	/** Unknown, someone else's, not evidence, or not {@code ACTIVE}: one answer, so nothing leaks. */
+	/**
+	 * Unknown, someone else's, not evidence, or not {@code ACTIVE}: one answer, so nothing leaks. Read under a shared
+	 * lock until the link commits, so the unlinked-evidence cleanup cannot remove it in between (BE #182).
+	 */
 	private void requireOwnEvidence(UUID evidenceObjectId, UUID userId) {
-		boolean usable = this.storedObjects.find(evidenceObjectId)
+		boolean usable = this.storedObjects.findForUse(evidenceObjectId)
 			.filter(info -> userId.equals(info.uploadedByUserId()))
 			.filter(info -> info.purpose() == StoredObjectInfo.Purpose.PAYMENT_EVIDENCE)
 			.filter(StoredObjectInfo::isActive)

@@ -975,7 +975,8 @@ paths:
         `422 UPLOAD_TOO_LARGE`; real type not the declared one → `422 UPLOAD_MIME_MISMATCH`; SHA-256 differs →
         `422 UPLOAD_CHECKSUM_MISMATCH` (these three end the intent). A PDF, or an image whose size is readable →
         `ACTIVE`; an image whose size is not → `QUARANTINED`. `publicUrl` is always `null` (private). Already
-        finalized → `409 UPLOAD_ALREADY_FINALIZED`; unknown → `404 UPLOAD_NOT_FOUND`. Requires `X-CSRF-Token`.
+        finalized → `409 UPLOAD_ALREADY_FINALIZED`; past `upload_expires_at` (10 minutes) or already cleaned up →
+        `409 UPLOAD_EXPIRED` (ask for a new upload); unknown → `404 UPLOAD_NOT_FOUND`. Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
       responses:
@@ -992,7 +993,7 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`UPLOAD_ALREADY_FINALIZED`'
+          description: '`UPLOAD_ALREADY_FINALIZED`, `UPLOAD_EXPIRED`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }

@@ -2266,7 +2266,8 @@ paths:
         AF2): missing → `422 UPLOAD_NOT_FOUND_IN_STORAGE` (upload, then finalize again); over 5 MB →
         `422 UPLOAD_TOO_LARGE`; real type not jpeg/png/webp or not the declared one → `422 UPLOAD_MIME_MISMATCH`;
         SHA-256 differs → `422 UPLOAD_CHECKSUM_MISMATCH` (these three end the intent). Readable size → `ACTIVE` with
-        `publicUrl`; unreadable → `QUARANTINED`. Already finalized → `409 UPLOAD_ALREADY_FINALIZED`; unknown →
+        `publicUrl`; unreadable → `QUARANTINED`. Already finalized → `409 UPLOAD_ALREADY_FINALIZED`; past
+        `upload_expires_at` (10 minutes) or already cleaned up → `409 UPLOAD_EXPIRED`; unknown →
         `404 UPLOAD_NOT_FOUND`. Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
@@ -5732,7 +5733,7 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
     UploadConflict:
-      description: '`UPLOAD_ALREADY_FINALIZED` (Decision AF2)'
+      description: '`UPLOAD_ALREADY_FINALIZED`, `UPLOAD_EXPIRED` (Decision AF2, BE #182)'
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }

@@ -179,14 +179,26 @@ class BackofficeUploadTest {
 	}
 
 	@Test
-	void anIntentPastItsExpiryCanStillBeFinalizedUntilCleanup() throws Exception {
+	void anIntentPastItsExpiryCannotBeFinalized() throws Exception {
 		byte[] png = image("png", 2, 2);
 		String id = uploaded("PRODUCT_IMAGE", "image/png", png, png);
 		this.jdbc.sql("UPDATE sto_stored_object SET upload_expires_at = ? WHERE id = ?")
-			.params(this.clock.instant().minus(Duration.ofMinutes(1)), UuidBinary.toBytes(UUID.fromString(id)))
+			.params(this.clock.instant(), UuidBinary.toBytes(UUID.fromString(id)))
 			.update();
 
-		assertThat(finalizeUpload(this.admin, id).getStatus()).as("the orphan job (S7) has not run").isEqualTo(200);
+		assertProblem(finalizeUpload(this.admin, id), 409, "UPLOAD_EXPIRED");
+		assertThat(status(id)).as("left for the orphan cleanup").isEqualTo("PENDING_UPLOAD");
+	}
+
+	@Test
+	void anIntentTheCleanupRemovedIsExpiredNotFinalized() throws Exception {
+		byte[] png = image("png", 2, 2);
+		String id = uploaded("PRODUCT_IMAGE", "image/png", png, png);
+		this.jdbc.sql("UPDATE sto_stored_object SET status = 'DELETED' WHERE id = ?")
+			.param(UuidBinary.toBytes(UUID.fromString(id)))
+			.update();
+
+		assertProblem(finalizeUpload(this.admin, id), 409, "UPLOAD_EXPIRED");
 	}
 
 	@Test

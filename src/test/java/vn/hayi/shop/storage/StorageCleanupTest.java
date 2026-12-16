@@ -18,6 +18,9 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,6 +30,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import vn.hayi.shop.MutableClock;
 import vn.hayi.shop.MutableClockConfiguration;
@@ -35,10 +39,11 @@ import vn.hayi.shop.TestcontainersConfiguration;
 import vn.hayi.shop.platform.persistence.UuidBinary;
 import vn.hayi.shop.shared.id.UuidV7;
 import vn.hayi.shop.storage.application.ObjectStore;
+import vn.hayi.shop.storage.api.StoredObjects;
 import vn.hayi.shop.storage.application.StorageCleanup;
 
 /**
- * Orphan File Cleanup and Storage Deletion Cleanup (File Storage §18.8, Decision W7, BE #166) on real MySQL and
+ * Orphan File Cleanup and Storage Deletion Cleanup (File Storage §18.8, Decision W7, BE #166, BE #182) on real MySQL and
  * SeaweedFS, on a fixed clock, with the default threshold (1 hour) and grace (7 days).
  */
 @SpringBootTest
@@ -54,6 +59,12 @@ class StorageCleanupTest {
 
 	@Autowired
 	MutableClock clock;
+
+	@Autowired
+	StoredObjects storedObjects;
+
+	@Autowired
+	TransactionTemplate transactions;
 
 	@MockitoSpyBean
 	ObjectStore store;
@@ -96,7 +107,8 @@ class StorageCleanupTest {
 	@Test
 	void objectsInUseAreNeverTouched() {
 		Instant longAgo = this.now.minus(Duration.ofDays(400));
-		UUID evidence = object("ACTIVE", this.store.privateBucket(), longAgo, longAgo);
+		UUID evidence = evidence(longAgo);
+		linkToTransaction(evidence);
 		UUID image = object("ACTIVE", this.store.publicBucket(), null, longAgo);
 		UUID quarantined = object("QUARANTINED", this.store.publicBucket(), null, longAgo);
 
@@ -123,6 +135,66 @@ class StorageCleanupTest {
 
 		assertThat(status(due)).isEqualTo("DELETED");
 		assertThat(status(inGrace)).isEqualTo("ARCHIVED");
+	}
+
+	@Test
+	void theGracePeriodCountsFromArchivingNotFromTheLastUpdate() {
+		UUID archived = object("ARCHIVED", this.store.publicBucket(), null, this.now.minus(Duration.ofDays(8)));
+		this.jdbc.sql("UPDATE sto_stored_object SET updated_at = ? WHERE id = ?")
+			.params(utc(this.now), UuidBinary.toBytes(archived))
+			.update();
+
+		this.cleanup.purgeArchived();
+
+		assertThat(status(archived)).isEqualTo("DELETED");
+	}
+
+	@Test
+	void evidenceNoTransactionLinksIsRemovedOnceTheUnlinkedAgeIsOver() {
+		UUID due = evidence(this.now.minus(Duration.ofDays(7)));
+		UUID young = evidence(this.now.minus(Duration.ofDays(7)).plusMillis(1));
+		UUID image = object("ACTIVE", this.store.publicBucket(), null, this.now.minus(Duration.ofDays(30)));
+
+		this.cleanup.cleanOrphans();
+
+		assertThat(status(due)).isEqualTo("DELETED");
+		String privateBucket = this.store.privateBucket();
+		verify(this.store).delete(privateBucket, key(due));
+		assertThat(status(young)).as("one millisecond inside the unlinked age").isEqualTo("ACTIVE");
+		assertThat(status(image)).as("only purposes whose links Storage can ask about").isEqualTo("ACTIVE");
+	}
+
+	@Test
+	void evidenceLinkedWhileTheCleanupRunsIsKept() throws Exception {
+		UUID evidence = evidence(this.now.minus(Duration.ofDays(8)));
+		CountDownLatch locked = new CountDownLatch(1);
+		CountDownLatch link = new CountDownLatch(1);
+		CompletableFuture<Void> linking = CompletableFuture.runAsync(() -> this.transactions.executeWithoutResult(tx -> {
+			assertThat(this.storedObjects.findForUse(evidence)).isPresent();
+			locked.countDown();
+			await(link);
+			linkToTransaction(evidence);
+		}));
+		assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+
+		CompletableFuture<StorageCleanup.Result> cleaning = CompletableFuture.supplyAsync(this.cleanup::cleanOrphans);
+		Thread.sleep(500);
+		assertThat(cleaning).as("the cleanup waits for the link to commit").isNotDone();
+		link.countDown();
+		linking.get(10, TimeUnit.SECONDS);
+		cleaning.get(30, TimeUnit.SECONDS);
+
+		assertThat(status(evidence)).isEqualTo("ACTIVE");
+	}
+
+	private static void await(CountDownLatch latch) {
+		try {
+			assertThat(latch.await(10, TimeUnit.SECONDS)).isTrue();
+		}
+		catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException(ex);
+		}
 	}
 
 	@Test
@@ -161,18 +233,53 @@ class StorageCleanupTest {
 		assertThat(status(orphan)).isEqualTo("DELETED");
 	}
 
-	private UUID object(String status, String bucket, Instant uploadExpiresAt, Instant updatedAt) {
+	private UUID object(String status, String bucket, Instant uploadExpiresAt, Instant at) {
+		return object(status, "PRODUCT_IMAGE", bucket, uploadExpiresAt, at);
+	}
+
+	/**
+	 * {@code at} is the last change: when it failed or was finalized ({@code finalized_at}), and for
+	 * {@code ARCHIVED} when it was archived.
+	 */
+	private UUID object(String status, String purpose, String bucket, Instant uploadExpiresAt, Instant at) {
 		UUID id = UuidV7.generate();
+		boolean finalized = !status.equals("PENDING_UPLOAD");
 		this.jdbc.sql("""
 				INSERT INTO sto_stored_object (id, provider, bucket, object_key, purpose, status, visibility,
-				  upload_expires_at, created_at, updated_at)
-				VALUES (?, 'S3', ?, ?, 'PRODUCT_IMAGE', ?, 'PUBLIC', ?, ?, ?)
+				  upload_expires_at, finalized_at, archived_at, created_at, updated_at)
+				VALUES (?, 'S3', ?, ?, ?, ?, 'PUBLIC', ?, ?, ?, ?, ?)
 				""")
-			.params(UuidBinary.toBytes(id), bucket, "cleanup-test/" + id + ".png", status,
-					(uploadExpiresAt != null) ? utc(uploadExpiresAt) : null,
-					utc(updatedAt.minus(Duration.ofMinutes(10))), utc(updatedAt))
+			.params(UuidBinary.toBytes(id), bucket, "cleanup-test/" + id + ".png", purpose, status,
+					(uploadExpiresAt != null) ? utc(uploadExpiresAt) : null, finalized ? utc(at) : null,
+					status.equals("ARCHIVED") ? utc(at) : null, utc(at.minus(Duration.ofMinutes(10))), utc(at))
 			.update();
 		return id;
+	}
+
+	private UUID evidence(Instant finalizedAt) {
+		return object("ACTIVE", "PAYMENT_EVIDENCE", this.store.privateBucket(), null, finalizedAt);
+	}
+
+	/** A Payment with one transaction that references {@code evidence}, as reportTransferred writes it. */
+	private void linkToTransaction(UUID evidence) {
+		byte[] paymentId = UuidBinary.toBytes(UuidV7.generate());
+		LocalDateTime at = utc(this.now);
+		this.jdbc.sql("""
+				INSERT INTO pay_payment (id, order_id, branch_id, payer_customer_id, payment_method,
+				  prepayment_requirement, payable_amount, settlement_status, created_at, updated_at)
+				VALUES (?, ?, ?, ?, 'MANUAL_QR_TRANSFER', 'FULL_PREPAYMENT_REQUIRED', 50000, 'UNPAID', ?, ?)
+				""")
+			.params(paymentId, UuidBinary.toBytes(UuidV7.generate()), UuidBinary.toBytes(UuidV7.generate()),
+					UuidBinary.toBytes(UuidV7.generate()), at, at)
+			.update();
+		this.jdbc.sql("""
+				INSERT INTO pay_payment_transaction (id, payment_id, transaction_code, method, amount, status,
+				  evidence_object_id, created_at, updated_at)
+				VALUES (?, ?, ?, 'MANUAL_QR_TRANSFER', 50000, 'CUSTOMER_REPORTED', ?, ?, ?)
+				""")
+			.params(UuidBinary.toBytes(UuidV7.generate()), paymentId, "CT" + UuidV7.generate().toString().substring(24),
+					UuidBinary.toBytes(evidence), at, at)
+			.update();
 	}
 
 	private static String key(UUID id) {

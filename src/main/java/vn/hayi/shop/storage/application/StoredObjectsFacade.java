@@ -10,6 +10,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import vn.hayi.shop.storage.api.StoredObjectInfo;
@@ -39,6 +40,12 @@ class StoredObjectsFacade implements StoredObjects {
 	@Transactional(readOnly = true)
 	public Optional<StoredObjectInfo> find(UUID storedObjectId) {
 		return this.objects.findById(storedObjectId).map(this::info);
+	}
+
+	@Override
+	@Transactional(propagation = Propagation.MANDATORY)
+	public Optional<StoredObjectInfo> findForUse(UUID storedObjectId) {
+		return this.objects.lockForShareById(storedObjectId).map(this::info);
 	}
 
 	@Override

@@ -15,6 +15,12 @@ public interface StoredObjects {
 
 	Optional<StoredObjectInfo> find(UUID storedObjectId);
 
+	/**
+	 * As {@link #find}, under a shared row lock held until the caller's transaction ends: call it in the transaction
+	 * that links the object, so the cleanup cannot remove it in between (BE #182). Needs a transaction.
+	 */
+	Optional<StoredObjectInfo> findForUse(UUID storedObjectId);
+
 	/** The known ones among {@code storedObjectIds}, by id, for a page of images. */
 	Map<UUID, StoredObjectInfo> findAll(Collection<UUID> storedObjectIds);
 
