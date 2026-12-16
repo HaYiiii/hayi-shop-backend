@@ -7,7 +7,8 @@ import java.util.Set;
 
 /**
  * A label of the Payment Review queue (Staff Ops §16.6, API 05 §3.1): a projection of the Payment, not a Payment
- * state. The rules here and the SQL of the queue query ({@code PaymentReviewQueries}) must say the same thing.
+ * state. The rules here and the SQL of the queue query ({@code PaymentReviewService.LABEL_SQL}) must say the same
+ * thing.
  * Refund labels come with S8.
  */
 public enum ReviewLabel {

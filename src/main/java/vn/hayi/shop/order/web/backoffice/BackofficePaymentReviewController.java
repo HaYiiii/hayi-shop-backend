@@ -66,7 +66,8 @@ class BackofficePaymentReviewController implements PaymentReviewApi {
 	@Override
 	@RequiresPermission(Permission.PAYMENT_VIEW)
 	public ResponseEntity<PaymentReviewPageDto> listPaymentReviewQueue(UUID branchId, PaymentReviewLabelDto label,
-			Integer page, Integer size) {
+			String sort, Integer page, Integer size) {
+		// One order only (API 05 section 3.1): the spec pattern lets nothing else through, so there is nothing to choose.
 		int pageNumber = (page != null) ? page : 0;
 		int pageSize = (size != null) ? size : 50;
 		BranchPaymentReviews.QueuePage queue = this.reviews.queue(branchId, (label != null) ? label.getValue() : null,

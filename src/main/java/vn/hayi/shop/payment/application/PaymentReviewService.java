@@ -61,6 +61,22 @@ class PaymentReviewService implements PaymentReviews {
 	/** Out of the queue until S8 brings the refund labels (Decision BH1). */
 	private static final String IN_SCOPE = "p.branch_id = :branchId AND p.settlement_status NOT IN ('CANCELLED', 'REFUNDED')";
 
+	/**
+	 * Where the queue finds the Payments that can carry a label, each read through its own key (BE #175), so it does
+	 * not scan the Branch's settled history. Every label must be reachable from one source: a new label (the refund
+	 * labels of S8, BE #188) adds its source here. The labels are then checked on these candidates only.
+	 */
+	private static final List<String> CANDIDATE_SOURCES = List.of(
+			// PARTIALLY_PAID, REVIEW_REQUIRED, OVERPAYMENT, PAYMENT_EXPIRING, UNDERPAYMENT (review_open, ERD 09)
+			"SELECT o.id FROM pay_payment o WHERE o.branch_id = :branchId AND o.review_open = 1",
+			// PENDING_VERIFICATION
+			"SELECT t.payment_id FROM pay_payment_transaction t WHERE t.status = 'CUSTOMER_REPORTED'",
+			// STAFF_HOLD
+			"SELECT h.payment_id FROM pay_payment_hold h WHERE h.released_at IS NULL AND h.held_until > :now");
+
+	private static final String CANDIDATES = "JOIN (" + String.join(" UNION ", CANDIDATE_SOURCES)
+			+ ") candidate ON candidate.id = p.id";
+
 	private final JdbcClient jdbc;
 
 	private final PaymentRepository payments;
@@ -99,7 +115,7 @@ class PaymentReviewService implements PaymentReviews {
 		String labelled = (label != null) ? LABEL_SQL.get(ReviewLabel.valueOf(label))
 				: LABEL_SQL.values().stream().collect(Collectors.joining(" OR ", "(", ")"));
 		String where = IN_SCOPE + " AND " + labelled;
-		long total = this.jdbc.sql("SELECT COUNT(*) FROM pay_payment p WHERE " + where)
+		long total = this.jdbc.sql("SELECT COUNT(*) FROM pay_payment p " + CANDIDATES + " WHERE " + where)
 			.params(params)
 			.query(Long.class)
 			.single();
@@ -114,11 +130,11 @@ class PaymentReviewService implements PaymentReviews {
 				    AND t.status = 'SUCCEEDED') AS has_verified,
 				  EXISTS (SELECT 1 FROM pay_payment_hold h WHERE h.payment_id = p.id AND h.released_at IS NULL
 				    AND h.held_until > :now) AS has_hold
-				FROM pay_payment p
+				FROM pay_payment p %s
 				WHERE %s
 				ORDER BY p.payment_due_at IS NULL, p.payment_due_at, p.created_at, p.id
 				LIMIT :limit OFFSET :offset
-				""".formatted(where)).params(params).query(PaymentReviewService::row).list();
+				""".formatted(CANDIDATES, where)).params(params).query(PaymentReviewService::row).list();
 		Map<UUID, List<ReportedTransaction>> reported = reported(rows.stream().map(Row::paymentId).toList());
 		List<ReviewItem> items = rows.stream()
 			.map(row -> new ReviewItem(row.paymentId(), row.orderId(), names(ReviewLabel.of(row.facts(), now, this.expiringWindow)),
