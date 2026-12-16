@@ -47,7 +47,12 @@ public interface PaymentReviews {
 	record StaffPayment(UUID paymentId, UUID orderId, UUID branchId, String method, String prepaymentRequirement,
 			long payableAmount, long requiredPrepaymentAmount, long paidAmount, long refundedAmount,
 			long verifiedNetPaidAmount, long outstandingAmount, String settlementStatus, String workflowState,
-			Instant paymentDueAt, List<String> labels, List<StaffTransaction> transactions, long version) {
+			Instant paymentDueAt, List<String> labels, List<StaffTransaction> transactions, List<StaffHold> holds,
+			long version) {
+	}
+
+	/** An active Staff hold (Decision BJ7). */
+	record StaffHold(UUID holdId, String reason, Instant holdUntil, UUID heldByUserId, Instant createdAt) {
 	}
 
 	record StaffTransaction(UUID transactionId, String transactionCode, String method, long amount, String status,

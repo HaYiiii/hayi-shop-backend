@@ -17,6 +17,7 @@ import vn.hayi.shop.fulfillment.api.SlotClaims;
 import vn.hayi.shop.order.domain.Order;
 import vn.hayi.shop.order.domain.OrderErrorCode;
 import vn.hayi.shop.order.domain.OrderRepository;
+import vn.hayi.shop.order.domain.OrderStatus;
 import vn.hayi.shop.payment.api.PaymentObligations;
 import vn.hayi.shop.platform.outbox.OutboxWriter;
 import vn.hayi.shop.shared.actor.ActorContext;
@@ -94,6 +95,49 @@ public class CancelOrderService {
 			.withOldValue(Map.of("status", from))
 			.withNewValue(Map.of("status", "CANCELLED", "reasonCode", reasonCode))
 			.withReason(reasonText));
+	}
+
+	/** What became of a cancellation Payment asked for (Decision BJ2). */
+	public enum JobCancel {
+		CANCELLED, ALREADY_CANCELLED, NOT_CANCELLABLE, MONEY_HELD, NOT_FOUND
+	}
+
+	/**
+	 * Payment asked for the Order to be cancelled (Payment §9.8, Decision BJ1–BJ2): Order decides. Only before
+	 * preparation starts, and never while the Payment holds verified money (BI13); then, as any cancel, the slot is
+	 * released, the Payment cancelled, and {@code OrderCancelled} written, with {@code cancelledBy = JOB}.
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public JobCancel cancelByJob(UUID orderId, UUID branchId, String reasonCode, String jobName) {
+		Order order = this.orders.lockByIdAndBranchId(orderId, branchId).orElse(null);
+		if (order == null) {
+			return JobCancel.NOT_FOUND;
+		}
+		if (order.getStatus() == OrderStatus.CANCELLED) {
+			return JobCancel.ALREADY_CANCELLED;
+		}
+		// Before the transition: the Order must not change when the cancel is refused.
+		if (this.payments.holdsVerifiedMoney(orderId)) {
+			return JobCancel.MONEY_HELD;
+		}
+		Instant now = this.clock.instant();
+		String from = order.getStatus().name();
+		if (!order.cancelByJob(reasonCode, now)) {
+			return JobCancel.NOT_CANCELLABLE;
+		}
+		this.orders.saveAndFlush(order);
+		this.slots.releaseForCancellation(order.getCapacityClaimId(), orderId);
+		this.payments.cancelForOrder(orderId);
+		this.outbox.append(ORDER_CANCELLED, "order", "Order", orderId, new OrderCancelled(orderId,
+				order.getOrderCode(), order.getCustomerId(), order.getBranchId(), from, reasonCode, "JOB", now));
+		this.outbox.append(OrderCommandService.ORDER_STATUS_CHANGED, "order", "Order", orderId,
+				new OrderCommandService.OrderStatusChanged(orderId, order.getOrderCode(), order.getBranchId(),
+						order.getCustomerId(), from, "CANCELLED", "CANCEL", "JOB", null, now));
+		this.audit.record(AuditEntry.of(ActorContext.job(jobName), AuditSource.JOB, "ORDER_CANCEL", "Order", orderId)
+			.withBranch(order.getBranchId())
+			.withOldValue(Map.of("status", from))
+			.withNewValue(Map.of("status", "CANCELLED", "reasonCode", reasonCode)));
+		return JobCancel.CANCELLED;
 	}
 
 	/**

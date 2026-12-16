@@ -246,6 +246,28 @@ public class Payment {
 		return true;
 	}
 
+	/**
+	 * Decision BJ5: only an open Payment, one still owed money ({@code UNPAID} / {@code PARTIALLY_PAID}), takes a hold.
+	 * @throws DomainException {@code PAYMENT_TRANSACTION_INVALID_STATE} otherwise
+	 */
+	public void requireHoldable() {
+		if (this.settlementStatus != SettlementStatus.UNPAID
+				&& this.settlementStatus != SettlementStatus.PARTIALLY_PAID) {
+			throw new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_INVALID_STATE,
+					"Payment " + this.id + " is " + this.settlementStatus + " and takes no hold");
+		}
+	}
+
+	/**
+	 * The review auto-cancel rule on the Payment itself (Decision BJ3, BI13): in review past
+	 * {@code review_expires_at}, still {@code UNPAID} and without verified money. Holds are checked by the caller.
+	 */
+	public boolean reviewExpired(Instant now) {
+		return REVIEW_REQUIRED.equals(this.workflowState) && this.reviewExpiresAt != null
+				&& !now.isBefore(this.reviewExpiresAt) && this.settlementStatus == SettlementStatus.UNPAID
+				&& this.paidAmount - this.refundedAmount == 0;
+	}
+
 	/** Payment §9.12: no deposit asked, or the verified net paid covers it. */
 	public boolean prepaymentSatisfied() {
 		return PrepaymentRequirement.NOT_REQUIRED.name().equals(this.prepaymentRequirement)
@@ -272,6 +294,10 @@ public class Payment {
 			throw new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_INVALID_STATE,
 					"Payment " + this.id + " is " + this.settlementStatus);
 		}
+	}
+
+	public Instant getReviewRequiredAt() {
+		return this.reviewRequiredAt;
 	}
 
 	public Instant getReviewExpiresAt() {
