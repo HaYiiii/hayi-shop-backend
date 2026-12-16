@@ -32,7 +32,8 @@ class CustomerUploadController implements UploadsApi {
 
 	@Override
 	public ResponseEntity<UploadIntentDto> createCustomerUpload(UploadIntentRequestDto body, String xCsrfToken) {
-		UploadService.UploadIntent intent = this.uploads.createIntent(body.getPurpose().getValue(), body.getFileName(),
+		UploadService.UploadIntent intent = this.uploads.createCustomerIntent(body.getPurpose().getValue(),
+				body.getFileName(),
 				body.getContentType().getValue(), body.getSizeBytes(), body.getChecksumSha256(),
 				AuthenticatedSession.require().userId());
 		return ResponseEntity.created(URI.create("/api/customer/v1/uploads/" + intent.storedObjectId()))
