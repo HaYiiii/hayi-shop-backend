@@ -20,7 +20,9 @@ public enum PaymentErrorCode implements ErrorCode {
 	/** No Payment with that id at the Branch (another Branch's is unknown too). */
 	PAYMENT_NOT_FOUND(ErrorKind.NOT_FOUND),
 	/** The transaction has no evidence, or it is no longer usable (BE #161). */
-	PAYMENT_EVIDENCE_NOT_FOUND(ErrorKind.NOT_FOUND);
+	PAYMENT_EVIDENCE_NOT_FOUND(ErrorKind.NOT_FOUND),
+	/** No such hold on that Payment (Decision BJ6). */
+	PAYMENT_HOLD_NOT_FOUND(ErrorKind.NOT_FOUND);
 
 	private final ErrorKind kind;
 

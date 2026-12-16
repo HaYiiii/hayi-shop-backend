@@ -295,6 +295,28 @@ public class Order implements Persistable<UUID> {
 				reasonCode, privileged, now));
 	}
 
+	/**
+	 * The job cancels the whole order when Payment asks (Payment §9.8, Decision BJ1–BJ2): only before preparation
+	 * starts ({@code PENDING} / {@code CONFIRMED}); Order decides, so anything later is left as it is. Releasing the
+	 * slot and the Payment is the caller's (T5).
+	 * @return whether the Order was cancelled
+	 */
+	public boolean cancelByJob(String reasonCode, Instant now) {
+		if (this.status != OrderStatus.PENDING && this.status != OrderStatus.CONFIRMED) {
+			return false;
+		}
+		OrderStatus from = this.status;
+		this.status = OrderStatus.CANCELLED;
+		this.cancelledAt = now;
+		this.cancelReasonCode = reasonCode;
+		this.cancelReasonText = null;
+		this.cancelledByActorType = "JOB";
+		this.cancelledByUserId = null;
+		this.updatedAt = now;
+		this.timeline.add(OrderStatusChange.byJob(from, OrderStatus.CANCELLED, "CancelOrder", reasonCode, now));
+		return true;
+	}
+
 	/** The checklist is ticked only while preparing (Staff Ops §16.5). */
 	public void requirePreparing(String command) {
 		requireStatus(command, OrderStatus.PREPARING);

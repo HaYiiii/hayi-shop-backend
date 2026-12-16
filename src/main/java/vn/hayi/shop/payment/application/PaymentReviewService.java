@@ -23,6 +23,8 @@ import vn.hayi.shop.payment.domain.Payment;
 import vn.hayi.shop.payment.domain.PaymentErrorCode;
 import vn.hayi.shop.payment.domain.PaymentRepository;
 import vn.hayi.shop.payment.domain.PaymentTransaction;
+import vn.hayi.shop.payment.domain.PaymentHold;
+import vn.hayi.shop.payment.domain.PaymentHoldRepository;
 import vn.hayi.shop.payment.domain.PaymentTransactionRepository;
 import vn.hayi.shop.payment.domain.ReviewLabel;
 import vn.hayi.shop.payment.domain.TransactionStatus;
@@ -52,7 +54,8 @@ class PaymentReviewService implements PaymentReviews {
 		LABEL_SQL.put(ReviewLabel.UNDERPAYMENT, "(p.verified_net_paid_amount < p.required_prepayment_amount"
 				+ " AND EXISTS (SELECT 1 FROM pay_payment_transaction t WHERE t.payment_id = p.id"
 				+ " AND t.status = 'SUCCEEDED'))");
-		LABEL_SQL.put(ReviewLabel.STAFF_HOLD, "FALSE");
+		LABEL_SQL.put(ReviewLabel.STAFF_HOLD, "EXISTS (SELECT 1 FROM pay_payment_hold h WHERE h.payment_id = p.id"
+				+ " AND h.released_at IS NULL AND h.held_until > :now)");
 	}
 
 	/** Out of the queue until S8 brings the refund labels (Decision BH1). */
@@ -64,6 +67,8 @@ class PaymentReviewService implements PaymentReviews {
 
 	private final PaymentTransactionRepository transactions;
 
+	private final PaymentHoldRepository holds;
+
 	private final StoredObjects storedObjects;
 
 	private final Clock clock;
@@ -72,12 +77,13 @@ class PaymentReviewService implements PaymentReviews {
 	private final Duration expiringWindow;
 
 	PaymentReviewService(JdbcClient jdbc, PaymentRepository payments, PaymentTransactionRepository transactions,
-			StoredObjects storedObjects, Clock clock,
+			PaymentHoldRepository holds, StoredObjects storedObjects, Clock clock,
 			@Value("${hayi.payment.review.expiring-window:5m}") Duration expiringWindow) {
 		this.expiringWindow = expiringWindow;
 		this.jdbc = jdbc;
 		this.payments = payments;
 		this.transactions = transactions;
+		this.holds = holds;
 		this.storedObjects = storedObjects;
 		this.clock = clock;
 	}
@@ -105,7 +111,9 @@ class PaymentReviewService implements PaymentReviews {
 				  EXISTS (SELECT 1 FROM pay_payment_transaction t WHERE t.payment_id = p.id
 				    AND t.status = 'CUSTOMER_REPORTED') AS has_reported,
 				  EXISTS (SELECT 1 FROM pay_payment_transaction t WHERE t.payment_id = p.id
-				    AND t.status = 'SUCCEEDED') AS has_verified
+				    AND t.status = 'SUCCEEDED') AS has_verified,
+				  EXISTS (SELECT 1 FROM pay_payment_hold h WHERE h.payment_id = p.id AND h.released_at IS NULL
+				    AND h.held_until > :now) AS has_hold
 				FROM pay_payment p
 				WHERE %s
 				ORDER BY p.payment_due_at IS NULL, p.payment_due_at, p.created_at, p.id
@@ -123,25 +131,33 @@ class PaymentReviewService implements PaymentReviews {
 	@Override
 	@Transactional(readOnly = true)
 	public StaffPayment payment(UUID branchId, UUID paymentId) {
+		Instant now = this.clock.instant();
 		Payment payment = atBranch(branchId, paymentId);
 		List<PaymentTransaction> attempts = this.transactions.findByPaymentIdOrderByCreatedAtAscIdAsc(paymentId);
+		List<PaymentHold> active = this.holds
+			.findByPaymentIdAndReleasedAtIsNullAndHeldUntilAfterOrderByCreatedAtAscIdAsc(paymentId, now);
 		ReviewLabel.Facts facts = new ReviewLabel.Facts(payment.getSettlementStatus().name(),
 				payment.getWorkflowState(), payment.getPayableAmount(), payment.getRequiredPrepaymentAmount(),
 				payment.getPaidAmount() - payment.getRefundedAmount(), payment.getPaymentDueAt(),
 				attempts.stream().anyMatch(t -> t.getStatus() == TransactionStatus.CUSTOMER_REPORTED),
-				attempts.stream().anyMatch(t -> t.getStatus() == TransactionStatus.SUCCEEDED));
+				attempts.stream().anyMatch(t -> t.getStatus() == TransactionStatus.SUCCEEDED),
+				!active.isEmpty());
 		boolean outOfQueue = "CANCELLED".equals(facts.settlementStatus()) || "REFUNDED".equals(facts.settlementStatus());
 		return new StaffPayment(payment.getId(), payment.getOrderId(), payment.getBranchId(),
 				payment.getPaymentMethod().name(), payment.getPrepaymentRequirement(), payment.getPayableAmount(),
 				payment.getRequiredPrepaymentAmount(), payment.getPaidAmount(), payment.getRefundedAmount(),
 				facts.verifiedNetPaid(), payment.getOutstandingAmount(), facts.settlementStatus(),
 				payment.getWorkflowState(), payment.getPaymentDueAt(),
-				outOfQueue ? List.of() : names(ReviewLabel.of(facts, this.clock.instant(), this.expiringWindow)),
+				outOfQueue ? List.of() : names(ReviewLabel.of(facts, now, this.expiringWindow)),
 				attempts.stream()
 					.map(t -> new StaffTransaction(t.getId(), t.getTransactionCode(), t.getMethod().name(),
 							t.getAmount(), t.getStatus().name(), t.getCustomerReportedAt(), t.getVerifiedAt(),
 							t.getExpiresAt(), t.getEvidenceObjectId() != null, t.getProviderReference(),
 							t.getFailureReason(), t.getReceivedAmount()))
+					.toList(),
+				active.stream()
+					.map(h -> new StaffHold(h.getId(), h.getReason(), h.getHeldUntil(), h.getHeldByUserId(),
+							h.getCreatedAt()))
 					.toList(),
 				payment.getVersion());
 	}
@@ -209,7 +225,7 @@ class PaymentReviewService implements PaymentReviews {
 				new ReviewLabel.Facts(rs.getString("settlement_status"), rs.getString("workflow_state"),
 						rs.getLong("payable_amount"), rs.getLong("required_prepayment_amount"),
 						rs.getLong("verified_net_paid_amount"), instant(rs, "payment_due_at"),
-						rs.getBoolean("has_reported"), rs.getBoolean("has_verified")));
+						rs.getBoolean("has_reported"), rs.getBoolean("has_verified"), rs.getBoolean("has_hold")));
 	}
 
 	private static Instant instant(ResultSet rs, String column) throws SQLException {

@@ -1,5 +1,6 @@
 package vn.hayi.shop.order.application;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
@@ -15,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 import vn.hayi.shop.order.domain.Order;
 import vn.hayi.shop.order.domain.OrderRepository;
 import vn.hayi.shop.payment.api.PaymentReviews;
+import vn.hayi.shop.payment.api.PaymentHolds;
 import vn.hayi.shop.payment.api.PaymentObligations;
 import vn.hayi.shop.payment.api.PaymentSettlements;
 import vn.hayi.shop.payment.api.PaymentReviews.EvidenceLink;
@@ -36,8 +38,11 @@ public class BranchPaymentReviews {
 
 	private final PaymentObligations obligations;
 
+	private final PaymentHolds holds;
+
 	BranchPaymentReviews(PaymentReviews reviews, PaymentSettlements settlements, PaymentObligations obligations,
-			OrderRepository orders) {
+			PaymentHolds holds, OrderRepository orders) {
+		this.holds = holds;
 		this.reviews = reviews;
 		this.settlements = settlements;
 		this.obligations = obligations;
@@ -107,6 +112,21 @@ public class BranchPaymentReviews {
 			PaymentSettlements.Actor actor) {
 		this.settlements.collect(branchId, paymentId, input, actor);
 		return settled(branchId, paymentId);
+	}
+
+	/** A Staff hold (API 05 §3.3, Decision BJ5); the caller has checked {@code PAYMENT_HOLD}. */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public BranchPayment hold(UUID branchId, UUID paymentId, String reason, Instant holdUntil,
+			PaymentSettlements.Actor actor) {
+		this.holds.place(branchId, paymentId, reason, holdUntil, actor);
+		return payment(branchId, paymentId);
+	}
+
+	/** Decision BJ6. */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public BranchPayment releaseHold(UUID branchId, UUID paymentId, UUID holdId, PaymentSettlements.Actor actor) {
+		this.holds.release(branchId, paymentId, holdId, actor);
+		return payment(branchId, paymentId);
 	}
 
 	private Settled settled(UUID branchId, UUID paymentId) {

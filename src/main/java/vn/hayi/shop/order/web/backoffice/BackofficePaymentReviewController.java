@@ -9,6 +9,7 @@ import java.util.UUID;
 import jakarta.servlet.http.HttpServletRequest;
 
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.RestController;
@@ -28,7 +29,10 @@ import vn.hayi.shop.payment.api.PaymentReviews.StaffPayment;
 import vn.hayi.shop.platform.security.Permission;
 import vn.hayi.shop.platform.security.RequiresPermission;
 import vn.hayi.shop.platform.web.spec.backoffice.api.PaymentReviewApi;
+import vn.hayi.shop.platform.web.spec.backoffice.model.BranchPaymentHoldDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.BranchPaymentDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PaymentHoldResultDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PlacePaymentHoldRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.BranchPaymentTransactionDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.DownloadLinkDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.OrderStatusDto;
@@ -113,6 +117,23 @@ class BackofficePaymentReviewController implements PaymentReviewApi {
 				() -> ResponseEntity.ok(toDto(this.reviews.collect(branchId, paymentId, input, actor))));
 	}
 
+	@Override
+	@RequiresPermission(Permission.PAYMENT_HOLD)
+	public ResponseEntity<PaymentHoldResultDto> placePaymentHold(UUID branchId, UUID paymentId,
+			PlacePaymentHoldRequestDto body, String xCsrfToken) {
+		BranchPaymentReviews.BranchPayment held = this.reviews.hold(branchId, paymentId, body.getReason(),
+				body.getHoldUntil().toInstant(), actor());
+		return ResponseEntity.status(HttpStatus.CREATED).body(new PaymentHoldResultDto(toDto(held)));
+	}
+
+	@Override
+	@RequiresPermission(Permission.PAYMENT_HOLD)
+	public ResponseEntity<PaymentHoldResultDto> releasePaymentHold(UUID branchId, UUID paymentId, UUID holdId,
+			String xCsrfToken) {
+		return ResponseEntity
+			.ok(new PaymentHoldResultDto(toDto(this.reviews.releaseHold(branchId, paymentId, holdId, actor()))));
+	}
+
 	private PaymentSettlements.Actor actor() {
 		ClientInfo client = ClientInfo.from(this.request);
 		return new PaymentSettlements.Actor(AuthenticatedSession.require().userId(), client.ipAddress(),
@@ -139,6 +160,11 @@ class BackofficePaymentReviewController implements PaymentReviewApi {
 							t.receivedAmount(), BranchPaymentTransactionDto.StatusEnum.fromValue(t.status()),
 							utc(t.customerReportedAt()), utc(t.verifiedAt()), utc(t.expiresAt()), t.hasEvidence(),
 							t.providerReference(), t.failureReason()))
+					.toList(),
+				p.holds()
+					.stream()
+					.map(h -> new BranchPaymentHoldDto(h.holdId(), h.reason(), utc(h.holdUntil()), h.heldByUserId(),
+							utc(h.createdAt())))
 					.toList(),
 				p.version());
 	}

@@ -66,6 +66,13 @@ public class OrderStatusChange {
 		return change;
 	}
 
+	/** A step a job took (ERD 07 {@code actor_type = JOB}): no user, no persona. */
+	static OrderStatusChange byJob(OrderStatus from, OrderStatus to, String command, String reason, Instant now) {
+		OrderStatusChange change = byUser(from, to, command, null, null, reason, false, now);
+		change.actorType = "JOB";
+		return change;
+	}
+
 	public OrderStatus getToStatus() {
 		return this.toStatus;
 	}

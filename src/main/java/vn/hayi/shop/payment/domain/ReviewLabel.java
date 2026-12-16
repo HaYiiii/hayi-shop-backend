@@ -8,7 +8,7 @@ import java.util.Set;
 /**
  * A label of the Payment Review queue (Staff Ops §16.6, API 05 §3.1): a projection of the Payment, not a Payment
  * state. The rules here and the SQL of the queue query ({@code PaymentReviewQueries}) must say the same thing.
- * Refund labels come with S8; {@code STAFF_HOLD} with holds (BE #165).
+ * Refund labels come with S8.
  */
 public enum ReviewLabel {
 
@@ -24,12 +24,20 @@ public enum ReviewLabel {
 	OVERPAYMENT,
 	/** A transfer was verified but the deposit is still short. */
 	UNDERPAYMENT,
-	/** An active Staff hold (BE #165); never derived yet. */
+	/** At least one active Staff hold (Decision BJ4, BJ7). */
 	STAFF_HOLD;
 
 	/** What the labels are read from: the Payment row and two facts about its transactions. */
 	public record Facts(String settlementStatus, String workflowState, long payable, long requiredPrepayment,
-			long verifiedNetPaid, Instant paymentDueAt, boolean hasReportedTransfer, boolean hasVerifiedTransfer) {
+			long verifiedNetPaid, Instant paymentDueAt, boolean hasReportedTransfer, boolean hasVerifiedTransfer,
+			boolean hasActiveHold) {
+
+		/** Without an active hold. */
+		public Facts(String settlementStatus, String workflowState, long payable, long requiredPrepayment,
+				long verifiedNetPaid, Instant paymentDueAt, boolean hasReportedTransfer, boolean hasVerifiedTransfer) {
+			this(settlementStatus, workflowState, payable, requiredPrepayment, verifiedNetPaid, paymentDueAt,
+					hasReportedTransfer, hasVerifiedTransfer, false);
+		}
 
 		boolean depositMissing() {
 			return this.verifiedNetPaid < this.requiredPrepayment;
@@ -58,6 +66,9 @@ public enum ReviewLabel {
 		}
 		if (facts.hasVerifiedTransfer() && facts.depositMissing()) {
 			labels.add(UNDERPAYMENT);
+		}
+		if (facts.hasActiveHold()) {
+			labels.add(STAFF_HOLD);
 		}
 		return labels;
 	}
