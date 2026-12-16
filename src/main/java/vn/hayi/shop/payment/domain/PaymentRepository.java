@@ -31,6 +31,11 @@ public interface PaymentRepository extends Repository<Payment, UUID> {
 	@Query("select p from Payment p where p.id = :id and p.branchId = :branchId")
 	Optional<Payment> lockByIdAndBranchId(UUID id, UUID branchId);
 
+	/** As {@link #lockByOrderId}, for the Payment jobs (BE #164). */
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@Query("select p from Payment p where p.id = :id")
+	Optional<Payment> lockById(UUID id);
+
 	List<Payment> findByOrderIdIn(Collection<UUID> orderIds);
 
 }
