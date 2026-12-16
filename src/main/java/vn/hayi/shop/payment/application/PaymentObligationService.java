@@ -1,6 +1,7 @@
 package vn.hayi.shop.payment.application;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -15,6 +16,7 @@ import vn.hayi.shop.payment.api.PaymentMethodConfigs.PaymentQuote;
 import vn.hayi.shop.payment.api.PaymentObligations;
 import vn.hayi.shop.payment.domain.Payment;
 import vn.hayi.shop.payment.domain.PaymentErrorCode;
+import vn.hayi.shop.payment.domain.PaymentHoldRepository;
 import vn.hayi.shop.payment.domain.PaymentMethod;
 import vn.hayi.shop.payment.domain.PaymentRepository;
 import vn.hayi.shop.payment.domain.PrepaymentRequirement;
@@ -28,10 +30,13 @@ class PaymentObligationService implements PaymentObligations {
 
 	private final PaymentRepository payments;
 
+	private final PaymentHoldRepository holds;
+
 	private final Clock clock;
 
-	PaymentObligationService(PaymentRepository payments, Clock clock) {
+	PaymentObligationService(PaymentRepository payments, PaymentHoldRepository holds, Clock clock) {
 		this.payments = payments;
+		this.holds = holds;
 		this.clock = clock;
 	}
 
@@ -92,6 +97,19 @@ class PaymentObligationService implements PaymentObligations {
 		return this.payments.lockByOrderId(orderId)
 			.map(payment -> payment.getPaidAmount() - payment.getRefundedAmount() > 0)
 			.orElse(false);
+	}
+
+	@Override
+	@Transactional(propagation = Propagation.MANDATORY)
+	public ReviewCancellation reviewCancellation(UUID orderId) {
+		Instant now = this.clock.instant();
+		Payment payment = this.payments.lockByOrderId(orderId).orElse(null);
+		if (payment == null || !payment.reviewExpired(now)) {
+			return ReviewCancellation.NOT_DUE;
+		}
+		return this.holds
+			.findByPaymentIdAndReleasedAtIsNullAndHeldUntilAfterOrderByCreatedAtAscIdAsc(payment.getId(), now)
+			.isEmpty() ? ReviewCancellation.DUE : ReviewCancellation.HELD;
 	}
 
 	@Override

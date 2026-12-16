@@ -32,6 +32,23 @@ public interface PaymentObligations {
 	 */
 	boolean holdsVerifiedMoney(UUID orderId);
 
+	/** Whether the review auto-cancel still applies now (Decision BJ3, BJ4). */
+	enum ReviewCancellation {
+		/** In review past its expiry, no active hold, nothing verified: Order may cancel. */
+		DUE,
+		/** An active Staff hold pauses it. */
+		HELD,
+		/** No longer in review, not yet expired, or money arrived. */
+		NOT_DUE
+	}
+
+	/**
+	 * Decides again, under the Payment's row lock, what the job decided when it asked for the cancellation (Decision
+	 * BJ2–BJ4): a hold placed or money verified since then wins. Call it in the cancelling transaction, after the
+	 * Order row is locked (lock order Order → Payment).
+	 */
+	ReviewCancellation reviewCancellation(UUID orderId);
+
 	/**
 	 * The Order was cancelled (AGGREGATE-MAP T5): a Payment with nothing collected becomes {@code CANCELLED}, in the
 	 * caller's transaction. A Payment that collected money needs a Refund (Decision G6, S8); until then the caller

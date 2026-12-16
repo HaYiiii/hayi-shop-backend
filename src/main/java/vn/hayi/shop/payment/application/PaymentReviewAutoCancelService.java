@@ -108,14 +108,20 @@ public class PaymentReviewAutoCancelService {
 		return true;
 	}
 
-	/** One request per review: Order's answer is final (it cancels, or logs why it does not). */
+	/**
+	 * One request per review, unless a hold came after it: Order refuses a request that a hold overtook (Decision
+	 * BJ4), so once that hold is over the review asks again. Any other answer of Order is final.
+	 */
 	private boolean alreadyRequested(Payment payment) {
 		return this.jdbc.sql("""
-				SELECT COUNT(*) FROM evt_outbox_event
-				WHERE aggregate_type = 'Payment' AND aggregate_id = ? AND event_type = ? AND occurred_at >= ?
+				SELECT COUNT(*) FROM evt_outbox_event e
+				WHERE e.aggregate_type = 'Payment' AND e.aggregate_id = ? AND e.event_type = ? AND e.occurred_at >= ?
+				  AND NOT EXISTS (SELECT 1 FROM pay_payment_hold h WHERE h.payment_id = ?
+				    AND h.created_at >= e.occurred_at)
 				""")
 			.params(UuidBinary.toBytes(payment.getId()), CANCELLATION_REQUESTED,
-					LocalDateTime.ofInstant(payment.getReviewRequiredAt(), ZoneOffset.UTC))
+					LocalDateTime.ofInstant(payment.getReviewRequiredAt(), ZoneOffset.UTC),
+					UuidBinary.toBytes(payment.getId()))
 			.query(Long.class)
 			.single() > 0;
 	}

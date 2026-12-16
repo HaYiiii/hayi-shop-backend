@@ -180,6 +180,51 @@ class PaymentHoldAutoCancelTest extends CustomerOrderTestSupport {
 	}
 
 	@Test
+	void aHoldPlacedAfterTheRequestWinsAndTheReviewAsksAgainOnceItIsOver() throws Exception {
+		assertThat(requestsAfterRun()).isEqualTo(1);
+		assertThat(hold("Khách vừa gọi", this.now.plus(Duration.ofMinutes(20))).getStatus()).isEqualTo(201);
+
+		deliverRequests();
+
+		assertThat(orderStatus()).as("Order decides again under the Payment lock (BJ4)").isEqualTo("PENDING");
+		assertThat(requestsAfterRun()).as("not while the hold lasts").isEqualTo(1);
+
+		this.clock.freezeAt(this.now.plus(Duration.ofMinutes(20)));
+		assertThat(requestsAfterRun()).as("the hold is over: the review asks again").isEqualTo(2);
+		deliverRequests();
+		assertThat(orderStatus()).isEqualTo("CANCELLED");
+	}
+
+	@Test
+	void aRequestOvertakenByAHoldIsAskedAgainAfterTheRelease() throws Exception {
+		requestsAfterRun();
+		String holdId = JsonPath.read(hold("Chờ đối soát", this.now.plus(Duration.ofHours(2))).getContentAsString(),
+				"$.payment.holds[0].holdId");
+		deliverRequests();
+		assertThat(orderStatus()).isEqualTo("PENDING");
+
+		release(holdId);
+		this.clock.freezeAt(this.now.plusSeconds(1));
+
+		assertThat(requestsAfterRun()).isEqualTo(2);
+		deliverRequests();
+		assertThat(orderStatus()).isEqualTo("CANCELLED");
+	}
+
+	@Test
+	void moneyVerifiedAfterTheRequestKeepsTheOrder() {
+		requestsAfterRun();
+		this.jdbc.sql("UPDATE pay_payment SET paid_amount = 5000, settlement_status = 'PARTIALLY_PAID'"
+				+ " WHERE id = UUID_TO_BIN(?)")
+			.param(this.paymentId)
+			.update();
+
+		deliverRequests();
+
+		assertThat(orderStatus()).isEqualTo("PENDING");
+	}
+
+	@Test
 	void releasingAHoldLetsTheAutoCancelRunAgain() throws Exception {
 		String holdId = JsonPath.read(hold("Chờ đối soát", this.now.plus(Duration.ofHours(2))).getContentAsString(),
 				"$.payment.holds[0].holdId");
