@@ -129,6 +129,28 @@ public class RealtimeHub {
 		}));
 	}
 
+	/**
+	 * Completes every open stream (BE #156): called when the app stops, before the web server's graceful shutdown, so
+	 * shutdown does not wait out its timeout for streams that never end. Clients reconnect with {@code Last-Event-ID}.
+	 * @return how many streams were closed
+	 */
+	public int closeAll() {
+		int closed = 0;
+		for (Set<SseEmitter> listeners : this.emitters.values()) {
+			for (SseEmitter emitter : listeners) {
+				listeners.remove(emitter);
+				try {
+					emitter.complete();
+				}
+				catch (IllegalStateException ex) {
+					// already completed
+				}
+				closed++;
+			}
+		}
+		return closed;
+	}
+
 	/** Open streams of a channel, for tests and metrics. */
 	public int listeners(Channel channel) {
 		return this.emitters.getOrDefault(channel, Set.of()).size();

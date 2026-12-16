@@ -18,7 +18,10 @@ Tài liệu chuẩn (nguồn sự thật nghiệp vụ & thiết kế): `../../H
 ./gradlew test --tests '*ModularityTest'   # kiểm tra ranh giới module
 ```
 
-Chạy với Testcontainers thay vì compose: chạy `TestHayiShopApplication` (src/test).
+Chạy với Testcontainers thay vì compose: chạy `TestHayiShopApplication` (src/test). Cấu hình test tắt Outbox relay và
+các job định kỳ, nên khi chạy app theo cách này cần thêm `--hayi.outbox.relay.enabled=true --hayi.jobs.enabled=true`
+để sự kiện được gửi đi (SSE, chuyển giỏ hàng…) và các job chạy. Job chạy dưới ShedLock (bảng `shedlock`), nên nhiều
+instance không chạy trùng một job.
 
 ## Owner đầu tiên, khóa ký JWT & MFA
 

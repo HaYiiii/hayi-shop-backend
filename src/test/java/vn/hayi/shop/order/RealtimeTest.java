@@ -15,6 +15,7 @@ import jakarta.servlet.http.Cookie;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MvcResult;
@@ -24,6 +25,7 @@ import vn.hayi.shop.platform.outbox.OutboxHandler;
 import vn.hayi.shop.platform.outbox.OutboxMessage;
 import vn.hayi.shop.platform.outbox.OutboxRelay;
 import vn.hayi.shop.platform.persistence.UuidBinary;
+import vn.hayi.shop.platform.realtime.RealtimeHub;
 import vn.hayi.shop.shared.id.UuidV7;
 
 /**
@@ -31,6 +33,9 @@ import vn.hayi.shop.shared.id.UuidV7;
  * of {@link CustomerOrderTestSupport}. The scheduled relay is off in tests; each test drains it.
  */
 class RealtimeTest extends CustomerOrderTestSupport {
+
+	@Autowired
+	RealtimeHub hub;
 
 	@AfterEach
 	void resetClock() {
@@ -96,6 +101,22 @@ class RealtimeTest extends CustomerOrderTestSupport {
 				paymentId, "\"settlementStatus\":\"PARTIALLY_PAID\"");
 		assertThat(customerStream.getResponse().getContentAsString()).contains("event:payment.changed", orderId);
 		assertThat(otherCustomerStream.getResponse().getContentAsString()).doesNotContain(orderId);
+	}
+
+	@Test
+	void stoppingTheAppClosesOpenStreamsBeforeTheGracefulShutdown() throws Exception {
+		Session manager = staffAt(this.branch, "MANAGER");
+		MvcResult stream = open(branchStream(manager, this.branch, null));
+		assertThat(this.hub.listeners(RealtimeHub.Channel.branch(this.branch))).isPositive();
+
+		int closed = this.hub.closeAll();
+
+		assertThat(closed).isPositive();
+		assertThat(this.hub.listeners(RealtimeHub.Channel.branch(this.branch))).isZero();
+		// Throws when the async request is still open after 5 s; a completed SSE stream has no result value.
+		org.assertj.core.api.Assertions.assertThatCode(() -> stream.getAsyncResult(5_000))
+			.as("the async request ends, so nothing waits for it")
+			.doesNotThrowAnyException();
 	}
 
 	@Test
