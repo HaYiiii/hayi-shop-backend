@@ -1,7 +1,10 @@
 package vn.hayi.shop.payment.application;
 
 import java.time.Clock;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
@@ -60,12 +63,27 @@ class PaymentObligationService implements PaymentObligations {
 	@Override
 	@Transactional(readOnly = true)
 	public PrepaymentEligibility prepaymentEligibility(UUID orderId) {
-		// Payment §9.12 through the one rule Staff verification also answers with (BE #162); BE #163 adds the rest.
 		return this.payments.findByOrderId(orderId)
-			.map(payment -> new PrepaymentEligibility(payment.prepaymentSatisfied(),
-					payment.getRequiredPrepaymentAmount(), payment.getPaidAmount() - payment.getRefundedAmount(),
-					payment.prepaymentSatisfied() ? List.of() : List.of("PREPAYMENT_REQUIRED")))
+			.map(PaymentObligationService::eligibility)
 			.orElseThrow(() -> new IllegalStateException("Order " + orderId + " has no Payment"));
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public Map<UUID, PrepaymentEligibility> prepaymentEligibilities(Collection<UUID> orderIds) {
+		if (orderIds.isEmpty()) {
+			return Map.of();
+		}
+		Map<UUID, PrepaymentEligibility> found = new HashMap<>();
+		this.payments.findByOrderIdIn(orderIds)
+			.forEach(payment -> found.put(payment.getOrderId(), eligibility(payment)));
+		return found;
+	}
+
+	/** Payment §9.12, from the Payment's own amounts (paid = Σ SUCCEEDED received, BI2). */
+	private static PrepaymentEligibility eligibility(Payment payment) {
+		return new PrepaymentEligibility(payment.getPrepaymentRequirement(), payment.getRequiredPrepaymentAmount(),
+				payment.getPaidAmount() - payment.getRefundedAmount(), payment.prepaymentReasons());
 	}
 
 	@Override

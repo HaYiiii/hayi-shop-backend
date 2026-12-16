@@ -1,6 +1,7 @@
 package vn.hayi.shop.order.domain;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -25,6 +26,10 @@ public interface OrderRepository extends Repository<Order, UUID> {
 
 	/** Many Orders by id, in no particular order; their items come in batches ({@code @BatchSize}). */
 	List<Order> findByIdIn(Collection<UUID> ids);
+
+	/** The ids of a Branch's Orders for one requested day: what the Board's {@code paymentState} filter reads. */
+	@Query("select o.id from SalesOrder o where o.branchId = :branchId and o.requestedDate = :requestedDate")
+	List<UUID> idsAt(UUID branchId, LocalDate requestedDate);
 
 	/** The Order only when it is this Customer's (API README §3.2). */
 	Optional<Order> findByIdAndCustomerId(UUID id, UUID customerId);

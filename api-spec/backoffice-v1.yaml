@@ -3164,9 +3164,8 @@ paths:
         (default) sorts by `requestedDate`, `slotStart`, `placedAt`; `view=STATUS` by lifecycle order, then slot. Filters
         combine with AND; `paymentState` is the Payment `settlementStatus`. `q`: exactly 4 digits → the last 4 digits of
         the recipient phone; otherwise the `orderCode`, case-insensitive, as a prefix when ≥ 6 characters. Offset paged
-        (README §5). `payment` is a projection of the Payment (Decision C): with `PAY_AT_STORE` only (S6) every Order
-        is `eligibleForConfirmation`. `checklistProgress.total` counts cups; `done` stays 0 until the checklist (BE #139).
-        `allowedActions` follow the state and the caller's permissions at this Branch (§3.2). The phone is always masked
+        (README §5). `payment` is a projection of the Payment (Decision C, Payment §9.12): `eligibleForConfirmation` is true for `NOT_REQUIRED`, or once the verified net paid covers the required prepayment; a reported transfer does not count (`ineligibleReasons` `PAYMENT_PENDING_VERIFICATION`, otherwise `PREPAYMENT_NOT_SATISFIED`). `checklistProgress.total` counts cups; `done` stays 0 until the checklist (BE #139).
+        `allowedActions` follow the state, the prepayment (`CONFIRM` / `START_PREPARING` only when eligible) and the caller's permissions at this Branch (§3.2). The phone is always masked
         on the Board.
       parameters:
         - name: view
@@ -3193,7 +3192,7 @@ paths:
         - name: paymentState
           in: query
           required: false
-          description: Only Orders whose Payment is in these settlement statuses.
+          description: Only Orders whose Payment is in these settlement statuses. Accepted only together with `requestedDate` (user decision 2026-12-14), else `400 VALIDATION_FAILED` (`requestedDate` `REQUIRED`).
           style: form
           explode: false
           schema:

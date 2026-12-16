@@ -8,6 +8,7 @@ import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -25,7 +26,11 @@ import vn.hayi.shop.order.domain.OrderRepository;
 import vn.hayi.shop.order.domain.OrderStatus;
 import vn.hayi.shop.payment.api.OrderPayments;
 import vn.hayi.shop.payment.api.OrderPayments.PaymentState;
+import vn.hayi.shop.payment.api.PaymentObligations;
+import vn.hayi.shop.payment.api.PaymentObligations.PrepaymentEligibility;
+import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.DomainException;
+import vn.hayi.shop.shared.error.RuleViolationsException;
 import vn.hayi.shop.staff.api.PreparationChecklists;
 
 /**
@@ -55,11 +60,14 @@ public class BranchOrderQueries {
 
 	private final PreparationChecklists checklists;
 
-	BranchOrderQueries(OrderBoardQuery board, OrderRepository orders, OrderPayments payments, BranchDirectory branches,
-			Clock clock, PreparationChecklists checklists) {
+	private final PaymentObligations obligations;
+
+	BranchOrderQueries(OrderBoardQuery board, OrderRepository orders, OrderPayments payments,
+			PaymentObligations obligations, BranchDirectory branches, Clock clock, PreparationChecklists checklists) {
 		this.board = board;
 		this.orders = orders;
 		this.payments = payments;
+		this.obligations = obligations;
 		this.branches = branches;
 		this.clock = clock;
 		this.checklists = checklists;
@@ -89,15 +97,32 @@ public class BranchOrderQueries {
 			List<String> allowedActions) {
 	}
 
-	/** The prepayment projection (Decision C); with {@code PAY_AT_STORE} only (S6) always eligible. */
+	/** The prepayment projection (Decision C, Payment §9.12). */
 	public record BoardPayment(String method, String settlementStatus, String workflowState,
 			boolean eligibleForConfirmation, List<String> ineligibleReasons) {
 	}
 
 	@Transactional(readOnly = true)
 	public BoardPage board(UUID branchId, BoardQuery query, StaffAbilities abilities) {
-		Set<UUID> byPayment = (query.paymentStates() == null || query.paymentStates().isEmpty()) ? null
-				: this.payments.orderIdsAt(branchId, query.paymentStates());
+		boolean filterByPayment = query.paymentStates() != null && !query.paymentStates().isEmpty();
+		if (filterByPayment && query.requestedDate() == null) {
+			// User decision 2026-12-14 (PR #144 review): the Payment read is bounded to one day of Orders.
+			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED,
+					List.of(new RuleViolationsException.Violation("requestedDate", "REQUIRED")));
+		}
+		Set<UUID> byPayment = null;
+		if (filterByPayment) {
+			// One day of the Branch's Orders, then their Payments in one read.
+			Set<String> wanted = query.paymentStates();
+			byPayment = new HashSet<>();
+			for (Map.Entry<UUID, String> entry : this.payments
+				.settlementStatuses(this.orders.idsAt(branchId, query.requestedDate()))
+				.entrySet()) {
+				if (wanted.contains(entry.getValue())) {
+					byPayment.add(entry.getKey());
+				}
+			}
+		}
 		String q = (query.q() != null) ? query.q().strip() : "";
 		String phoneSuffix = null;
 		String codePrefix = null;
@@ -126,12 +151,13 @@ public class BranchOrderQueries {
 			this.orders.findByIdIn(found.orderIds()).forEach(order -> loaded.put(order.getId(), order));
 		}
 		Map<UUID, PaymentState> paymentsById = this.payments.forOrders(found.orderIds());
+		Map<UUID, PrepaymentEligibility> eligibility = this.obligations.prepaymentEligibilities(found.orderIds());
 		Map<UUID, PreparationChecklists.Progress> progress = this.checklists.progress(found.orderIds());
 		Instant now = this.clock.instant();
 		List<BoardItem> items = new ArrayList<>();
 		for (UUID id : found.orderIds()) {
 			Order order = loaded.get(id);
-			items.add(item(order, paymentsById.get(id), progress.get(id), abilities, now));
+			items.add(item(order, paymentsById.get(id), eligibility.get(id), progress.get(id), abilities, now));
 		}
 		return new BoardPage(items, query.page(), query.size(), found.total());
 	}
@@ -207,25 +233,26 @@ public class BranchOrderQueries {
 					"No Order " + orderId + " at Branch " + branchId));
 		PaymentState payment = this.payments.forOrder(orderId)
 			.orElseThrow(() -> new IllegalStateException("Order " + orderId + " has no Payment"));
+		boolean prepaid = this.obligations.prepaymentEligibility(orderId).eligible();
 		return CustomerOrderQueries.detailOf(order, payment,
 				CustomerOrderQueries.label(this.branches.labels(List.of(branchId)), branchId),
-				staffActions(order.getStatus(), abilities));
+				staffActions(order.getStatus(), prepaid, abilities));
 	}
 
 	/**
-	 * API 04 §3.1 rules, §3.2 guards: what Staff may do now. The prepayment guard always passes while only
-	 * {@code PAY_AT_STORE} exists (S6); cancelling after {@code PREPARING} starts needs the privileged permission
-	 * (Order §7.6).
+	 * API 04 §3.1 rules, §3.2 guards: what Staff may do now. {@code CONFIRM} and {@code START_PREPARING} need the
+	 * prepayment to be {@code ELIGIBLE} (Payment §9.12, Order §7.11–§7.12); cancelling after {@code PREPARING} starts
+	 * needs the privileged permission (Order §7.6).
 	 */
-	static List<String> staffActions(OrderStatus status, StaffAbilities can) {
+	static List<String> staffActions(OrderStatus status, boolean prepaid, StaffAbilities can) {
 		List<String> actions = new ArrayList<>();
 		switch (status) {
 			case PENDING -> {
-				add(actions, can.confirm(), "CONFIRM");
+				add(actions, can.confirm() && prepaid, "CONFIRM");
 				add(actions, can.cancel(), "CANCEL");
 			}
 			case CONFIRMED -> {
-				add(actions, can.prepare(), "START_PREPARING");
+				add(actions, can.prepare() && prepaid, "START_PREPARING");
 				add(actions, can.cancel(), "CANCEL");
 			}
 			case PREPARING -> {
@@ -249,19 +276,19 @@ public class BranchOrderQueries {
 		}
 	}
 
-	private static BoardItem item(Order order, PaymentState payment, PreparationChecklists.Progress progress,
-			StaffAbilities abilities, Instant now) {
+	private static BoardItem item(Order order, PaymentState payment, PrepaymentEligibility eligibility,
+			PreparationChecklists.Progress progress, StaffAbilities abilities, Instant now) {
 		Instant slotStart = order.getRequestedStartAt();
 		// Whole minutes, cut toward zero: 42.9 min ahead → 42, 5.4 min late → −5.
 		long minutesToSlot = Duration.between(now, slotStart).toMinutes();
 		boolean late = now.isAfter(slotStart) && UNFINISHED.contains(order.getStatus());
 		BoardPayment projection = new BoardPayment(payment.method(), payment.settlementStatus(),
-				payment.workflowState(), true, List.of());
+				payment.workflowState(), eligibility.eligible(), eligibility.reasons());
 		return new BoardItem(order.getId(), order.getOrderCode(), order.getStatus().name(), order.getRequestedDate(),
 				order.getSlotStart(), order.getSlotEnd(), minutesToSlot, late, order.getItemCount(),
 				order.getGrandTotal(), order.getRecipientName(), order.getRecipientPhone(), projection,
 				(progress != null) ? progress.done() : 0, (progress != null) ? progress.total() : order.getItemCount(),
-				staffActions(order.getStatus(), abilities));
+				staffActions(order.getStatus(), eligibility.eligible(), abilities));
 	}
 
 }
