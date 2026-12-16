@@ -1,6 +1,7 @@
 package vn.hayi.shop.order;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.clearInvocations;
@@ -14,13 +15,17 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.jayway.jsonpath.JsonPath;
 import vn.hayi.shop.identity.BackofficeAuth.Session;
+import vn.hayi.shop.order.application.BranchPaymentReviews;
+import vn.hayi.shop.payment.api.PaymentReviews;
 import vn.hayi.shop.platform.persistence.UuidBinary;
 import vn.hayi.shop.shared.id.UuidV7;
 
@@ -36,6 +41,15 @@ class PaymentReviewQueueTest extends CustomerOrderTestSupport {
 	JdbcClient spiedJdbc;
 
 	Session manager;
+
+	@Autowired
+	BranchPaymentReviews branchReviews;
+
+	@Autowired
+	PaymentReviews paymentReviews;
+
+	@Autowired
+	TransactionTemplate transactions;
 
 	@BeforeEach
 	void setUpManager() {
@@ -214,6 +228,91 @@ class PaymentReviewQueueTest extends CustomerOrderTestSupport {
 	}
 
 	// --- helpers ------------------------------------------------------------------------------------------------
+
+	// --- hardening (BE #175) ------------------------------------------------------------------------------------
+
+	@Test
+	void sortAcceptsOnlyTheDocumentedOrder() throws Exception {
+		String reported = placeOrder(this.customer, this.branch, 1);
+		transaction(reported, "CUSTOMER_REPORTED", null);
+
+		MockHttpServletResponse sorted = perform(this.manager,
+				get(queuePath(this.branch)).param("sort", "paymentDueAt,asc"));
+		assertThat(sorted.getStatus()).as(sorted.getContentAsString()).isEqualTo(200);
+		assertThat(JsonPath.<List<String>>read(sorted.getContentAsString(), "$.items[*].orderId"))
+			.containsExactly(reported);
+
+		assertProblem(perform(this.manager, get(queuePath(this.branch)).param("sort", "createdAt,desc")), 400,
+				"VALIDATION_FAILED");
+	}
+
+	@Test
+	void aPaymentWithoutItsOrderIsADataError() {
+		UUID orphanOrder = UuidV7.generate();
+		UUID payment = payment(orphanOrder, "UNPAID", "REVIEW_REQUIRED");
+
+		assertThatThrownBy(() -> this.branchReviews.queue(this.branch, null, 0, 50))
+			.isInstanceOf(IllegalStateException.class)
+			.hasMessageContaining(payment.toString())
+			.hasMessageContaining(orphanOrder.toString());
+	}
+
+	@Test
+	void theQueueReadsOnlyCandidatesOfALongHistory() {
+		this.jdbc.sql("""
+				INSERT INTO pay_payment (id, order_id, branch_id, payer_customer_id, payment_method,
+				  prepayment_requirement, payable_amount, paid_amount, settlement_status, created_at, updated_at)
+				WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+				SELECT UUID_TO_BIN(UUID()), UUID_TO_BIN(UUID()), ?, UUID_TO_BIN(UUID()), 'PAY_AT_STORE', 'NOT_REQUIRED',
+				  50000, 50000, 'PAID', NOW(6), NOW(6)
+				FROM n CROSS JOIN (SELECT 1 AS k UNION ALL SELECT 2 UNION ALL SELECT 3) three
+				""").param(UuidBinary.toBytes(this.branch)).update();
+		// QR orders the Review Auto-cancel (BE #165) cancelled with the deposit never paid: out of the queue too
+		this.jdbc.sql("""
+				INSERT INTO pay_payment (id, order_id, branch_id, payer_customer_id, payment_method,
+				  prepayment_requirement, payable_amount, required_prepayment_amount, settlement_status, workflow_state,
+				  created_at, updated_at)
+				WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+				SELECT UUID_TO_BIN(UUID()), UUID_TO_BIN(UUID()), ?, UUID_TO_BIN(UUID()), 'MANUAL_QR_TRANSFER',
+				  'PARTIAL_PREPAYMENT_REQUIRED', 50000, 20000, 'CANCELLED', 'REVIEW_REQUIRED', NOW(6), NOW(6)
+				FROM n
+				""").param(UuidBinary.toBytes(this.branch)).update();
+		UUID review = payment(UuidV7.generate(), "UNPAID", "REVIEW_REQUIRED");
+
+		long[] rowsRead = new long[1];
+		PaymentReviews.ReviewPage page = this.transactions.execute(tx -> {
+			long before = rowsRead();
+			PaymentReviews.ReviewPage found = this.paymentReviews.queue(this.branch, null, 0, 50);
+			rowsRead[0] = rowsRead() - before;
+			return found;
+		});
+
+		assertThat(page.items()).extracting(PaymentReviews.ReviewItem::paymentId).containsExactly(review);
+		assertThat(rowsRead[0]).as("rows read for 4001 Payments of the Branch: 3000 settled, 1000 cancelled unpaid QR")
+			.isLessThan(1000);
+	}
+
+	/** Rows this connection read by index range or by scan so far. */
+	private long rowsRead() {
+		return this.jdbc.sql("""
+				SELECT SUM(VARIABLE_VALUE) FROM performance_schema.session_status
+				WHERE VARIABLE_NAME IN ('Handler_read_next', 'Handler_read_rnd_next')
+				""").query(Long.class).single();
+	}
+
+	/** A Payment of this Branch written directly, for states Create Order does not make. */
+	private UUID payment(UUID orderId, String settlementStatus, String workflowState) {
+		UUID id = UuidV7.generate();
+		this.jdbc.sql("""
+				INSERT INTO pay_payment (id, order_id, branch_id, payer_customer_id, payment_method,
+				  prepayment_requirement, payable_amount, settlement_status, workflow_state, created_at, updated_at)
+				VALUES (?, ?, ?, ?, 'PAY_AT_STORE', 'NOT_REQUIRED', 50000, ?, ?, NOW(6), NOW(6))
+				""")
+			.params(UuidBinary.toBytes(id), UuidBinary.toBytes(orderId), UuidBinary.toBytes(this.branch),
+					UuidBinary.toBytes(UuidV7.generate()), settlementStatus, workflowState)
+			.update();
+		return id;
+	}
 
 	private int queriesFor(int size) throws Exception {
 		clearInvocations(this.spiedJdbc);

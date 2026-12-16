@@ -3297,6 +3297,11 @@ paths:
           in: query
           required: false
           schema: { $ref: '#/components/schemas/PaymentReviewLabel' }
+        - name: sort
+          in: query
+          required: false
+          description: API 05 §3.1, the only order (BE #175); any other value → `400 VALIDATION_FAILED`.
+          schema: { type: string, pattern: '^paymentDueAt,asc$', default: 'paymentDueAt,asc' }
         - name: page
           in: query
           required: false

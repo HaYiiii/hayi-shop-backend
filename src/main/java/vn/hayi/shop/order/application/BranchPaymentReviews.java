@@ -67,6 +67,11 @@ public class BranchPaymentReviews {
 			.collect(Collectors.toMap(Order::getId, Function.identity()));
 		return new QueuePage(found.items().stream().map(item -> {
 			Order order = byId.get(item.orderId());
+			if (order == null) {
+				// Every Payment is created for an Order (E1): a missing one is a data inconsistency, not a 404.
+				throw new IllegalStateException(
+						"Payment " + item.paymentId() + " has no Order " + item.orderId());
+			}
 			return new QueueItem(item, order.getOrderCode(), order.getStatus().name(), order.getSlotStart(),
 					order.getRequestedDate());
 		}).toList(), found.totalItems());
