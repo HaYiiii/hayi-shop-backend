@@ -28,6 +28,12 @@ public interface ObjectStore {
 	 */
 	Optional<StoredBytes> read(String bucket, String key, long maxBytes);
 
+	/**
+	 * Removes the object from the provider (Storage §18.8); no such object is not an error, so a retry is safe.
+	 * @throws RuntimeException when the provider fails: the caller keeps its row for the next run
+	 */
+	void delete(String bucket, String key);
+
 	/** The fixed URL of a {@code PUBLIC} object (Decision AF3). */
 	String publicUrl(String bucket, String key);
 
