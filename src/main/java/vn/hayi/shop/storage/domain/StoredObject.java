@@ -76,6 +76,9 @@ public class StoredObject {
 
 	private Instant finalizedAt;
 
+	/** When the business context dropped its link; the deletion grace period counts from it (W7, BE #182). */
+	private Instant archivedAt;
+
 	@Column(updatable = false)
 	private Instant createdAt;
 
@@ -114,8 +117,20 @@ public class StoredObject {
 		return object;
 	}
 
-	/** Only a {@code PENDING_UPLOAD} intent can be finalized (AF2). */
-	public void requirePendingUpload() {
+	/**
+	 * Only a {@code PENDING_UPLOAD} intent still inside its upload window can be finalized (AF2, BE #182). An intent
+	 * past {@code upload_expires_at}, or one the orphan cleanup already removed (never finalized), is
+	 * {@code UPLOAD_EXPIRED}; anything else that is not pending was finalized or failed before.
+	 */
+	public void requirePendingUpload(Instant now) {
+		boolean neverFinalized = this.finalizedAt == null;
+		boolean cleanedUp = this.status == StoredObjectStatus.DELETION_PENDING
+				|| this.status == StoredObjectStatus.DELETED;
+		if ((this.status == StoredObjectStatus.PENDING_UPLOAD && !now.isBefore(this.uploadExpiresAt))
+				|| (cleanedUp && neverFinalized)) {
+			throw new DomainException(StorageErrorCode.UPLOAD_EXPIRED,
+					"Upload " + this.id + " expired at " + this.uploadExpiresAt);
+		}
 		if (this.status != StoredObjectStatus.PENDING_UPLOAD) {
 			throw new DomainException(StorageErrorCode.UPLOAD_ALREADY_FINALIZED,
 					"Stored object " + this.id + " is " + this.status);
@@ -130,7 +145,7 @@ public class StoredObject {
 	 * @throws DomainException {@code UPLOAD_TOO_LARGE}, {@code UPLOAD_MIME_MISMATCH}, {@code UPLOAD_CHECKSUM_MISMATCH}
 	 */
 	public StoredObjectStatus finalizeWith(long actualSize, byte[] bytes, Instant now) {
-		requirePendingUpload();
+		requirePendingUpload(now);
 		if (actualSize > this.purpose.maxSizeBytes()) {
 			throw fail(StorageErrorCode.UPLOAD_TOO_LARGE, now);
 		}
@@ -163,6 +178,7 @@ public class StoredObject {
 			throw new IllegalStateException("Only an ACTIVE object can be archived, " + this.id + " is " + this.status);
 		}
 		this.status = StoredObjectStatus.ARCHIVED;
+		this.archivedAt = now;
 		this.updatedAt = now;
 		return true;
 	}

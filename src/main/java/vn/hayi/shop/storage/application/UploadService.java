@@ -87,7 +87,7 @@ public class UploadService {
 			throw new DomainException(CommonErrorCode.PERMISSION_DENIED,
 					"Only the user who asked for upload " + storedObjectId + " may finalize it");
 		}
-		object.requirePendingUpload();
+		object.requirePendingUpload(this.clock.instant());
 		ObjectStore.StoredBytes stored = this.store
 			.read(object.getBucket(), object.getObjectKey(), object.getPurpose().maxSizeBytes())
 			.orElseThrow(() -> new DomainException(StorageErrorCode.UPLOAD_NOT_FOUND_IN_STORAGE,

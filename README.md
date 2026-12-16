@@ -28,10 +28,11 @@ Dọn storage (BE #166, File Storage §18.8), cấu hình bằng duration của 
 | Thuộc tính | Mặc định | Ý nghĩa |
 |---|---|---|
 | `hayi.storage.cleanup.orphan-threshold` | `1h` | Upload chưa finalize bị dọn khi quá `upload_expires_at` + ngưỡng này; object `FAILED` khi lỗi đã quá ngưỡng này |
-| `hayi.storage.cleanup.deletion-grace` | `7d` | Object `ARCHIVED` (business đã gỡ liên kết) bị xoá khỏi bucket sau thời gian này |
+| `hayi.storage.cleanup.deletion-grace` | `7d` | Object `ARCHIVED` (business đã gỡ liên kết) bị xoá khỏi bucket sau thời gian này, tính từ `archived_at` |
+| `hayi.storage.cleanup.unlinked-age` | `7d` | Chứng từ thanh toán `ACTIVE` không giao dịch nào tham chiếu (chưa gắn hoặc đã bị thay) bị xoá sau thời gian này kể từ finalize (bucket private) |
 | `hayi.jobs.orphan-file-cleanup.interval`, `hayi.jobs.storage-deletion-cleanup.interval` | `1h` | Chu kỳ hai job |
 
-Object `ACTIVE` (đang dùng, kể cả chứng từ thanh toán) và `QUARANTINED` không bao giờ bị job xoá.
+Ngoài chứng từ thanh toán không được gắn (dòng trên), object `ACTIVE` và `QUARANTINED` không bao giờ bị job xoá; chứng từ đang gắn vào một giao dịch cũng vậy.
 
 ## Owner đầu tiên, khóa ký JWT & MFA
 
