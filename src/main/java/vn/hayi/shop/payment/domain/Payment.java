@@ -227,6 +227,25 @@ public class Payment {
 		this.updatedAt = now;
 	}
 
+	/**
+	 * The Payment Expiry job's rule (Payment §9.8, API 05 §4, BE #164): a QR Payment still open whose
+	 * {@code paymentDueAt} has come ({@code now >= paymentDueAt}, the same boundary {@link #qrAmountDue} refuses at)
+	 * without the deposit met goes to review. One that owes nothing (§9.12), is already in review, or is settled,
+	 * cancelled or refunded is left alone, so a second run changes nothing. The Order is not touched.
+	 * @return whether the Payment went to review
+	 */
+	public boolean flagMissedDue(Instant now, Duration grace) {
+		if (this.paymentMethod != PaymentMethod.MANUAL_QR_TRANSFER || this.paymentDueAt == null
+				|| now.isBefore(this.paymentDueAt) || REVIEW_REQUIRED.equals(this.workflowState)
+				|| (this.settlementStatus != SettlementStatus.UNPAID
+						&& this.settlementStatus != SettlementStatus.PARTIALLY_PAID)
+				|| prepaymentSatisfied()) {
+			return false;
+		}
+		reviewRequired(now, grace);
+		return true;
+	}
+
 	/** Payment §9.12: no deposit asked, or the verified net paid covers it. */
 	public boolean prepaymentSatisfied() {
 		return PrepaymentRequirement.NOT_REQUIRED.name().equals(this.prepaymentRequirement)
