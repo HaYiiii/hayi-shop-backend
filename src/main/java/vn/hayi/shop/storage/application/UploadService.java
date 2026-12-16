@@ -38,12 +38,26 @@ public class UploadService {
 
 	private final TransactionTemplate transactions;
 
+	private final CustomerUploadQuota customerQuota;
+
 	UploadService(StoredObjectRepository objects, ObjectStore store, Clock clock,
-			PlatformTransactionManager transactionManager) {
+			PlatformTransactionManager transactionManager, CustomerUploadQuota customerQuota) {
 		this.objects = objects;
 		this.store = store;
 		this.clock = clock;
 		this.transactions = new TransactionTemplate(transactionManager);
+		this.customerQuota = customerQuota;
+	}
+
+	/**
+	 * A Customer's intent (BE #160), within the per-Customer limits (BE #173).
+	 * @throws vn.hayi.shop.shared.error.ThrottledException {@code 429 RATE_LIMITED} over a limit
+	 */
+	@Transactional
+	public UploadIntent createCustomerIntent(String purpose, String fileName, String contentType, long sizeBytes,
+			String checksumSha256, UUID customerUserId) {
+		this.customerQuota.acquire(customerUserId);
+		return createIntent(purpose, fileName, contentType, sizeBytes, checksumSha256, customerUserId);
 	}
 
 	/** A new intent with its pre-signed {@code PUT}; the web layer has checked the request against the policy. */

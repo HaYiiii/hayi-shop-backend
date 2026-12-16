@@ -16,7 +16,7 @@ import com.github.benmanes.caffeine.cache.Expiry;
  * source addresses cannot grow it without limit. With several instances each enforces the limit on its own share of
  * the traffic.
  */
-final class FixedWindowRateLimiter {
+public final class FixedWindowRateLimiter {
 
 	private final Duration window;
 
@@ -24,7 +24,7 @@ final class FixedWindowRateLimiter {
 
 	private final Cache<String, Window> windows;
 
-	FixedWindowRateLimiter(Duration window, long maxKeys, Clock clock) {
+	public FixedWindowRateLimiter(Duration window, long maxKeys, Clock clock) {
 		this.window = window;
 		this.clock = clock;
 		this.windows = Caffeine.newBuilder()
@@ -55,7 +55,7 @@ final class FixedWindowRateLimiter {
 	/**
 	 * Counts one request. {@code firstRefusal} is true once per key and window, so a flood logs one event.
 	 */
-	Decision acquire(String key, int limit) {
+	public Decision acquire(String key, int limit) {
 		Instant now = this.clock.instant();
 		ConcurrentMap<String, Window> map = this.windows.asMap();
 		Window current = map.compute(key,
@@ -78,7 +78,7 @@ final class FixedWindowRateLimiter {
 		return this.windows.estimatedSize();
 	}
 
-	record Decision(boolean allowed, Duration retryAfter, boolean firstRefusal) {
+	public record Decision(boolean allowed, Duration retryAfter, boolean firstRefusal) {
 	}
 
 	private static final class Window {

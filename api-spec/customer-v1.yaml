@@ -942,7 +942,9 @@ paths:
         API 06 §1, customer surface (BE #160): only `PAYMENT_EVIDENCE` — `PRIVATE`, at most 5 MB, jpeg/png/webp/pdf.
         Another purpose or type, more than 5 MB or a malformed checksum → `400` (as Decision AF1). Returns the `PUT`
         to send the bytes to, valid 10 minutes, with the headers it was signed with, then call `finalize`. The object
-        lands in the private bucket and is never readable by URL. Requires `X-CSRF-Token`.
+        lands in the private bucket and is never readable by URL. Per Customer at most 20 intents an hour and 5 open
+        (not yet finalized, not expired) at once (BE #173) → else `429 RATE_LIMITED` + `Retry-After`. Requires
+        `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
       requestBody:
@@ -959,6 +961,7 @@ paths:
         '400': { $ref: '#/components/responses/ValidationFailed' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /uploads/{storedObjectId}/finalize:
     parameters:
       - name: storedObjectId

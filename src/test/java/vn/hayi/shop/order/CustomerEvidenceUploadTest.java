@@ -11,6 +11,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
@@ -24,6 +27,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 
 import com.jayway.jsonpath.JsonPath;
 import vn.hayi.shop.StorageTestcontainersConfiguration;
+import vn.hayi.shop.platform.persistence.UuidBinary;
 
 /**
  * A Customer uploads a transfer screenshot or receipt as payment evidence (BE #160, API 06 §1 customer surface,
@@ -104,6 +108,78 @@ class CustomerEvidenceUploadTest extends CustomerOrderTestSupport {
 
 		assertProblem(finalizeUpload(other, JsonPath.read(created.getContentAsString(), "$.storedObjectId")), 403,
 				"PERMISSION_DENIED");
+	}
+
+	// --- per-Customer limits (BE #173) ----------------------------------------------------------------------------
+
+	@Test
+	void aSixthOpenUploadWaitsUntilTheFirstExpires() throws Exception {
+		this.clock.freezeAt(Instant.now().truncatedTo(ChronoUnit.MILLIS));
+		try {
+			for (int i = 0; i < 5; i++) {
+				assertThat(intent(this.customer, "PAYMENT_EVIDENCE", "application/pdf", PDF).getStatus()).isEqualTo(201);
+			}
+
+			MockHttpServletResponse refused = intent(this.customer, "PAYMENT_EVIDENCE", "application/pdf", PDF);
+
+			assertProblem(refused, 429, "RATE_LIMITED");
+			assertThat(refused.getHeader("Retry-After")).as("the first intent expires in 10 minutes").isEqualTo("600");
+			assertThat(intent(signIn("Khách khác"), "PAYMENT_EVIDENCE", "application/pdf", PDF).getStatus())
+				.as("other customers are not affected")
+				.isEqualTo(201);
+
+			this.clock.advance(Duration.ofMinutes(10));
+			this.customer = signInAgain(this.customer);
+			assertThat(intent(this.customer, "PAYMENT_EVIDENCE", "application/pdf", PDF).getStatus())
+				.as("expired intents are no longer open")
+				.isEqualTo(201);
+		}
+		finally {
+			this.clock.reset();
+		}
+	}
+
+	@Test
+	void aTwentyFirstUploadInAnHourWaitsForTheWindowToEnd() throws Exception {
+		this.clock.freezeAt(Instant.now().truncatedTo(ChronoUnit.MILLIS));
+		try {
+			for (int i = 0; i < 20; i++) {
+				MockHttpServletResponse created = intent(this.customer, "PAYMENT_EVIDENCE", "application/pdf", PDF);
+				assertThat(created.getStatus()).as("intent %d", i + 1).isEqualTo(201);
+				closed(JsonPath.read(created.getContentAsString(), "$.storedObjectId"));
+			}
+
+			MockHttpServletResponse refused = intent(this.customer, "PAYMENT_EVIDENCE", "application/pdf", PDF);
+
+			assertProblem(refused, 429, "RATE_LIMITED");
+			assertThat(refused.getHeader("Retry-After")).as("the window started with the first intent").isEqualTo("3600");
+
+			this.clock.advance(Duration.ofHours(1));
+			this.customer = signInAgain(this.customer);
+			assertThat(intent(this.customer, "PAYMENT_EVIDENCE", "application/pdf", PDF).getStatus()).isEqualTo(201);
+		}
+		finally {
+			this.clock.reset();
+		}
+	}
+
+	/** The same Customer with a fresh session, after the clock moved past the access token's life. */
+	private Customer signInAgain(Customer customer) throws Exception {
+		MockHttpServletResponse login = this.mvc.perform(post("/api/customer/v1/auth/login")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"phone\": \"0%s\", \"password\": \"ca phe sua da\"}".formatted(customer.phone().substring(3))))
+			.andReturn()
+			.getResponse();
+		assertThat(login.getStatus()).as(login.getContentAsString()).isEqualTo(200);
+		return new Customer(customer.customerId(), customer.phone(), login.getCookie("hy_c_at").getValue(),
+				login.getCookie("hy_c_csrf").getValue());
+	}
+
+	/** As if finalize had failed: the intent no longer counts as open. */
+	private void closed(String storedObjectId) {
+		this.jdbc.sql("UPDATE sto_stored_object SET status = 'FAILED' WHERE id = ?")
+			.param(UuidBinary.toBytes(UUID.fromString(storedObjectId)))
+			.update();
 	}
 
 	private MockHttpServletResponse intent(Customer customer, String purpose, String contentType, byte[] bytes)

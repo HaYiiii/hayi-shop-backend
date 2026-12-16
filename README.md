@@ -34,6 +34,13 @@ Dọn storage (BE #166, File Storage §18.8), cấu hình bằng duration của 
 
 Ngoài chứng từ thanh toán không được gắn (dòng trên), object `ACTIVE` và `QUARANTINED` không bao giờ bị job xoá; chứng từ đang gắn vào một giao dịch cũng vậy.
 
+Giới hạn upload của Customer (BE #173), vượt → `429 RATE_LIMITED` + `Retry-After`:
+
+| Thuộc tính | Mặc định | Ý nghĩa |
+|---|---|---|
+| `hayi.storage.customer-upload.per-hour` | `20` | Số upload intent mỗi Customer trong một giờ (cửa sổ tính từ intent đầu; đếm trong bộ nhớ từng instance như rate limit public) |
+| `hayi.storage.customer-upload.max-open` | `5` | Số intent đang mở (`PENDING_UPLOAD` chưa hết hạn) cùng lúc, đếm trong DB |
+
 ## Owner đầu tiên, khóa ký JWT & MFA
 
 - **Owner bootstrap** (Decision K1): trên môi trường mới, khởi động app một lần với
