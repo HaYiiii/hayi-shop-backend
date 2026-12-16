@@ -267,6 +267,16 @@ class PaymentReviewQueueTest extends CustomerOrderTestSupport {
 				  50000, 50000, 'PAID', NOW(6), NOW(6)
 				FROM n CROSS JOIN (SELECT 1 AS k UNION ALL SELECT 2 UNION ALL SELECT 3) three
 				""").param(UuidBinary.toBytes(this.branch)).update();
+		// QR orders the Review Auto-cancel (BE #165) cancelled with the deposit never paid: out of the queue too
+		this.jdbc.sql("""
+				INSERT INTO pay_payment (id, order_id, branch_id, payer_customer_id, payment_method,
+				  prepayment_requirement, payable_amount, required_prepayment_amount, settlement_status, workflow_state,
+				  created_at, updated_at)
+				WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+				SELECT UUID_TO_BIN(UUID()), UUID_TO_BIN(UUID()), ?, UUID_TO_BIN(UUID()), 'MANUAL_QR_TRANSFER',
+				  'PARTIAL_PREPAYMENT_REQUIRED', 50000, 20000, 'CANCELLED', 'REVIEW_REQUIRED', NOW(6), NOW(6)
+				FROM n
+				""").param(UuidBinary.toBytes(this.branch)).update();
 		UUID review = payment(UuidV7.generate(), "UNPAID", "REVIEW_REQUIRED");
 
 		long[] rowsRead = new long[1];
@@ -278,7 +288,7 @@ class PaymentReviewQueueTest extends CustomerOrderTestSupport {
 		});
 
 		assertThat(page.items()).extracting(PaymentReviews.ReviewItem::paymentId).containsExactly(review);
-		assertThat(rowsRead[0]).as("rows read for 3001 Payments of the Branch, 3000 of them settled")
+		assertThat(rowsRead[0]).as("rows read for 4001 Payments of the Branch: 3000 settled, 1000 cancelled unpaid QR")
 			.isLessThan(1000);
 	}
 
