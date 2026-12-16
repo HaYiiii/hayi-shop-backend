@@ -22,12 +22,6 @@ public interface OrderPayments {
 	Map<UUID, PaymentState> forOrders(Collection<UUID> orderIds);
 
 	/**
-	 * The Orders of a Branch whose Payment is in one of {@code settlementStatuses}, for the Board's
-	 * {@code paymentState} filter (API 04 §3.1): Order never reads Payment tables itself.
-	 */
-	Set<UUID> orderIdsAt(UUID branchId, Collection<String> settlementStatuses);
-
-	/**
 	 * A Payment as API 04 §1 shows it.
 	 * @param outstandingAmount {@code payableAmount} − net paid ({@code paid − refunded}), never below 0 (API 05)
 	 */

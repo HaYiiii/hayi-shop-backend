@@ -53,16 +53,6 @@ class OrderPaymentQueries implements OrderPayments {
 			.collect(Collectors.toMap(Payment::getOrderId, OrderPaymentQueries::state));
 	}
 
-	@Override
-	@Transactional(readOnly = true)
-	public Set<UUID> orderIdsAt(UUID branchId, Collection<String> settlementStatuses) {
-		if (settlementStatuses.isEmpty()) {
-			return Set.of();
-		}
-		return Set.copyOf(this.payments.orderIdsAt(branchId,
-				settlementStatuses.stream().map(SettlementStatus::valueOf).toList()));
-	}
-
 	private static PaymentState state(Payment payment) {
 		return new PaymentState(payment.getId(), payment.getPaymentMethod().name(),
 				payment.getSettlementStatus().name(), payment.getWorkflowState(), payment.getPayableAmount(),

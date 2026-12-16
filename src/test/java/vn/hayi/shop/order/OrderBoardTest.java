@@ -119,15 +119,65 @@ class OrderBoardTest extends CustomerOrderTestSupport {
 		assertThat(ids(board(this.manager, "?requestedDate=" + DAY))).hasSize(3);
 		assertThat(ids(board(this.manager, "?requestedDate=" + DAY.plusDays(1)))).isEmpty();
 		assertThat(ids(board(this.manager, "?slotStart=09:00"))).containsExactly(c);
-		assertThat(ids(board(this.manager, "?paymentState=PAID"))).containsExactly(c);
-		assertThat(ids(board(this.manager, "?paymentState=UNPAID"))).containsExactlyInAnyOrder(a, b);
+		assertThat(ids(board(this.manager, "?requestedDate=" + DAY + "&paymentState=PAID"))).containsExactly(c);
+		assertThat(ids(board(this.manager, "?requestedDate=" + DAY + "&paymentState=UNPAID"))).containsExactlyInAnyOrder(a, b);
 		assertThat(ids(board(this.manager, "?q=8877"))).as("last 4 digits of the phone").containsExactly(a);
 		assertThat(ids(board(this.manager, "?q=" + codeOfB.toLowerCase()))).as("whole code").containsExactly(b);
 		assertThat(ids(board(this.manager, "?q=" + codeOfB.substring(0, codeOfB.length() - 2))))
 			.as("a prefix of 6+ characters")
 			.contains(b);
 		assertThat(ids(board(this.manager, "?q=HY1"))).as("under 6 characters: the whole code only").isEmpty();
-		assertThat(ids(board(this.manager, "?status=CONFIRMED&paymentState=PAID"))).isEmpty();
+		assertThat(ids(board(this.manager, "?requestedDate=" + DAY + "&status=CONFIRMED&paymentState=PAID"))).isEmpty();
+	}
+
+	@Test
+	void thePaymentFilterIsBoundedToOneRequestedDay() throws Exception {
+		String today = placeOrder(this.customer, this.branch, 1);
+		String otherDay = placeOrder(this.customer, this.branch, 1);
+		this.jdbc.sql("UPDATE ord_order SET requested_date = ? WHERE id = UUID_TO_BIN(?)")
+			.params(DAY.plusDays(1), otherDay)
+			.update();
+
+		assertThat(ids(board(this.manager, "?requestedDate=" + DAY + "&paymentState=UNPAID"))).containsExactly(today);
+		MockHttpServletResponse unbounded = perform(this.manager,
+				get("/api/backoffice/v1/branches/" + this.branch + "/orders?paymentState=UNPAID"));
+		assertProblem(unbounded, 400, "VALIDATION_FAILED");
+		assertThat(unbounded.getContentAsString()).contains("requestedDate", "REQUIRED");
+	}
+
+	@Test
+	void theBoardShowsWhetherEachOrderMayBeConfirmed() throws Exception {
+		String atStore = placeOrder(this.customer, this.branch, 1);
+		String reported = placeOrder(this.customer, this.branch, 1);
+		String unpaid = placeOrder(this.customer, this.branch, 1);
+		String prepaid = placeOrder(this.customer, this.branch, 1);
+		for (String orderId : List.of(reported, unpaid, prepaid)) {
+			this.jdbc.sql("UPDATE pay_payment SET payment_method = 'MANUAL_QR_TRANSFER',"
+					+ " prepayment_requirement = 'PARTIAL_PREPAYMENT_REQUIRED', required_prepayment_amount = 20000"
+					+ " WHERE order_id = UUID_TO_BIN(?)")
+				.params(orderId)
+				.update();
+		}
+		this.jdbc.sql("UPDATE pay_payment SET workflow_state = 'PENDING_VERIFICATION' WHERE order_id = UUID_TO_BIN(?)")
+			.params(reported)
+			.update();
+		this.jdbc.sql("UPDATE pay_payment SET paid_amount = 20000, settlement_status = 'PARTIALLY_PAID'"
+				+ " WHERE order_id = UUID_TO_BIN(?)")
+			.params(prepaid)
+			.update();
+
+		String board = board(this.manager, "?requestedDate=" + DAY);
+
+		assertThat(payment(board, atStore)).containsEntry("eligibleForConfirmation", true)
+			.containsEntry("ineligibleReasons", List.of());
+		assertThat(payment(board, reported)).containsEntry("eligibleForConfirmation", false)
+			.containsEntry("ineligibleReasons", List.of("PAYMENT_PENDING_VERIFICATION"));
+		assertThat(payment(board, unpaid)).containsEntry("ineligibleReasons", List.of("PREPAYMENT_NOT_SATISFIED"));
+		assertThat(payment(board, prepaid)).containsEntry("eligibleForConfirmation", true);
+		assertThat(actions(board, unpaid)).containsExactly("CANCEL");
+		assertThat(actions(board, prepaid)).containsExactly("CONFIRM", "CANCEL");
+		String detail = detail(this.manager, this.branch, unpaid).getContentAsString();
+		assertThat(JsonPath.<List<String>>read(detail, "$.allowedActions")).containsExactly("CANCEL");
 	}
 
 	@Test
@@ -205,6 +255,17 @@ class OrderBoardTest extends CustomerOrderTestSupport {
 
 	private List<String> actions(Session staff, String orderId) throws Exception {
 		return JsonPath.read(detail(staff, this.branch, orderId).getContentAsString(), "$.allowedActions");
+	}
+
+	private static Map<String, Object> payment(String board, String orderId) {
+		List<Map<String, Object>> found = JsonPath.read(board, "$.items[?(@.orderId == '" + orderId + "')].payment");
+		return found.getFirst();
+	}
+
+	private static List<String> actions(String board, String orderId) {
+		List<List<String>> found = JsonPath.read(board,
+				"$.items[?(@.orderId == '" + orderId + "')].allowedActions");
+		return found.getFirst();
 	}
 
 	private static List<String> ids(String board) {

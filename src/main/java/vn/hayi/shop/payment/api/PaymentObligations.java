@@ -1,7 +1,9 @@
 package vn.hayi.shop.payment.api;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -47,14 +49,31 @@ public interface PaymentObligations {
 	/**
 	 * @param reasons why not, e.g. {@code PAYMENT_PENDING_VERIFICATION}; empty when eligible
 	 */
-	record PrepaymentEligibility(boolean eligible, long requiredPrepaymentAmount, long verifiedNetPaidAmount,
-			List<String> reasons) {
+	/**
+	 * Payment §9.12 {@code GetPrepaymentEligibility}: {@code ELIGIBLE} exactly when {@code reasons} is empty.
+	 * @param reasons {@code PREPAYMENT_NOT_SATISFIED} or {@code PAYMENT_PENDING_VERIFICATION}
+	 * @param verifiedNetPaidAmount Σ SUCCEEDED − Σ completed refunds
+	 */
+	record PrepaymentEligibility(String prepaymentRequirement, long requiredPrepaymentAmount,
+			long verifiedNetPaidAmount, List<String> reasons) {
 
 		public PrepaymentEligibility {
 			reasons = List.copyOf(reasons);
 		}
 
+		public boolean eligible() {
+			return this.reasons.isEmpty();
+		}
+
+		/** {@code ELIGIBLE} or {@code NOT_ELIGIBLE}. */
+		public String result() {
+			return eligible() ? "ELIGIBLE" : "NOT_ELIGIBLE";
+		}
+
 	}
+
+	/** {@link #prepaymentEligibility} for many Orders in one read (Order Board, API 04 §3.1); no Payment = left out. */
+	Map<UUID, PrepaymentEligibility> prepaymentEligibilities(Collection<UUID> orderIds);
 
 	/**
 	 * What a Customer sees of a Payment (API 03 §3).

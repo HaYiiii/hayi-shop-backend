@@ -33,7 +33,4 @@ public interface PaymentRepository extends Repository<Payment, UUID> {
 
 	List<Payment> findByOrderIdIn(Collection<UUID> orderIds);
 
-	@Query("select p.orderId from Payment p where p.branchId = :branchId and p.settlementStatus in :statuses")
-	List<UUID> orderIdsAt(UUID branchId, Collection<SettlementStatus> statuses);
-
 }

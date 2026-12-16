@@ -2,6 +2,7 @@ package vn.hayi.shop.payment.domain;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 import jakarta.persistence.Column;
@@ -230,6 +231,19 @@ public class Payment {
 	public boolean prepaymentSatisfied() {
 		return PrepaymentRequirement.NOT_REQUIRED.name().equals(this.prepaymentRequirement)
 				|| this.paidAmount - this.refundedAmount >= this.requiredPrepaymentAmount;
+	}
+
+	/**
+	 * Why the Order may not be confirmed or prepared yet (Payment §9.12); empty = {@code ELIGIBLE}. A transfer the
+	 * Customer reported does not count until Staff verify it: while one waits the reason is
+	 * {@code PAYMENT_PENDING_VERIFICATION}, otherwise {@code PREPAYMENT_NOT_SATISFIED}.
+	 */
+	public List<String> prepaymentReasons() {
+		if (prepaymentSatisfied()) {
+			return List.of();
+		}
+		return List.of(PENDING_VERIFICATION.equals(this.workflowState) ? "PAYMENT_PENDING_VERIFICATION"
+				: "PREPAYMENT_NOT_SATISFIED");
 	}
 
 	private void requireOpen() {
