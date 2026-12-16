@@ -23,6 +23,16 @@ các job định kỳ, nên khi chạy app theo cách này cần thêm `--hayi.o
 để sự kiện được gửi đi (SSE, chuyển giỏ hàng…) và các job chạy. Job chạy dưới ShedLock (bảng `shedlock`), nên nhiều
 instance không chạy trùng một job.
 
+Dọn storage (BE #166, File Storage §18.8), cấu hình bằng duration của Spring:
+
+| Thuộc tính | Mặc định | Ý nghĩa |
+|---|---|---|
+| `hayi.storage.cleanup.orphan-threshold` | `1h` | Upload chưa finalize bị dọn khi quá `upload_expires_at` + ngưỡng này; object `FAILED` khi lỗi đã quá ngưỡng này |
+| `hayi.storage.cleanup.deletion-grace` | `7d` | Object `ARCHIVED` (business đã gỡ liên kết) bị xoá khỏi bucket sau thời gian này |
+| `hayi.jobs.orphan-file-cleanup.interval`, `hayi.jobs.storage-deletion-cleanup.interval` | `1h` | Chu kỳ hai job |
+
+Object `ACTIVE` (đang dùng, kể cả chứng từ thanh toán) và `QUARANTINED` không bao giờ bị job xoá.
+
 ## Owner đầu tiên, khóa ký JWT & MFA
 
 - **Owner bootstrap** (Decision K1): trên môi trường mới, khởi động app một lần với
