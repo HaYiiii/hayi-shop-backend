@@ -136,6 +136,52 @@ class BackofficeUploadTest {
 				"PERMISSION_DENIED");
 	}
 
+	@Test
+	void anImagePurposeRefusesAPdf() throws Exception {
+		assertInvalid(intent(this.admin, "PRODUCT_IMAGE", "application/pdf", 10, sha256(new byte[] { 1 })),
+				"contentType");
+	}
+
+	// --- refund evidence (API 06 §1.1, BE #186) -----------------------------------------------------------------
+
+	@Test
+	void aManagerUploadsAPdfAsPrivateRefundEvidence() throws Exception {
+		Session manager = managerAtSomeBranch();
+		byte[] pdf = "%PDF-1.7\n% chứng từ hoàn tiền\n".getBytes(StandardCharsets.UTF_8);
+
+		MockHttpServletResponse created = intent(manager, "REFUND_EVIDENCE", "application/pdf", pdf.length,
+				sha256(pdf));
+
+		assertThat(created.getStatus()).as(created.getContentAsString()).isEqualTo(201);
+		assertThat(JsonPath.<String>read(created.getContentAsString(), "$.upload.url"))
+			.contains("hayi-private-test/refund-evidence/");
+		assertThat(JsonPath.<List<String>>read(created.getContentAsString(), "$.constraints.allowedMimeTypes"))
+			.contains("application/pdf");
+		put(created, pdf);
+		String id = JsonPath.read(created.getContentAsString(), "$.storedObjectId");
+		MockHttpServletResponse done = finalizeUpload(manager, id);
+		assertThat(done.getStatus()).as(done.getContentAsString()).isEqualTo(200);
+		assertThat(JsonPath.<String>read(done.getContentAsString(), "$.status")).isEqualTo("ACTIVE");
+		assertThat(JsonPath.<Object>read(done.getContentAsString(), "$.publicUrl")).isNull();
+		StoredObjectInfo info = this.storedObjects.find(UUID.fromString(id)).orElseThrow();
+		assertThat(info.purpose()).isEqualTo(StoredObjectInfo.Purpose.REFUND_EVIDENCE);
+		assertThat(info.visibility()).isEqualTo(StoredObjectInfo.Visibility.PRIVATE);
+	}
+
+	@Test
+	void eachPurposeNeedsItsOwnPermission() throws Exception {
+		String sum = sha256(new byte[] { 1 });
+		// MANAGER holds REFUND_PROCESS but not CATALOG_MANAGE; STAFF holds neither.
+		Session manager = managerAtSomeBranch();
+		UUID staffId = this.fixtures.branchStaff();
+		this.fixtures.assignToBranch(staffId, UUID.randomUUID(), "STAFF");
+		Session staff = this.fixtures.openSession(staffId);
+
+		assertProblem(intent(manager, "PRODUCT_IMAGE", "image/png", 10, sum), 403, "PERMISSION_DENIED");
+		assertProblem(intent(staff, "REFUND_EVIDENCE", "application/pdf", 10, sum), 403, "PERMISSION_DENIED");
+		assertThat(intent(manager, "REFUND_EVIDENCE", "image/png", 10, sum).getStatus()).isEqualTo(201);
+	}
+
 	// --- finalize (AF2) -----------------------------------------------------------------------------------------
 
 	@Test
@@ -349,6 +395,12 @@ class BackofficeUploadTest {
 		return this.auth.perform(post(UPLOADS).contentType(MediaType.APPLICATION_JSON).content("""
 				{"purpose": "%s", "fileName": "matcha.img", "contentType": "%s", "sizeBytes": %d, "checksumSha256": "%s"}
 				""".formatted(purpose, contentType, size, checksum)), session, true);
+	}
+
+	private Session managerAtSomeBranch() {
+		UUID managerId = this.fixtures.branchStaff();
+		this.fixtures.assignToBranch(managerId, UUID.randomUUID(), "MANAGER");
+		return this.fixtures.openSession(managerId);
 	}
 
 	/** An intent declaring {@code declared}, then a {@code PUT} of {@code sent}. */

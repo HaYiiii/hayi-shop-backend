@@ -2232,10 +2232,13 @@ paths:
     post:
       tags: [Uploads]
       operationId: createUpload
-      summary: Ask for a pre-signed URL to upload one image
+      summary: Ask for a pre-signed URL to upload one image or refund evidence
       description: |
-        `CATALOG_MANAGE`. Only `PRODUCT_IMAGE` / `CATEGORY_IMAGE` in S2; a declared type outside jpeg/png/webp, more
-        than 5 MB or a malformed checksum → `400` (Decision AF1). Returns the `PUT` to send the bytes to, valid 10
+        The permission follows the purpose (API 06 §1.1, BE #186), at any Branch: `PRODUCT_IMAGE` /
+        `CATEGORY_IMAGE` → `CATALOG_MANAGE`; `REFUND_EVIDENCE` (private, for a Refund's `complete`) →
+        `REFUND_PROCESS`; holding neither, or not the one the purpose needs → `403 PERMISSION_DENIED`. A declared
+        type outside the purpose's list (images: jpeg/png/webp; refund evidence: also pdf → else `contentType`
+        `NOT_ALLOWED`), more than 5 MB or a malformed checksum → `400` (Decision AF1). Returns the `PUT` to send the bytes to, valid 10
         minutes, with the headers it was signed with, then call `finalize`. Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
@@ -2262,9 +2265,10 @@ paths:
     post:
       tags: [Uploads]
       operationId: finalizeUpload
-      summary: Check the uploaded bytes and make the image usable
+      summary: Check the uploaded bytes and make the file usable
       description: |
-        `CATALOG_MANAGE`; only the user who asked for the upload (else `403`). The server reads the object (Decision
+        `CATALOG_MANAGE` or `REFUND_PROCESS`; only the user who asked for the upload (else `403`). A PDF (refund
+        evidence) has no `width` / `height`. The server reads the object (Decision
         AF2): missing → `422 UPLOAD_NOT_FOUND_IN_STORAGE` (upload, then finalize again); over 5 MB →
         `422 UPLOAD_TOO_LARGE`; real type not jpeg/png/webp or not the declared one → `422 UPLOAD_MIME_MISMATCH`;
         SHA-256 differs → `422 UPLOAD_CHECKSUM_MISMATCH` (these three end the intent). Readable size → `ACTIVE` with
@@ -5022,11 +5026,12 @@ components:
         version: { type: integer, format: int64 }
     UploadPurpose:
       type: string
-      enum: [PRODUCT_IMAGE, CATEGORY_IMAGE]
-      description: What the file is for; S2 takes only these two (Decision AF1).
-    ImageMimeType:
+      enum: [PRODUCT_IMAGE, CATEGORY_IMAGE, REFUND_EVIDENCE]
+      description: What the file is for (Decision AF1; `REFUND_EVIDENCE` since BE #186, private).
+    UploadMimeType:
       type: string
-      enum: [image/jpeg, image/png, image/webp]
+      enum: [image/jpeg, image/png, image/webp, application/pdf]
+      description: '`application/pdf` only for `REFUND_EVIDENCE` (API 06 §1).'
     StaffAssignmentInput:
       type: object
       required: [branchId, assignmentType, effectiveFrom]
@@ -5175,7 +5180,7 @@ components:
       properties:
         purpose: { $ref: '#/components/schemas/UploadPurpose' }
         fileName: { type: string, minLength: 1, maxLength: 255 }
-        contentType: { $ref: '#/components/schemas/ImageMimeType' }
+        contentType: { $ref: '#/components/schemas/UploadMimeType' }
         sizeBytes: { type: integer, format: int64, minimum: 1, maximum: 5242880 }
         checksumSha256: { type: string, pattern: '^[0-9a-fA-F]{64}$', description: Hex SHA-256 of the bytes. }
     UploadIntent:

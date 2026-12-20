@@ -33,7 +33,21 @@ final class AuthorizationInterceptor implements HandlerInterceptor {
 		AuthenticatedSession session = AuthenticatedSession.require();
 		String branchId = branchIdOf(request);
 		Optional<UUID> branch = (branchId != null) ? parse(branchId) : Optional.empty();
-		for (Permission permission : method.getMethodAnnotation(RequiresPermission.class).value()) {
+		RequiresPermission required = method.getMethodAnnotation(RequiresPermission.class);
+		if (required.anyOf()) {
+			DomainException first = null;
+			for (Permission permission : required.value()) {
+				try {
+					check(session, permission, branchId, branch);
+					return true;
+				}
+				catch (DomainException denied) {
+					first = (first != null) ? first : denied;
+				}
+			}
+			throw first;
+		}
+		for (Permission permission : required.value()) {
 			check(session, permission, branchId, branch);
 		}
 		return true;
