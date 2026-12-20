@@ -1,0 +1,67 @@
+package vn.hayi.shop.order.web.backoffice;
+
+import java.util.UUID;
+
+import jakarta.servlet.http.HttpServletRequest;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.web.bind.annotation.RestController;
+
+import vn.hayi.shop.order.application.BranchPaymentReviews;
+import vn.hayi.shop.payment.api.PaymentRefunds;
+import vn.hayi.shop.payment.api.PaymentSettlements;
+import vn.hayi.shop.platform.idempotency.IdempotentCommands;
+import vn.hayi.shop.platform.security.AuthenticatedSession;
+import vn.hayi.shop.platform.security.ClientInfo;
+import vn.hayi.shop.platform.security.Permission;
+import vn.hayi.shop.platform.security.RequiresPermission;
+import vn.hayi.shop.platform.web.spec.backoffice.api.RefundsApi;
+import vn.hayi.shop.platform.web.spec.backoffice.model.RefundRequestedDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.RequestRefundRequestDto;
+
+/**
+ * Refunds of a Payment (API 05 §3.4, BE #184). Served by Order, as the Payment Review screens, because the answer is
+ * the Payment as Staff see it with its Order code.
+ */
+@RestController
+class BackofficeRefundController implements RefundsApi {
+
+	private final BranchPaymentReviews reviews;
+
+	private final IdempotentCommands idempotent;
+
+	private final HttpServletRequest request;
+
+	BackofficeRefundController(BranchPaymentReviews reviews, IdempotentCommands idempotent,
+			HttpServletRequest request) {
+		this.reviews = reviews;
+		this.idempotent = idempotent;
+		this.request = request;
+	}
+
+	@Override
+	@RequiresPermission(Permission.REFUND_REQUEST)
+	public ResponseEntity<RefundRequestedDto> requestRefund(UUID branchId, UUID paymentId,
+			RequestRefundRequestDto body, String xCsrfToken, String idempotencyKey) {
+		PaymentSettlements.Actor actor = actor();
+		PaymentRefunds.Request input = new PaymentRefunds.Request(body.getAmount(), body.getMethod().getValue(),
+				body.getReasonCode().getValue(), body.getReasonText());
+		return this.idempotent.required("REFUND_REQUEST", idempotencyKey, body, RefundRequestedDto.class,
+				Isolation.READ_COMMITTED, () -> {
+					BranchPaymentReviews.RefundRequested requested = this.reviews.requestRefund(branchId, paymentId,
+							input, actor);
+					return ResponseEntity.status(HttpStatus.CREATED)
+						.body(new RefundRequestedDto(requested.refundId(),
+								BackofficePaymentReviewController.toDto(requested.payment())));
+				});
+	}
+
+	private PaymentSettlements.Actor actor() {
+		ClientInfo client = ClientInfo.from(this.request);
+		return new PaymentSettlements.Actor(AuthenticatedSession.require().userId(), client.ipAddress(),
+				client.userAgent());
+	}
+
+}

@@ -18,6 +18,7 @@ import vn.hayi.shop.order.domain.OrderRepository;
 import vn.hayi.shop.payment.api.PaymentReviews;
 import vn.hayi.shop.payment.api.PaymentHolds;
 import vn.hayi.shop.payment.api.PaymentObligations;
+import vn.hayi.shop.payment.api.PaymentRefunds;
 import vn.hayi.shop.payment.api.PaymentSettlements;
 import vn.hayi.shop.payment.api.PaymentReviews.EvidenceLink;
 import vn.hayi.shop.payment.api.PaymentReviews.ReviewItem;
@@ -40,9 +41,12 @@ public class BranchPaymentReviews {
 
 	private final PaymentHolds holds;
 
+	private final PaymentRefunds refunds;
+
 	BranchPaymentReviews(PaymentReviews reviews, PaymentSettlements settlements, PaymentObligations obligations,
-			PaymentHolds holds, OrderRepository orders) {
+			PaymentHolds holds, PaymentRefunds refunds, OrderRepository orders) {
 		this.holds = holds;
+		this.refunds = refunds;
 		this.reviews = reviews;
 		this.settlements = settlements;
 		this.obligations = obligations;
@@ -132,6 +136,18 @@ public class BranchPaymentReviews {
 	public BranchPayment releaseHold(UUID branchId, UUID paymentId, UUID holdId, PaymentSettlements.Actor actor) {
 		this.holds.release(branchId, paymentId, holdId, actor);
 		return payment(branchId, paymentId);
+	}
+
+	/** The new Refund and the Payment with it (API 05 §3.4). */
+	public record RefundRequested(UUID refundId, BranchPayment payment) {
+	}
+
+	/** A Staff Refund request (BE #184); the caller has checked {@code REFUND_REQUEST}. */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public RefundRequested requestRefund(UUID branchId, UUID paymentId, PaymentRefunds.Request input,
+			PaymentSettlements.Actor actor) {
+		UUID refundId = this.refunds.request(branchId, paymentId, input, actor);
+		return new RefundRequested(refundId, payment(branchId, paymentId));
 	}
 
 	private Settled settled(UUID branchId, UUID paymentId) {

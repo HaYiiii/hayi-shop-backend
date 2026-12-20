@@ -765,8 +765,8 @@ paths:
       summary: The Payment of one of the caller's Orders
       description: |
         The Payment representation of API 05 §1 with its transactions, oldest first. Another Customer's Order, or an
-        unknown id → `404 ORDER_NOT_FOUND` (API README §3.2). Refunds come with S8 (Decision G6): `refunds` is empty
-        until then.
+        unknown id → `404 ORDER_NOT_FOUND` (API README §3.2). `refunds` lists the Payment's Refunds, oldest first
+        (Payment §9.9).
       responses:
         '200':
           description: The Payment.
@@ -1616,10 +1616,21 @@ components:
           items: { $ref: '#/components/schemas/PaymentTransaction' }
         refunds:
           type: array
-          description: Refunds of the Payment (S8, Decision G6); always empty for now.
-          maxItems: 0
-          items: { type: object }
+          description: Every Refund of the Payment, oldest first (API 05 §1, Payment §9.9); empty when none.
+          items: { $ref: '#/components/schemas/CustomerRefund' }
         version: { type: integer, format: int64 }
+    CustomerRefund:
+      type: object
+      description: A Refund as the Customer sees it; Staff reasons and user ids are not shown.
+      required: [refundId, refundCode, amount, status, method, createdAt, completedAt]
+      properties:
+        refundId: { type: string, format: uuid }
+        refundCode: { type: string }
+        amount: { type: integer, format: int64 }
+        status: { type: string, enum: [REQUESTED, APPROVED, PROCESSING, COMPLETED, FAILED, CANCELLED] }
+        method: { type: string, enum: [MANUAL_BANK_TRANSFER, CASH] }
+        createdAt: { type: string, format: date-time }
+        completedAt: { type: [string, 'null'], format: date-time }
     PaymentTransaction:
       type: object
       required: [transactionId, transactionCode, method, amount, status, customerReportedAt, verifiedAt, expiresAt]

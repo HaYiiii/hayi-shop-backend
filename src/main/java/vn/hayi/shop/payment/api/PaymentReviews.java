@@ -48,7 +48,13 @@ public interface PaymentReviews {
 			long payableAmount, long requiredPrepaymentAmount, long paidAmount, long refundedAmount,
 			long verifiedNetPaidAmount, long outstandingAmount, String settlementStatus, String workflowState,
 			Instant paymentDueAt, List<String> labels, List<StaffTransaction> transactions, List<StaffHold> holds,
-			long version) {
+			List<StaffRefund> refunds, long version) {
+	}
+
+	/** A Refund of the Payment, as Staff see it (API 05 §3.4). */
+	record StaffRefund(UUID refundId, String refundCode, long amount, String status, String method, String reasonCode,
+			String reasonText, String providerReference, UUID requestedByUserId, UUID approvedByUserId,
+			Instant createdAt, Instant approvedAt, Instant completedAt) {
 	}
 
 	/** An active Staff hold (Decision BJ7). */

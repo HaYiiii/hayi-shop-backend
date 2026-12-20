@@ -22,7 +22,9 @@ public enum PaymentErrorCode implements ErrorCode {
 	/** The transaction has no evidence, or it is no longer usable (BE #161). */
 	PAYMENT_EVIDENCE_NOT_FOUND(ErrorKind.NOT_FOUND),
 	/** No such hold on that Payment (Decision BJ6). */
-	PAYMENT_HOLD_NOT_FOUND(ErrorKind.NOT_FOUND);
+	PAYMENT_HOLD_NOT_FOUND(ErrorKind.NOT_FOUND),
+	/** A Refund asks more than the verified net paid less the open Refunds (API 05 §3.4). */
+	REFUND_AMOUNT_EXCEEDS_REFUNDABLE(ErrorKind.BUSINESS_RULE);
 
 	private final ErrorKind kind;
 

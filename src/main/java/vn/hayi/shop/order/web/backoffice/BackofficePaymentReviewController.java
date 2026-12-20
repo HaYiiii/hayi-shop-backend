@@ -31,6 +31,9 @@ import vn.hayi.shop.platform.security.RequiresPermission;
 import vn.hayi.shop.platform.web.spec.backoffice.api.PaymentReviewApi;
 import vn.hayi.shop.platform.web.spec.backoffice.model.BranchPaymentHoldDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.BranchPaymentDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.BranchRefundDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.RefundMethodDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.RefundStatusDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PaymentHoldResultDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PlacePaymentHoldRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.BranchPaymentTransactionDto;
@@ -145,7 +148,8 @@ class BackofficePaymentReviewController implements PaymentReviewApi {
 		return new PaymentSettledDto(toDto(settled.payment()), settled.orderEligibleForConfirmation());
 	}
 
-	private static BranchPaymentDto toDto(BranchPaymentReviews.BranchPayment found) {
+	/** Also the answer of the Refund commands ({@link BackofficeRefundController}). */
+	static BranchPaymentDto toDto(BranchPaymentReviews.BranchPayment found) {
 		StaffPayment p = found.payment();
 		return new BranchPaymentDto(p.paymentId(), p.orderId(), found.orderCode(), p.branchId(),
 				BranchPaymentDto.MethodEnum.fromValue(p.method()),
@@ -166,6 +170,13 @@ class BackofficePaymentReviewController implements PaymentReviewApi {
 					.stream()
 					.map(h -> new BranchPaymentHoldDto(h.holdId(), h.reason(), utc(h.holdUntil()), h.heldByUserId(),
 							utc(h.createdAt())))
+					.toList(),
+				p.refunds()
+					.stream()
+					.map(r -> new BranchRefundDto(r.refundId(), r.refundCode(), r.amount(),
+							RefundStatusDto.fromValue(r.status()), RefundMethodDto.fromValue(r.method()), r.reasonCode(),
+							r.reasonText(), r.providerReference(), r.requestedByUserId(), r.approvedByUserId(),
+							utc(r.createdAt()), utc(r.approvedAt()), utc(r.completedAt())))
 					.toList(),
 				p.version());
 	}

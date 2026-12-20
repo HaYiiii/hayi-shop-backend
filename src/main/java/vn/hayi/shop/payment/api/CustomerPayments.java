@@ -45,7 +45,12 @@ public interface CustomerPayments {
 	record PaymentDetail(UUID paymentId, String method, String prepaymentRequirement, long payableAmount,
 			long requiredPrepaymentAmount, long paidAmount, long refundedAmount, long verifiedNetPaidAmount,
 			long outstandingAmount, String settlementStatus, String workflowState, Instant paymentDueAt,
-			List<Transaction> transactions, long version) {
+			List<Transaction> transactions, List<CustomerRefund> refunds, long version) {
+	}
+
+	/** A Refund as the Customer sees it: no Staff reason or user ids (API 05 §1). */
+	record CustomerRefund(UUID refundId, String refundCode, long amount, String status, String method,
+			Instant createdAt, Instant completedAt) {
 	}
 
 	record Transaction(UUID transactionId, String transactionCode, String method, long amount, String status,

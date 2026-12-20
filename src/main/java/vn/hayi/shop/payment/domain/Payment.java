@@ -268,6 +268,14 @@ public class Payment {
 				&& this.paidAmount - this.refundedAmount == 0;
 	}
 
+	/**
+	 * What a new Refund may still take (API 05 §3.4): the verified net paid less the open Refunds, never below 0.
+	 * @param openRefunds the sum of the open Refunds ({@link RefundStatus#isOpen})
+	 */
+	public long refundableAmount(long openRefunds) {
+		return Math.max(0, this.paidAmount - this.refundedAmount - openRefunds);
+	}
+
 	/** Payment §9.12: no deposit asked, or the verified net paid covers it. */
 	public boolean prepaymentSatisfied() {
 		return PrepaymentRequirement.NOT_REQUIRED.name().equals(this.prepaymentRequirement)

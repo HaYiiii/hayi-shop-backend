@@ -50,6 +50,8 @@ tags:
     description: Which payment methods a Branch offers and their prepayment rules (Payment §9.5–9.6, API 05 §3.5)
   - name: PaymentReview
     description: The Payment Review queue, a Payment as Staff see it and its transfer evidence (API 05 §3.1–§3.2, Staff Ops §16.6)
+  - name: Refunds
+    description: Refunds of a Payment — request, approval, processing (API 05 §3.4, Payment §9.9)
 security:
   - accessCookie: []
 paths:
@@ -3582,6 +3584,63 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/payments/{paymentId}/refunds:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - name: paymentId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Refunds]
+      operationId: requestRefund
+      summary: Staff ask to give money back to the Customer
+      description: |
+        `REFUND_REQUEST` at the Branch (API 05 §3.4, Payment §9.9). A new Refund `REQUESTED` of `amount` with a
+        generated `refundCode`; nothing is paid back yet and `refundedAmount` does not move (only `COMPLETED` does).
+        Partial refunds are allowed, in any settlement status (a cancelled Payment that still holds money too,
+        Decision BK4). `amount` must fit what is still refundable: `verifiedNetPaidAmount` − the open refunds
+        (`REQUESTED` / `APPROVED` / `PROCESSING`) → else `422 REFUND_AMOUNT_EXCEEDS_REFUNDABLE`. `method` and
+        `reasonCode` from fixed lists (Decision BK1–BK2; `ORDER_CANCELLED` is set by the system only, Decision G6);
+        `reasonText` optional, ≤ 500 after trimming, required for `OTHER` → else `400 VALIDATION_FAILED`. Audited
+        (`REFUND_REQUEST`); signals `payment.changed`. Requires `X-CSRF-Token` and `Idempotency-Key`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RequestRefundRequest' }
+      responses:
+        '201':
+          description: The new Refund and the Payment with it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefundRequested' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`PAYMENT_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          description: '`REFUND_AMOUNT_EXCEEDS_REFUNDABLE`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '428':
+          description: '`IDEMPOTENCY_KEY_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /branches/{branchId}/payments/{paymentId}/transactions/{transactionId}/evidence:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3867,7 +3926,7 @@ components:
       description: API 05 §1 as Staff see it (API 05 §3.2).
       required: [paymentId, orderId, orderCode, branchId, method, prepaymentRequirement, payableAmount,
         requiredPrepaymentAmount, paidAmount, refundedAmount, verifiedNetPaidAmount, outstandingAmount,
-        settlementStatus, workflowState, paymentDueAt, labels, transactions, holds, version]
+        settlementStatus, workflowState, paymentDueAt, labels, transactions, holds, refunds, version]
       properties:
         paymentId: { type: string, format: uuid }
         orderId: { type: string, format: uuid }
@@ -3894,6 +3953,10 @@ components:
           type: array
           description: The active holds (Decision BJ7); empty when none.
           items: { $ref: '#/components/schemas/BranchPaymentHold' }
+        refunds:
+          type: array
+          description: Every Refund of the Payment, oldest first (API 05 §3.4); empty when none.
+          items: { $ref: '#/components/schemas/BranchRefund' }
         version: { type: integer, format: int64 }
     BranchPaymentTransaction:
       type: object
@@ -3963,6 +4026,50 @@ components:
         holdUntil: { type: string, format: date-time }
         heldByUserId: { type: string, format: uuid }
         createdAt: { type: string, format: date-time }
+    RefundStatus:
+      type: string
+      enum: [REQUESTED, APPROVED, PROCESSING, COMPLETED, FAILED, CANCELLED]
+      description: Payment §9.9. Open = `REQUESTED`, `APPROVED`, `PROCESSING`.
+    RefundMethod:
+      type: string
+      enum: [MANUAL_BANK_TRANSFER, CASH]
+      description: How the money goes back (ERD 09 `pay_refund.method`).
+    RequestRefundRequest:
+      type: object
+      required: [amount, method, reasonCode]
+      properties:
+        amount: { type: integer, format: int64, minimum: 1, description: 'VND; ≤ verifiedNetPaidAmount − open refunds.' }
+        method: { $ref: '#/components/schemas/RefundMethod' }
+        reasonCode:
+          type: string
+          enum: [CUSTOMER_REQUEST, OVERPAYMENT, OUT_OF_STOCK, STORE_ISSUE, OTHER]
+          description: Decision BK1. `ORDER_CANCELLED` is set by the system only (Decision G6).
+        reasonText: { type: [string, 'null'], maxLength: 500, description: Required for `OTHER` (Decision BK1); trimmed. }
+    RefundRequested:
+      type: object
+      required: [refundId, payment]
+      properties:
+        refundId: { type: string, format: uuid }
+        payment: { $ref: '#/components/schemas/BranchPayment' }
+    BranchRefund:
+      type: object
+      description: A Refund as Staff see it (API 05 §3.4, ERD 09 `pay_refund`).
+      required: [refundId, refundCode, amount, status, method, reasonCode, reasonText, providerReference,
+        requestedByUserId, approvedByUserId, createdAt, approvedAt, completedAt]
+      properties:
+        refundId: { type: string, format: uuid }
+        refundCode: { type: string }
+        amount: { type: integer, format: int64 }
+        status: { $ref: '#/components/schemas/RefundStatus' }
+        method: { $ref: '#/components/schemas/RefundMethod' }
+        reasonCode: { type: string, description: 'A code of Decision BK1, or `ORDER_CANCELLED` (system, Decision G6).' }
+        reasonText: { type: [string, 'null'] }
+        providerReference: { type: [string, 'null'] }
+        requestedByUserId: { type: [string, 'null'], format: uuid, description: '`null` when the system made it (Decision G6).' }
+        approvedByUserId: { type: [string, 'null'], format: uuid }
+        createdAt: { type: string, format: date-time }
+        approvedAt: { type: [string, 'null'], format: date-time }
+        completedAt: { type: [string, 'null'], format: date-time }
     DownloadLink:
       type: object
       description: API 06 §2.
