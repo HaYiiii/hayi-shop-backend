@@ -1,5 +1,6 @@
 package vn.hayi.shop.order.web.backoffice;
 
+import java.util.Map;
 import java.util.UUID;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -17,8 +18,12 @@ import vn.hayi.shop.platform.security.AuthenticatedSession;
 import vn.hayi.shop.platform.security.ClientInfo;
 import vn.hayi.shop.platform.security.Permission;
 import vn.hayi.shop.platform.security.RequiresPermission;
+import vn.hayi.shop.platform.security.RequiresStepUp;
 import vn.hayi.shop.platform.web.spec.backoffice.api.RefundsApi;
+import vn.hayi.shop.platform.web.spec.backoffice.model.AdjustRefundRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.RefundRequestedDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.RefundResultDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.RejectRefundRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.RequestRefundRequestDto;
 
 /**
@@ -50,12 +55,49 @@ class BackofficeRefundController implements RefundsApi {
 				body.getReasonCode().getValue(), body.getReasonText());
 		return this.idempotent.required("REFUND_REQUEST", idempotencyKey, body, RefundRequestedDto.class,
 				Isolation.READ_COMMITTED, () -> {
-					BranchPaymentReviews.RefundRequested requested = this.reviews.requestRefund(branchId, paymentId,
+					BranchPaymentReviews.RefundResult requested = this.reviews.requestRefund(branchId, paymentId,
 							input, actor);
 					return ResponseEntity.status(HttpStatus.CREATED)
 						.body(new RefundRequestedDto(requested.refundId(),
 								BackofficePaymentReviewController.toDto(requested.payment())));
 				});
+	}
+
+	@Override
+	@RequiresPermission(Permission.REFUND_APPROVE)
+	@RequiresStepUp
+	public ResponseEntity<RefundResultDto> approveRefund(UUID branchId, UUID paymentId, UUID refundId,
+			String xCsrfToken, String idempotencyKey) {
+		PaymentSettlements.Actor actor = actor();
+		return this.idempotent.optional("REFUND_APPROVE", idempotencyKey, Map.of(), RefundResultDto.class,
+				Isolation.READ_COMMITTED,
+				() -> ResponseEntity.ok(toDto(this.reviews.approveRefund(branchId, paymentId, refundId, actor))));
+	}
+
+	@Override
+	@RequiresPermission(Permission.REFUND_APPROVE)
+	@RequiresStepUp
+	public ResponseEntity<RefundResultDto> adjustRefund(UUID branchId, UUID paymentId, UUID refundId,
+			AdjustRefundRequestDto body, String xCsrfToken, String idempotencyKey) {
+		PaymentSettlements.Actor actor = actor();
+		return this.idempotent.optional("REFUND_ADJUST", idempotencyKey, body, RefundResultDto.class,
+				Isolation.READ_COMMITTED, () -> ResponseEntity.ok(toDto(this.reviews.adjustRefund(branchId, paymentId,
+						refundId, body.getAmount(), body.getAdjustReason(), actor))));
+	}
+
+	@Override
+	@RequiresPermission(Permission.REFUND_APPROVE)
+	@RequiresStepUp
+	public ResponseEntity<RefundResultDto> rejectRefund(UUID branchId, UUID paymentId, UUID refundId,
+			RejectRefundRequestDto body, String xCsrfToken, String idempotencyKey) {
+		PaymentSettlements.Actor actor = actor();
+		return this.idempotent.optional("REFUND_REJECT", idempotencyKey, body, RefundResultDto.class,
+				Isolation.READ_COMMITTED, () -> ResponseEntity
+					.ok(toDto(this.reviews.rejectRefund(branchId, paymentId, refundId, body.getReason(), actor))));
+	}
+
+	private static RefundResultDto toDto(BranchPaymentReviews.RefundResult result) {
+		return new RefundResultDto(result.refundId(), BackofficePaymentReviewController.toDto(result.payment()));
 	}
 
 	private PaymentSettlements.Actor actor() {

@@ -26,6 +26,31 @@ public interface PaymentRefunds {
 	UUID request(UUID branchId, UUID paymentId, Request input, PaymentSettlements.Actor actor);
 
 	/**
+	 * {@code REQUESTED} → {@code APPROVED} (Decision G7: the requester too). The caller has checked step-up.
+	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_NOT_FOUND}, {@code REFUND_NOT_FOUND},
+	 * {@code REFUND_INVALID_TRANSITION}
+	 */
+	void approve(UUID branchId, UUID paymentId, UUID refundId, PaymentSettlements.Actor actor);
+
+	/**
+	 * A new amount while {@code REQUESTED}.
+	 * @param adjustReason required; trimmed
+	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_NOT_FOUND}, {@code REFUND_NOT_FOUND},
+	 * {@code REFUND_INVALID_TRANSITION}, {@code REFUND_AMOUNT_EXCEEDS_REFUNDABLE}; {@code VALIDATION_FAILED} without a
+	 * reason
+	 */
+	void adjust(UUID branchId, UUID paymentId, UUID refundId, long amount, String adjustReason,
+			PaymentSettlements.Actor actor);
+
+	/**
+	 * {@code REQUESTED} → {@code CANCELLED}.
+	 * @param reason required; trimmed
+	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_NOT_FOUND}, {@code REFUND_NOT_FOUND},
+	 * {@code REFUND_INVALID_TRANSITION}; {@code VALIDATION_FAILED} without a reason
+	 */
+	void reject(UUID branchId, UUID paymentId, UUID refundId, String reason, PaymentSettlements.Actor actor);
+
+	/**
 	 * @param method {@code MANUAL_BANK_TRANSFER} or {@code CASH}
 	 * @param reasonText optional; trimmed
 	 */

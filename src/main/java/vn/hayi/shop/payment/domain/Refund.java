@@ -114,6 +114,62 @@ public class Refund implements Persistable<UUID> {
 		return refund;
 	}
 
+	/**
+	 * Decision G7: who has {@code REFUND_APPROVE} approves, the requester too (the caller checks step-up and audits a
+	 * self-approval). {@code REQUESTED} → {@code APPROVED}.
+	 * @throws DomainException {@code REFUND_INVALID_TRANSITION} unless {@code REQUESTED}
+	 */
+	public void approve(UUID userId, Instant now) {
+		requireRequested("approved");
+		this.status = RefundStatus.APPROVED;
+		this.approvedByUserId = userId;
+		this.approvedAt = now;
+		this.updatedAt = now;
+	}
+
+	/**
+	 * Staff turn the request down (API 05 §3.4): {@code REQUESTED} → {@code CANCELLED}; its amount is refundable again.
+	 * @throws DomainException {@code REFUND_INVALID_TRANSITION} unless {@code REQUESTED}
+	 */
+	public void reject(Instant now) {
+		requireRequested("rejected");
+		this.status = RefundStatus.CANCELLED;
+		this.updatedAt = now;
+	}
+
+	/**
+	 * A new amount while {@code REQUESTED} (Decision G6: keep part of the money back). It may use the refundable amount
+	 * besides its own share.
+	 * @param openRefunds the sum of the Payment's open Refunds, this one included, read under the Payment lock
+	 * @throws DomainException {@code REFUND_INVALID_TRANSITION} unless {@code REQUESTED};
+	 * {@code REFUND_AMOUNT_EXCEEDS_REFUNDABLE} when {@code amount} does not fit
+	 */
+	public void adjust(Payment payment, long openRefunds, long amount, Instant now) {
+		if (amount <= 0) {
+			throw new IllegalArgumentException("A refund is positive: " + amount);
+		}
+		requireRequested("adjusted");
+		long refundable = payment.refundableAmount(openRefunds - this.amount);
+		if (amount > refundable) {
+			throw new DomainException(PaymentErrorCode.REFUND_AMOUNT_EXCEEDS_REFUNDABLE,
+					"Refund of " + amount + " exceeds the refundable " + refundable + " of Payment " + payment.getId());
+		}
+		this.amount = amount;
+		this.updatedAt = now;
+	}
+
+	/** Whether {@code userId} asked for it (Decision G7 self-approval); never for a Refund the system made. */
+	public boolean isRequestedBy(UUID userId) {
+		return this.requestedByUserId != null && this.requestedByUserId.equals(userId);
+	}
+
+	private void requireRequested(String what) {
+		if (this.status != RefundStatus.REQUESTED) {
+			throw new DomainException(PaymentErrorCode.REFUND_INVALID_TRANSITION,
+					"Refund " + this.id + " is " + this.status + " and cannot be " + what);
+		}
+	}
+
 	@Override
 	public UUID getId() {
 		return this.id;
