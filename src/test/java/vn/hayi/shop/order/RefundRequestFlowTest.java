@@ -107,8 +107,11 @@ class RefundRequestFlowTest extends CustomerOrderTestSupport {
 
 	@Test
 	void theWholeVerifiedNetPaidCanBeRequestedButNotOneDongMore() throws Exception {
-		assertProblem(request(100_001, "CASH", "CUSTOMER_REQUEST", null, UUID.randomUUID()), 422,
-				"REFUND_AMOUNT_EXCEEDS_REFUNDABLE");
+		MockHttpServletResponse exceeded = request(100_001, "CASH", "CUSTOMER_REQUEST", null, UUID.randomUUID());
+		assertProblem(exceeded, 422, "REFUND_AMOUNT_EXCEEDS_REFUNDABLE");
+		// BE #200: the limit and what was asked, so the screen does not compute them.
+		assertThat(JsonPath.<Integer>read(exceeded.getContentAsString(), "$.refundableAmount")).isEqualTo(100_000);
+		assertThat(JsonPath.<Integer>read(exceeded.getContentAsString(), "$.requestedAmount")).isEqualTo(100_001);
 
 		assertThat(request(100_000, "CASH", "CUSTOMER_REQUEST", null, UUID.randomUUID()).getStatus())
 			.isEqualTo(201);
