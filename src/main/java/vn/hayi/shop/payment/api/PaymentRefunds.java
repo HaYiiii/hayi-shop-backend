@@ -9,15 +9,19 @@ import java.util.UUID;
  */
 public interface PaymentRefunds {
 
-	/** The code kept for the Refund made when a paid Order is cancelled (Decision G6). */
+	/** The code of the Refund made when a paid Order is cancelled; set by the system only (Decision G6). */
 	String ORDER_CANCELLED = "ORDER_CANCELLED";
+
+	/** The reason codes Staff may give (Decision BK1); {@code OTHER} needs a reason text. */
+	java.util.Set<String> STAFF_REASON_CODES = java.util.Set.of("CUSTOMER_REQUEST", "OVERPAYMENT", "OUT_OF_STOCK",
+			"STORE_ISSUE", "OTHER");
 
 	/**
 	 * A new Refund {@code REQUESTED}; the Payment's amounts do not move.
 	 * @return the new Refund's id
 	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_NOT_FOUND},
-	 * {@code REFUND_AMOUNT_EXCEEDS_REFUNDABLE}; {@code VALIDATION_FAILED} for a reserved reason code or a reason text
-	 * too long
+	 * {@code REFUND_AMOUNT_EXCEEDS_REFUNDABLE}; {@code VALIDATION_FAILED} for a reason code not of
+	 * {@link #STAFF_REASON_CODES}, {@code OTHER} without a reason text, or a reason text too long
 	 */
 	UUID request(UUID branchId, UUID paymentId, Request input, PaymentSettlements.Actor actor);
 

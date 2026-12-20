@@ -5,12 +5,12 @@ CREATE TABLE pay_refund (
   refund_code         VARCHAR(32)  NOT NULL,
   amount              BIGINT       NOT NULL,
   status              VARCHAR(32)  NOT NULL,          -- REQUESTED | APPROVED | PROCESSING | COMPLETED | FAILED | CANCELLED
-  method              VARCHAR(32)  NOT NULL,          -- MANUAL_BANK_TRANSFER | CASH | ...
-  reason_code         VARCHAR(64)  NOT NULL,
+  method              VARCHAR(32)  NOT NULL,          -- MANUAL_BANK_TRANSFER | CASH (Decision BK2)
+  reason_code         VARCHAR(64)  NOT NULL,          -- CUSTOMER_REQUEST | OVERPAYMENT | OUT_OF_STOCK | STORE_ISSUE | OTHER (BK1) | ORDER_CANCELLED (SYSTEM, G6)
   reason_text         VARCHAR(500) NULL,
   provider_reference  VARCHAR(128) NULL,
   evidence_object_id  BINARY(16)   NULL,
-  requested_by_user_id BINARY(16)  NULL,
+  requested_by_user_id BINARY(16)  NULL,              -- NULL = SYSTEM (G6)
   approved_by_user_id BINARY(16)   NULL,
   approved_at         DATETIME(6)  NULL,
   completed_at        DATETIME(6)  NULL,              -- ngày ghi nhận Refund cho Report (§15.4)

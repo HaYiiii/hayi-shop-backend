@@ -47,7 +47,7 @@ class BackofficeRefundController implements RefundsApi {
 			RequestRefundRequestDto body, String xCsrfToken, String idempotencyKey) {
 		PaymentSettlements.Actor actor = actor();
 		PaymentRefunds.Request input = new PaymentRefunds.Request(body.getAmount(), body.getMethod().getValue(),
-				body.getReasonCode(), body.getReasonText());
+				body.getReasonCode().getValue(), body.getReasonText());
 		return this.idempotent.required("REFUND_REQUEST", idempotencyKey, body, RefundRequestedDto.class,
 				Isolation.READ_COMMITTED, () -> {
 					BranchPaymentReviews.RefundRequested requested = this.reviews.requestRefund(branchId, paymentId,

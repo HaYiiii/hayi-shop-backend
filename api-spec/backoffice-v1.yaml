@@ -3598,11 +3598,12 @@ paths:
       description: |
         `REFUND_REQUEST` at the Branch (API 05 §3.4, Payment §9.9). A new Refund `REQUESTED` of `amount` with a
         generated `refundCode`; nothing is paid back yet and `refundedAmount` does not move (only `COMPLETED` does).
-        Partial refunds are allowed. `amount` must fit what is still refundable: `verifiedNetPaidAmount` − the open
-        refunds (`REQUESTED` / `APPROVED` / `PROCESSING`) → else `422 REFUND_AMOUNT_EXCEEDS_REFUNDABLE`. `reasonCode` is
-        a code of 1–64 (`ORDER_CANCELLED` is kept for the refund made when a paid Order is cancelled, Decision G6 →
-        `400` `RESERVED`); `reasonText` optional, ≤ 500 after trimming. Audited (`REFUND_REQUEST`); signals
-        `payment.changed`. Requires `X-CSRF-Token` and `Idempotency-Key`.
+        Partial refunds are allowed, in any settlement status (a cancelled Payment that still holds money too,
+        Decision BK4). `amount` must fit what is still refundable: `verifiedNetPaidAmount` − the open refunds
+        (`REQUESTED` / `APPROVED` / `PROCESSING`) → else `422 REFUND_AMOUNT_EXCEEDS_REFUNDABLE`. `method` and
+        `reasonCode` from fixed lists (Decision BK1–BK2; `ORDER_CANCELLED` is set by the system only, Decision G6);
+        `reasonText` optional, ≤ 500 after trimming, required for `OTHER` → else `400 VALIDATION_FAILED`. Audited
+        (`REFUND_REQUEST`); signals `payment.changed`. Requires `X-CSRF-Token` and `Idempotency-Key`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyRequired'
@@ -4039,8 +4040,11 @@ components:
       properties:
         amount: { type: integer, format: int64, minimum: 1, description: 'VND; ≤ verifiedNetPaidAmount − open refunds.' }
         method: { $ref: '#/components/schemas/RefundMethod' }
-        reasonCode: { type: string, minLength: 1, maxLength: 64, pattern: '^[A-Z][A-Z0-9_]*$' }
-        reasonText: { type: [string, 'null'], maxLength: 500 }
+        reasonCode:
+          type: string
+          enum: [CUSTOMER_REQUEST, OVERPAYMENT, OUT_OF_STOCK, STORE_ISSUE, OTHER]
+          description: Decision BK1. `ORDER_CANCELLED` is set by the system only (Decision G6).
+        reasonText: { type: [string, 'null'], maxLength: 500, description: Required for `OTHER` (Decision BK1); trimmed. }
     RefundRequested:
       type: object
       required: [refundId, payment]
@@ -4058,7 +4062,7 @@ components:
         amount: { type: integer, format: int64 }
         status: { $ref: '#/components/schemas/RefundStatus' }
         method: { $ref: '#/components/schemas/RefundMethod' }
-        reasonCode: { type: string }
+        reasonCode: { type: string, description: 'A code of Decision BK1, or `ORDER_CANCELLED` (system, Decision G6).' }
         reasonText: { type: [string, 'null'] }
         providerReference: { type: [string, 'null'] }
         requestedByUserId: { type: [string, 'null'], format: uuid, description: '`null` when the system made it (Decision G6).' }

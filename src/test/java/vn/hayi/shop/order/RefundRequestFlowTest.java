@@ -162,15 +162,30 @@ class RefundRequestFlowTest extends CustomerOrderTestSupport {
 
 	@Test
 	void theRequestIsValidated() throws Exception {
-		// Kept for the Refund of a cancelled paid Order (Decision G6).
+		// Decision BK1: a fixed list; ORDER_CANCELLED is the system's (G6); OTHER needs words.
 		assertProblem(request(10_000, "CASH", "ORDER_CANCELLED", null, UUID.randomUUID()), 400, "VALIDATION_FAILED");
-		assertProblem(request(10_000, "CASH", "lower case", null, UUID.randomUUID()), 400, "VALIDATION_FAILED");
+		assertProblem(request(10_000, "CASH", "PRICE_MATCH", null, UUID.randomUUID()), 400, "VALIDATION_FAILED");
+		assertProblem(request(10_000, "CASH", "OTHER", null, UUID.randomUUID()), 400, "VALIDATION_FAILED");
+		assertProblem(request(10_000, "CASH", "OTHER", "   ", UUID.randomUUID()), 400, "VALIDATION_FAILED");
 		assertProblem(request(0, "CASH", "CUSTOMER_REQUEST", null, UUID.randomUUID()), 400, "VALIDATION_FAILED");
 		assertProblem(request(10_000, "CHEQUE", "CUSTOMER_REQUEST", null, UUID.randomUUID()), 400,
 				"VALIDATION_FAILED");
 		assertProblem(request(10_000, "CASH", "CUSTOMER_REQUEST", "x".repeat(501), UUID.randomUUID()), 400,
 				"VALIDATION_FAILED");
 		assertThat(refunds()).isZero();
+	}
+
+	@Test
+	void everyStaffReasonOfTheListIsTaken() throws Exception {
+		for (String code : List.of("CUSTOMER_REQUEST", "OVERPAYMENT", "OUT_OF_STOCK", "STORE_ISSUE")) {
+			assertThat(request(1_000, "CASH", code, null, UUID.randomUUID()).getStatus()).as(code).isEqualTo(201);
+		}
+		MockHttpServletResponse other = request(1_000, "CASH", "OTHER", "Khách chuyển nhầm", UUID.randomUUID());
+
+		assertThat(other.getStatus()).as(other.getContentAsString()).isEqualTo(201);
+		assertThat(JsonPath.<String>read(other.getContentAsString(), "$.payment.refunds[4].reasonText"))
+			.isEqualTo("Khách chuyển nhầm");
+		assertThat(refunds()).isEqualTo(5);
 	}
 
 	@Test

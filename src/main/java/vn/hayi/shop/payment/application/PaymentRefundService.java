@@ -75,10 +75,14 @@ class PaymentRefundService implements PaymentRefunds {
 		Instant now = this.clock.instant();
 		String reasonText = trimmed(input.reasonText());
 		List<Violation> violations = new ArrayList<>();
-		if (ORDER_CANCELLED.equals(input.reasonCode())) {
-			violations.add(new Violation("reasonCode", "RESERVED"));
+		// Decision BK1: a fixed list; ORDER_CANCELLED is the system's (G6), OTHER says why in words.
+		if (!STAFF_REASON_CODES.contains(input.reasonCode())) {
+			violations.add(new Violation("reasonCode", "NOT_ALLOWED"));
 		}
-		if (reasonText != null && reasonText.length() > Refund.REASON_TEXT_MAX) {
+		if (reasonText == null && "OTHER".equals(input.reasonCode())) {
+			violations.add(new Violation("reasonText", "REQUIRED"));
+		}
+		else if (reasonText != null && reasonText.length() > Refund.REASON_TEXT_MAX) {
 			violations.add(new Violation("reasonText", "TOO_LONG"));
 		}
 		if (!violations.isEmpty()) {
