@@ -98,8 +98,7 @@ public class Refund implements Persistable<UUID> {
 		}
 		long refundable = payment.refundableAmount(openRefunds);
 		if (amount > refundable) {
-			throw new DomainException(PaymentErrorCode.REFUND_AMOUNT_EXCEEDS_REFUNDABLE,
-					"Refund of " + amount + " exceeds the refundable " + refundable + " of Payment " + payment.getId());
+			throw new RefundAmountExceedsRefundableException(payment.getId(), refundable, amount);
 		}
 		Refund refund = new Refund();
 		refund.id = UuidV7.generate();
@@ -154,8 +153,7 @@ public class Refund implements Persistable<UUID> {
 		requireRequested("adjusted");
 		long refundable = payment.refundableAmount(openRefunds - this.amount);
 		if (amount > refundable) {
-			throw new DomainException(PaymentErrorCode.REFUND_AMOUNT_EXCEEDS_REFUNDABLE,
-					"Refund of " + amount + " exceeds the refundable " + refundable + " of Payment " + payment.getId());
+			throw new RefundAmountExceedsRefundableException(payment.getId(), refundable, amount);
 		}
 		this.amount = amount;
 		this.updatedAt = now;

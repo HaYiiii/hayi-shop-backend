@@ -3632,7 +3632,7 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '422':
-          description: '`REFUND_AMOUNT_EXCEEDS_REFUNDABLE`'
+          description: '`REFUND_AMOUNT_EXCEEDS_REFUNDABLE` with `refundableAmount` and `requestedAmount` (BE #200)'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -3686,7 +3686,7 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '422':
-          description: '`REFUND_AMOUNT_EXCEEDS_REFUNDABLE`'
+          description: '`REFUND_AMOUNT_EXCEEDS_REFUNDABLE` with `refundableAmount` and `requestedAmount` (BE #200)'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -4188,7 +4188,7 @@ components:
       description: API 05 §1 as Staff see it (API 05 §3.2).
       required: [paymentId, orderId, orderCode, branchId, method, prepaymentRequirement, payableAmount,
         requiredPrepaymentAmount, paidAmount, refundedAmount, verifiedNetPaidAmount, outstandingAmount,
-        settlementStatus, workflowState, paymentDueAt, labels, transactions, holds, refunds, version]
+        refundableAmount, settlementStatus, workflowState, paymentDueAt, labels, transactions, holds, refunds, version]
       properties:
         paymentId: { type: string, format: uuid }
         orderId: { type: string, format: uuid }
@@ -4202,6 +4202,10 @@ components:
         refundedAmount: { type: integer, format: int64 }
         verifiedNetPaidAmount: { type: integer, format: int64 }
         outstandingAmount: { type: integer, format: int64 }
+        refundableAmount:
+          type: integer
+          format: int64
+          description: 'What a new Refund may still take: `verifiedNetPaidAmount` − the open refunds (`REQUESTED` / `APPROVED` / `PROCESSING`), never below 0 (API 05 §3.4, BE #200).'
         settlementStatus: { $ref: '#/components/schemas/SettlementStatus' }
         workflowState: { type: string, enum: [NONE, PENDING_VERIFICATION, REVIEW_REQUIRED] }
         paymentDueAt: { type: [string, 'null'], format: date-time }

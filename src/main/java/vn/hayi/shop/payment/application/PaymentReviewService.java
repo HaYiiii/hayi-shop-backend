@@ -26,6 +26,7 @@ import vn.hayi.shop.payment.domain.PaymentTransaction;
 import vn.hayi.shop.payment.domain.PaymentHold;
 import vn.hayi.shop.payment.domain.PaymentHoldRepository;
 import vn.hayi.shop.payment.domain.PaymentTransactionRepository;
+import vn.hayi.shop.payment.domain.Refund;
 import vn.hayi.shop.payment.domain.RefundRepository;
 import vn.hayi.shop.payment.domain.ReviewLabel;
 import vn.hayi.shop.payment.domain.TransactionStatus;
@@ -163,10 +164,13 @@ class PaymentReviewService implements PaymentReviews {
 				attempts.stream().anyMatch(t -> t.getStatus() == TransactionStatus.SUCCEEDED),
 				!active.isEmpty());
 		boolean outOfQueue = "CANCELLED".equals(facts.settlementStatus()) || "REFUNDED".equals(facts.settlementStatus());
+		List<Refund> refunds = this.refunds.findByPaymentIdOrderByCreatedAtAscIdAsc(paymentId);
+		long open = refunds.stream().filter(r -> r.getStatus().isOpen()).mapToLong(Refund::getAmount).sum();
 		return new StaffPayment(payment.getId(), payment.getOrderId(), payment.getBranchId(),
 				payment.getPaymentMethod().name(), payment.getPrepaymentRequirement(), payment.getPayableAmount(),
 				payment.getRequiredPrepaymentAmount(), payment.getPaidAmount(), payment.getRefundedAmount(),
-				facts.verifiedNetPaid(), payment.getOutstandingAmount(), facts.settlementStatus(),
+				facts.verifiedNetPaid(), payment.getOutstandingAmount(), payment.refundableAmount(open),
+				facts.settlementStatus(),
 				payment.getWorkflowState(), payment.getPaymentDueAt(),
 				outOfQueue ? List.of() : names(ReviewLabel.of(facts, now, this.expiringWindow)),
 				attempts.stream()
@@ -179,8 +183,7 @@ class PaymentReviewService implements PaymentReviews {
 					.map(h -> new StaffHold(h.getId(), h.getReason(), h.getHeldUntil(), h.getHeldByUserId(),
 							h.getCreatedAt()))
 					.toList(),
-				this.refunds.findByPaymentIdOrderByCreatedAtAscIdAsc(paymentId)
-					.stream()
+				refunds.stream()
 					.map(r -> new StaffRefund(r.getId(), r.getRefundCode(), r.getAmount(), r.getStatus().name(),
 							r.getMethod().name(), r.getReasonCode(), r.getReasonText(), r.getProviderReference(),
 							r.getRequestedByUserId(), r.getApprovedByUserId(), r.getCreatedAt(), r.getApprovedAt(),
