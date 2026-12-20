@@ -21,6 +21,7 @@ import vn.hayi.shop.payment.domain.PaymentRepository;
 import vn.hayi.shop.payment.domain.PaymentTransaction;
 import vn.hayi.shop.payment.domain.PaymentTransactionRepository;
 import vn.hayi.shop.payment.domain.QrReceiver;
+import vn.hayi.shop.payment.domain.RefundRepository;
 import vn.hayi.shop.payment.domain.TransactionStatus;
 import vn.hayi.shop.payment.domain.VietQrBank;
 import vn.hayi.shop.payment.domain.VietQrPayload;
@@ -52,6 +53,8 @@ class CustomerPaymentService implements CustomerPayments {
 
 	private final PaymentMethodConfigService configs;
 
+	private final RefundRepository refunds;
+
 	private final StoredObjects storedObjects;
 
 	private final Clock clock;
@@ -59,9 +62,10 @@ class CustomerPaymentService implements CustomerPayments {
 	private final RandomGenerator random = new SecureRandom();
 
 	CustomerPaymentService(PaymentRepository payments, PaymentTransactionRepository transactions,
-			PaymentMethodConfigService configs, StoredObjects storedObjects, Clock clock) {
+			PaymentMethodConfigService configs, RefundRepository refunds, StoredObjects storedObjects, Clock clock) {
 		this.payments = payments;
 		this.transactions = transactions;
+		this.refunds = refunds;
 		this.configs = configs;
 		this.storedObjects = storedObjects;
 		this.clock = clock;
@@ -82,6 +86,11 @@ class CustomerPaymentService implements CustomerPayments {
 				payment.getPaidAmount(), payment.getRefundedAmount(),
 				payment.getPaidAmount() - payment.getRefundedAmount(), payment.getOutstandingAmount(),
 				payment.getSettlementStatus().name(), payment.getWorkflowState(), payment.getPaymentDueAt(), attempts,
+				this.refunds.findByPaymentIdOrderByCreatedAtAscIdAsc(payment.getId())
+					.stream()
+					.map(r -> new CustomerRefund(r.getId(), r.getRefundCode(), r.getAmount(), r.getStatus().name(),
+							r.getMethod().name(), r.getCreatedAt(), r.getCompletedAt()))
+					.toList(),
 				payment.getVersion());
 	}
 

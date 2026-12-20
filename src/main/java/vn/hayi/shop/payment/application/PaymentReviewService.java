@@ -26,6 +26,7 @@ import vn.hayi.shop.payment.domain.PaymentTransaction;
 import vn.hayi.shop.payment.domain.PaymentHold;
 import vn.hayi.shop.payment.domain.PaymentHoldRepository;
 import vn.hayi.shop.payment.domain.PaymentTransactionRepository;
+import vn.hayi.shop.payment.domain.RefundRepository;
 import vn.hayi.shop.payment.domain.ReviewLabel;
 import vn.hayi.shop.payment.domain.TransactionStatus;
 import vn.hayi.shop.platform.persistence.UuidBinary;
@@ -85,6 +86,8 @@ class PaymentReviewService implements PaymentReviews {
 
 	private final PaymentHoldRepository holds;
 
+	private final RefundRepository refunds;
+
 	private final StoredObjects storedObjects;
 
 	private final Clock clock;
@@ -93,13 +96,14 @@ class PaymentReviewService implements PaymentReviews {
 	private final Duration expiringWindow;
 
 	PaymentReviewService(JdbcClient jdbc, PaymentRepository payments, PaymentTransactionRepository transactions,
-			PaymentHoldRepository holds, StoredObjects storedObjects, Clock clock,
+			PaymentHoldRepository holds, RefundRepository refunds, StoredObjects storedObjects, Clock clock,
 			@Value("${hayi.payment.review.expiring-window:5m}") Duration expiringWindow) {
 		this.expiringWindow = expiringWindow;
 		this.jdbc = jdbc;
 		this.payments = payments;
 		this.transactions = transactions;
 		this.holds = holds;
+		this.refunds = refunds;
 		this.storedObjects = storedObjects;
 		this.clock = clock;
 	}
@@ -174,6 +178,13 @@ class PaymentReviewService implements PaymentReviews {
 				active.stream()
 					.map(h -> new StaffHold(h.getId(), h.getReason(), h.getHeldUntil(), h.getHeldByUserId(),
 							h.getCreatedAt()))
+					.toList(),
+				this.refunds.findByPaymentIdOrderByCreatedAtAscIdAsc(paymentId)
+					.stream()
+					.map(r -> new StaffRefund(r.getId(), r.getRefundCode(), r.getAmount(), r.getStatus().name(),
+							r.getMethod().name(), r.getReasonCode(), r.getReasonText(), r.getProviderReference(),
+							r.getRequestedByUserId(), r.getApprovedByUserId(), r.getCreatedAt(), r.getApprovedAt(),
+							r.getCompletedAt()))
 					.toList(),
 				payment.getVersion());
 	}

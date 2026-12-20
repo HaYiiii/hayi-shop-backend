@@ -22,6 +22,7 @@ import vn.hayi.shop.platform.idempotency.IdempotentCommands;
 import vn.hayi.shop.platform.security.AuthenticatedSession;
 import vn.hayi.shop.platform.web.spec.customer.api.PaymentsApi;
 import vn.hayi.shop.platform.web.spec.customer.model.CustomerPaymentDto;
+import vn.hayi.shop.platform.web.spec.customer.model.CustomerRefundDto;
 import vn.hayi.shop.platform.web.spec.customer.model.PaymentTransactionDto;
 import vn.hayi.shop.platform.web.spec.customer.model.QrReceiverInfoDto;
 import vn.hayi.shop.platform.web.spec.customer.model.QrTransactionDto;
@@ -109,7 +110,13 @@ class CustomerOrderPaymentController implements PaymentsApi {
 							PaymentTransactionDto.StatusEnum.fromValue(t.status()), utc(t.customerReportedAt()),
 							utc(t.verifiedAt()), utc(t.expiresAt())))
 					.toList(),
-				List.of(), payment.version());
+				payment.refunds()
+					.stream()
+					.map(r -> new CustomerRefundDto(r.refundId(), r.refundCode(), r.amount(),
+							CustomerRefundDto.StatusEnum.fromValue(r.status()),
+							CustomerRefundDto.MethodEnum.fromValue(r.method()), utc(r.createdAt()), utc(r.completedAt())))
+					.toList(),
+				payment.version());
 	}
 
 	private static OffsetDateTime utc(Instant instant) {
