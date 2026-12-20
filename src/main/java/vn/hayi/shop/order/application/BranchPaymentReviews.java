@@ -174,6 +174,30 @@ public class BranchPaymentReviews {
 		return new RefundResult(refundId, payment(branchId, paymentId));
 	}
 
+	/** API 05 §3.4, Decision BK7; the caller has checked {@code REFUND_PROCESS}. */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public RefundResult startRefundProcessing(UUID branchId, UUID paymentId, UUID refundId,
+			PaymentSettlements.Actor actor) {
+		this.refunds.startProcessing(branchId, paymentId, refundId, actor);
+		return new RefundResult(refundId, payment(branchId, paymentId));
+	}
+
+	/** API 05 §3.4, Decisions BK6–BK7; the caller has checked {@code REFUND_PROCESS}. */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public RefundResult completeRefund(UUID branchId, UUID paymentId, UUID refundId,
+			PaymentRefunds.Completion input, PaymentSettlements.Actor actor) {
+		this.refunds.complete(branchId, paymentId, refundId, input, actor);
+		return new RefundResult(refundId, payment(branchId, paymentId));
+	}
+
+	/** API 05 §3.4, Decision BK7; the caller has checked {@code REFUND_PROCESS}. */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public RefundResult failRefund(UUID branchId, UUID paymentId, UUID refundId, String reason,
+			PaymentSettlements.Actor actor) {
+		this.refunds.fail(branchId, paymentId, refundId, reason, actor);
+		return new RefundResult(refundId, payment(branchId, paymentId));
+	}
+
 	private Settled settled(UUID branchId, UUID paymentId) {
 		BranchPayment found = payment(branchId, paymentId);
 		// The same answer the confirm guard gives (Order §7.11–§7.12).

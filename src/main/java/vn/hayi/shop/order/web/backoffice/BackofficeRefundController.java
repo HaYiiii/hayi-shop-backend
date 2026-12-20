@@ -21,6 +21,8 @@ import vn.hayi.shop.platform.security.RequiresPermission;
 import vn.hayi.shop.platform.security.RequiresStepUp;
 import vn.hayi.shop.platform.web.spec.backoffice.api.RefundsApi;
 import vn.hayi.shop.platform.web.spec.backoffice.model.AdjustRefundRequestDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.CompleteRefundRequestDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.FailRefundRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.RefundRequestedDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.RefundResultDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.RejectRefundRequestDto;
@@ -94,6 +96,39 @@ class BackofficeRefundController implements RefundsApi {
 		return this.idempotent.optional("REFUND_REJECT", idempotencyKey, body, RefundResultDto.class,
 				Isolation.READ_COMMITTED, () -> ResponseEntity
 					.ok(toDto(this.reviews.rejectRefund(branchId, paymentId, refundId, body.getReason(), actor))));
+	}
+
+	@Override
+	@RequiresPermission(Permission.REFUND_PROCESS)
+	public ResponseEntity<RefundResultDto> startRefundProcessing(UUID branchId, UUID paymentId, UUID refundId,
+			String xCsrfToken, String idempotencyKey) {
+		PaymentSettlements.Actor actor = actor();
+		return this.idempotent.optional("REFUND_START_PROCESSING", idempotencyKey, Map.of(), RefundResultDto.class,
+				Isolation.READ_COMMITTED, () -> ResponseEntity
+					.ok(toDto(this.reviews.startRefundProcessing(branchId, paymentId, refundId, actor))));
+	}
+
+	@Override
+	@RequiresPermission(Permission.REFUND_PROCESS)
+	public ResponseEntity<RefundResultDto> completeRefund(UUID branchId, UUID paymentId, UUID refundId,
+			CompleteRefundRequestDto body, String xCsrfToken, String idempotencyKey) {
+		PaymentSettlements.Actor actor = actor();
+		PaymentRefunds.Completion input = new PaymentRefunds.Completion(body.getProviderReference(),
+				body.getEvidenceObjectId());
+		// A financial effect: the key is required, so a retried complete never pays back twice (Decision BK7).
+		return this.idempotent.required("REFUND_COMPLETE", idempotencyKey, body, RefundResultDto.class,
+				Isolation.READ_COMMITTED, () -> ResponseEntity
+					.ok(toDto(this.reviews.completeRefund(branchId, paymentId, refundId, input, actor))));
+	}
+
+	@Override
+	@RequiresPermission(Permission.REFUND_PROCESS)
+	public ResponseEntity<RefundResultDto> failRefund(UUID branchId, UUID paymentId, UUID refundId,
+			FailRefundRequestDto body, String xCsrfToken, String idempotencyKey) {
+		PaymentSettlements.Actor actor = actor();
+		return this.idempotent.optional("REFUND_FAIL", idempotencyKey, body, RefundResultDto.class,
+				Isolation.READ_COMMITTED, () -> ResponseEntity
+					.ok(toDto(this.reviews.failRefund(branchId, paymentId, refundId, body.getReason(), actor))));
 	}
 
 	private static RefundResultDto toDto(BranchPaymentReviews.RefundResult result) {

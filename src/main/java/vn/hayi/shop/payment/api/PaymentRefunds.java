@@ -51,6 +51,38 @@ public interface PaymentRefunds {
 	void reject(UUID branchId, UUID paymentId, UUID refundId, String reason, PaymentSettlements.Actor actor);
 
 	/**
+	 * {@code APPROVED} → {@code PROCESSING} (Decision BK7).
+	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_NOT_FOUND}, {@code REFUND_NOT_FOUND},
+	 * {@code REFUND_INVALID_TRANSITION}
+	 */
+	void startProcessing(UUID branchId, UUID paymentId, UUID refundId, PaymentSettlements.Actor actor);
+
+	/**
+	 * {@code PROCESSING} → {@code COMPLETED}: the money is back with the Customer, the Payment's refunded amount and
+	 * settlement move (Decisions BK6–BK7), and {@code RefundCompleted} is written.
+	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_NOT_FOUND}, {@code REFUND_NOT_FOUND},
+	 * {@code REFUND_INVALID_TRANSITION}; {@code VALIDATION_FAILED} for evidence that is not a usable
+	 * {@code REFUND_EVIDENCE}, or a provider reference missing for a bank transfer or too long
+	 */
+	void complete(UUID branchId, UUID paymentId, UUID refundId, Completion input, PaymentSettlements.Actor actor);
+
+	/**
+	 * {@code PROCESSING} → {@code FAILED}, final; its amount is refundable again.
+	 * @param reason required; trimmed
+	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_NOT_FOUND}, {@code REFUND_NOT_FOUND},
+	 * {@code REFUND_INVALID_TRANSITION}; {@code VALIDATION_FAILED} without a reason
+	 */
+	void fail(UUID branchId, UUID paymentId, UUID refundId, String reason, PaymentSettlements.Actor actor);
+
+	/**
+	 * @param providerReference the bank's reference; required for {@code MANUAL_BANK_TRANSFER}, optional for
+	 * {@code CASH}; trimmed
+	 * @param evidenceObjectId a Staff {@code REFUND_EVIDENCE} upload, {@code ACTIVE} and on no other Refund
+	 */
+	record Completion(String providerReference, UUID evidenceObjectId) {
+	}
+
+	/**
 	 * @param method {@code MANUAL_BANK_TRANSFER} or {@code CASH}
 	 * @param reasonText optional; trimmed
 	 */

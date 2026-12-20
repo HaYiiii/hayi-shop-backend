@@ -34,6 +34,8 @@ import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.shared.error.RuleViolationsException;
 import vn.hayi.shop.shared.error.RuleViolationsException.Violation;
+import vn.hayi.shop.storage.api.StoredObjectInfo;
+import vn.hayi.shop.storage.api.StoredObjects;
 
 /**
  * Staff Refund commands (API 05 §3.4, Payment §9.9, BE #184). The Payment row is locked first, so the open Refunds
@@ -46,11 +48,16 @@ class PaymentRefundService implements PaymentRefunds {
 	static final Set<RefundStatus> OPEN = EnumSet.of(RefundStatus.REQUESTED, RefundStatus.APPROVED,
 			RefundStatus.PROCESSING);
 
+	/** Outbox event type of a Refund paid back (AGGREGATE-MAP: Loyalty, Report, Notification consume it later). */
+	static final String REFUND_COMPLETED = "RefundCompleted";
+
 	private static final char[] CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ".toCharArray();
 
 	private final PaymentRepository payments;
 
 	private final RefundRepository refunds;
+
+	private final StoredObjects storedObjects;
 
 	private final AuditRecorder audit;
 
@@ -60,13 +67,21 @@ class PaymentRefundService implements PaymentRefunds {
 
 	private final RandomGenerator random = new SecureRandom();
 
-	PaymentRefundService(PaymentRepository payments, RefundRepository refunds, AuditRecorder audit,
-			OutboxWriter outbox, Clock clock) {
+	PaymentRefundService(PaymentRepository payments, RefundRepository refunds, StoredObjects storedObjects,
+			AuditRecorder audit, OutboxWriter outbox, Clock clock) {
 		this.payments = payments;
 		this.refunds = refunds;
+		this.storedObjects = storedObjects;
 		this.audit = audit;
 		this.outbox = outbox;
 		this.clock = clock;
+	}
+
+	/**
+	 * The payload of {@code RefundCompleted} (Decision BK7): Report books it on {@code completedAt} (Report §15.4).
+	 */
+	record RefundCompleted(UUID refundId, String refundCode, UUID paymentId, UUID orderId, UUID branchId, long amount,
+			long refundedAmount, String settlementStatus, Instant completedAt) {
 	}
 
 	@Override
@@ -153,6 +168,95 @@ class PaymentRefundService implements PaymentRefunds {
 				why, actor, now);
 	}
 
+	@Override
+	@Transactional
+	public void startProcessing(UUID branchId, UUID paymentId, UUID refundId, Actor actor) {
+		Instant now = this.clock.instant();
+		Payment payment = lock(branchId, paymentId);
+		Refund refund = refund(paymentId, refundId);
+		String from = refund.getStatus().name();
+		refund.startProcessing(now);
+		this.refunds.save(refund);
+		record(payment, "REFUND_START_PROCESSING", Map.of("refundId", refundId, "refundStatus", from),
+				Map.of("refundId", refundId, "refundStatus", refund.getStatus().name(), "amount", refund.getAmount()),
+				null, actor, now);
+	}
+
+	@Override
+	@Transactional
+	public void complete(UUID branchId, UUID paymentId, UUID refundId, Completion input, Actor actor) {
+		Instant now = this.clock.instant();
+		String reference = trimmed(input.providerReference());
+		if (reference != null && reference.length() > Refund.PROVIDER_REFERENCE_MAX) {
+			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED,
+					List.of(new Violation("providerReference", "TOO_LONG")));
+		}
+		Payment payment = lock(branchId, paymentId);
+		Refund refund = refund(paymentId, refundId);
+		// A Refund past PROCESSING answers 409 from complete(), not a complaint about its (already linked) evidence.
+		if (refund.getStatus() == RefundStatus.PROCESSING) {
+			if (reference == null && refund.getMethod() == RefundMethod.MANUAL_BANK_TRANSFER) {
+				// Decision BK7: a bank transfer back has the bank's reference; cash may have none.
+				throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED,
+						List.of(new Violation("providerReference", "REQUIRED")));
+			}
+			requireUsableEvidence(input.evidenceObjectId());
+		}
+		String from = refund.getStatus().name();
+		long refundedBefore = payment.getRefundedAmount();
+		String settlementBefore = payment.getSettlementStatus().name();
+		refund.complete(payment, reference, input.evidenceObjectId(), now);
+		this.refunds.save(refund);
+		Map<String, Object> before = new LinkedHashMap<>();
+		before.put("refundId", refundId);
+		before.put("refundStatus", from);
+		before.put("refundedAmount", refundedBefore);
+		before.put("settlementStatus", settlementBefore);
+		Map<String, Object> after = new LinkedHashMap<>();
+		after.put("refundId", refundId);
+		after.put("refundStatus", refund.getStatus().name());
+		after.put("amount", refund.getAmount());
+		after.put("providerReference", reference);
+		after.put("evidenceObjectId", input.evidenceObjectId());
+		after.put("refundedAmount", payment.getRefundedAmount());
+		after.put("settlementStatus", payment.getSettlementStatus().name());
+		record(payment, "REFUND_COMPLETE", before, after, null, actor, now);
+		this.outbox.append(REFUND_COMPLETED, "payment", "Payment", payment.getId(),
+				new RefundCompleted(refundId, refund.getRefundCode(), payment.getId(), payment.getOrderId(),
+						payment.getBranchId(), refund.getAmount(), payment.getRefundedAmount(),
+						payment.getSettlementStatus().name(), now));
+	}
+
+	@Override
+	@Transactional
+	public void fail(UUID branchId, UUID paymentId, UUID refundId, String reason, Actor actor) {
+		Instant now = this.clock.instant();
+		String why = requiredReason("reason", reason);
+		Payment payment = lock(branchId, paymentId);
+		Refund refund = refund(paymentId, refundId);
+		String from = refund.getStatus().name();
+		refund.fail(now);
+		this.refunds.save(refund);
+		record(payment, "REFUND_FAIL", Map.of("refundId", refundId, "refundStatus", from),
+				Map.of("refundId", refundId, "refundStatus", refund.getStatus().name(), "amount", refund.getAmount()),
+				why, actor, now);
+	}
+
+	/**
+	 * Unknown, not refund evidence, not {@code ACTIVE}, or already on a Refund: one answer (Decision BK7). Read under
+	 * a shared lock until the link commits, so the unlinked-evidence cleanup cannot remove it in between (BE #182).
+	 */
+	private void requireUsableEvidence(UUID evidenceObjectId) {
+		boolean usable = evidenceObjectId != null && this.storedObjects.findForUse(evidenceObjectId)
+			.filter(info -> info.purpose() == StoredObjectInfo.Purpose.REFUND_EVIDENCE)
+			.filter(StoredObjectInfo::isActive)
+			.isPresent() && !this.refunds.existsByEvidenceObjectId(evidenceObjectId);
+		if (!usable) {
+			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED,
+					List.of(new Violation("evidenceObjectId", "NOT_USABLE")));
+		}
+	}
+
 	private Payment lock(UUID branchId, UUID paymentId) {
 		return this.payments.lockByIdAndBranchId(paymentId, branchId)
 			.orElseThrow(() -> new DomainException(PaymentErrorCode.PAYMENT_NOT_FOUND, "No Payment " + paymentId));
@@ -177,6 +281,9 @@ class PaymentRefundService implements PaymentRefunds {
 
 	private void record(Payment payment, String action, Map<String, Object> before, Map<String, Object> after,
 			String reason, Actor actor, Instant now) {
+		// Decision BK7: every Refund change writes the Payment row; flushed so the event carries the new version.
+		payment.refundsChanged(now);
+		this.payments.saveAndFlush(payment);
 		this.audit.record(AuditEntry
 			.of(ActorContext.staff(actor.userId(), null), AuditSource.BACKOFFICE_WEB, action, "Payment",
 					payment.getId())
@@ -185,7 +292,6 @@ class PaymentRefundService implements PaymentRefunds {
 			.withNewValue(after)
 			.withReason(reason)
 			.withClient(actor.ipAddress(), actor.userAgent()));
-		// The Payment row is not changed: its version stays, the signal tells screens to read the Refunds again.
 		this.outbox.append(PaymentSettlementService.PAYMENT_CHANGED, "payment", "Payment", payment.getId(),
 				new PaymentChanged(payment.getId(), payment.getOrderId(), payment.getBranchId(),
 						payment.getSettlementStatus().name(), payment.getWorkflowState(),

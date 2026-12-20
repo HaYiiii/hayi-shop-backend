@@ -33,6 +33,9 @@ public class Refund implements Persistable<UUID> {
 	/** ERD 09: {@code reason_text VARCHAR(500)}. */
 	public static final int REASON_TEXT_MAX = 500;
 
+	/** ERD 09: {@code provider_reference VARCHAR(128)}. */
+	public static final int PROVIDER_REFERENCE_MAX = 128;
+
 	@Id
 	private UUID id;
 
@@ -158,13 +161,58 @@ public class Refund implements Persistable<UUID> {
 		this.updatedAt = now;
 	}
 
+	/**
+	 * Staff start paying it back (Decision BK7): {@code APPROVED} → {@code PROCESSING}; still open.
+	 * @throws DomainException {@code REFUND_INVALID_TRANSITION} unless {@code APPROVED}
+	 */
+	public void startProcessing(Instant now) {
+		requireStatus(RefundStatus.APPROVED, "processed");
+		this.status = RefundStatus.PROCESSING;
+		this.updatedAt = now;
+	}
+
+	/**
+	 * The money went back (Payment §9.9): {@code PROCESSING} → {@code COMPLETED}, the only step that adds to the
+	 * Payment's refunded amount and moves its settlement (Decision BK6).
+	 * @param payment its Payment, locked by the caller
+	 * @param evidenceObjectId the Staff's proof, checked by the caller (Decision BK7)
+	 * @throws DomainException {@code REFUND_INVALID_TRANSITION} unless {@code PROCESSING}
+	 */
+	public void complete(Payment payment, String providerReference, UUID evidenceObjectId, Instant now) {
+		if (!payment.getId().equals(this.paymentId)) {
+			throw new IllegalArgumentException("Refund " + this.id + " is not of Payment " + payment.getId());
+		}
+		requireStatus(RefundStatus.PROCESSING, "completed");
+		payment.refundCompleted(this.amount, now);
+		this.status = RefundStatus.COMPLETED;
+		this.providerReference = providerReference;
+		this.evidenceObjectId = evidenceObjectId;
+		this.completedAt = now;
+		this.updatedAt = now;
+	}
+
+	/**
+	 * Paying back did not work (Decision BK7): {@code PROCESSING} → {@code FAILED}, final; its amount is refundable
+	 * again.
+	 * @throws DomainException {@code REFUND_INVALID_TRANSITION} unless {@code PROCESSING}
+	 */
+	public void fail(Instant now) {
+		requireStatus(RefundStatus.PROCESSING, "failed");
+		this.status = RefundStatus.FAILED;
+		this.updatedAt = now;
+	}
+
 	/** Whether {@code userId} asked for it (Decision G7 self-approval); never for a Refund the system made. */
 	public boolean isRequestedBy(UUID userId) {
 		return this.requestedByUserId != null && this.requestedByUserId.equals(userId);
 	}
 
 	private void requireRequested(String what) {
-		if (this.status != RefundStatus.REQUESTED) {
+		requireStatus(RefundStatus.REQUESTED, what);
+	}
+
+	private void requireStatus(RefundStatus expected, String what) {
+		if (this.status != expected) {
 			throw new DomainException(PaymentErrorCode.REFUND_INVALID_TRANSITION,
 					"Refund " + this.id + " is " + this.status + " and cannot be " + what);
 		}
