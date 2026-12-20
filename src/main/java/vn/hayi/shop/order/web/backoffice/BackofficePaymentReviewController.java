@@ -155,7 +155,7 @@ class BackofficePaymentReviewController implements PaymentReviewApi {
 				BranchPaymentDto.MethodEnum.fromValue(p.method()),
 				BranchPaymentDto.PrepaymentRequirementEnum.fromValue(p.prepaymentRequirement()), p.payableAmount(),
 				p.requiredPrepaymentAmount(), p.paidAmount(), p.refundedAmount(), p.verifiedNetPaidAmount(),
-				p.outstandingAmount(), SettlementStatusDto.fromValue(p.settlementStatus()),
+				p.outstandingAmount(), p.refundableAmount(), SettlementStatusDto.fromValue(p.settlementStatus()),
 				BranchPaymentDto.WorkflowStateEnum.fromValue(p.workflowState()), utc(p.paymentDueAt()),
 				labels(p.labels()),
 				p.transactions()

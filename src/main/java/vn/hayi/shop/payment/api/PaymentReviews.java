@@ -46,9 +46,9 @@ public interface PaymentReviews {
 	/** API 05 §1 as Staff see it. */
 	record StaffPayment(UUID paymentId, UUID orderId, UUID branchId, String method, String prepaymentRequirement,
 			long payableAmount, long requiredPrepaymentAmount, long paidAmount, long refundedAmount,
-			long verifiedNetPaidAmount, long outstandingAmount, String settlementStatus, String workflowState,
-			Instant paymentDueAt, List<String> labels, List<StaffTransaction> transactions, List<StaffHold> holds,
-			List<StaffRefund> refunds, long version) {
+			long verifiedNetPaidAmount, long outstandingAmount, long refundableAmount, String settlementStatus,
+			String workflowState, Instant paymentDueAt, List<String> labels, List<StaffTransaction> transactions,
+			List<StaffHold> holds, List<StaffRefund> refunds, long version) {
 	}
 
 	/** A Refund of the Payment, as Staff see it (API 05 §3.4). */

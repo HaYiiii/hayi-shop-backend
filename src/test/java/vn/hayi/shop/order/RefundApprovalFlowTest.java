@@ -143,7 +143,11 @@ class RefundApprovalFlowTest extends CustomerOrderTestSupport {
 		String refundId = requestBy(this.manager, 40_000);
 		requestBy(this.manager, 50_000);
 
-		assertProblem(adjust(refundId, 50_001, "Thêm"), 422, "REFUND_AMOUNT_EXCEEDS_REFUNDABLE");
+		MockHttpServletResponse exceeded = adjust(refundId, 50_001, "Thêm");
+		assertProblem(exceeded, 422, "REFUND_AMOUNT_EXCEEDS_REFUNDABLE");
+		// BE #200: the limit counts the Refund's own share, not the other open one.
+		assertThat(JsonPath.<Integer>read(exceeded.getContentAsString(), "$.refundableAmount")).isEqualTo(50_000);
+		assertThat(JsonPath.<Integer>read(exceeded.getContentAsString(), "$.requestedAmount")).isEqualTo(50_001);
 		assertThat(adjust(refundId, 50_000, "Thêm").getStatus()).isEqualTo(200);
 		assertThat(amount(refundId)).isEqualTo(50_000);
 	}
@@ -178,6 +182,26 @@ class RefundApprovalFlowTest extends CustomerOrderTestSupport {
 			.single()).isEqualTo("Khách nhận hàng rồi");
 		assertThat(changes("REFUND_REJECT")).isEqualTo(1);
 		requestBy(this.manager, 100_000);
+	}
+
+	// --- refundable amount (BE #200) ----------------------------------------------------------------------------
+
+	@Test
+	void theRefundableAmountDropsWhileARefundIsOpenAndComesBackWhenItCloses() throws Exception {
+		assertThat(refundable()).isEqualTo(100_000);
+
+		String rejected = requestBy(this.manager, 40_000);
+		String failed = requestBy(this.manager, 25_000);
+		assertThat(refundable()).isEqualTo(35_000);
+
+		String afterReject = perform(this.managerSteppedUp, rejectRequest(rejected, "Không hoàn")).getContentAsString();
+		assertThat(JsonPath.<Integer>read(afterReject, "$.payment.refundableAmount")).isEqualTo(75_000);
+
+		assertThat(approve(this.managerSteppedUp, failed).getStatus()).isEqualTo(200);
+		assertThat(refundable()).as("an approved refund is still open").isEqualTo(75_000);
+		// FAILED is reached by BE #186; set the row as that step would leave it.
+		this.jdbc.sql("UPDATE pay_refund SET status = 'FAILED' WHERE id = UUID_TO_BIN(?)").param(failed).update();
+		assertThat(refundable()).isEqualTo(100_000);
 	}
 
 	// --- transitions --------------------------------------------------------------------------------------------
@@ -265,6 +289,13 @@ class RefundApprovalFlowTest extends CustomerOrderTestSupport {
 			.param(refundId)
 			.query(String.class)
 			.single();
+	}
+
+	private int refundable() throws Exception {
+		MockHttpServletResponse payment = perform(this.manager,
+				org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path()));
+		assertThat(payment.getStatus()).as(payment.getContentAsString()).isEqualTo(200);
+		return JsonPath.read(payment.getContentAsString(), "$.refundableAmount");
 	}
 
 	private long amount(String refundId) {
