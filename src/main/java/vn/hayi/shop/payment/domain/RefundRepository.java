@@ -12,6 +12,8 @@ public interface RefundRepository extends JpaRepository<Refund, UUID> {
 
 	List<Refund> findByPaymentIdOrderByCreatedAtAscIdAsc(UUID paymentId);
 
+	java.util.Optional<Refund> findByIdAndPaymentId(UUID id, UUID paymentId);
+
 	/** The sum of the Payment's Refunds in {@code statuses}; read under the Payment lock to be exact. */
 	@Query("SELECT COALESCE(SUM(r.amount), 0) FROM Refund r WHERE r.paymentId = :paymentId AND r.status IN :statuses")
 	long sumAmount(@Param("paymentId") UUID paymentId, @Param("statuses") Collection<RefundStatus> statuses);

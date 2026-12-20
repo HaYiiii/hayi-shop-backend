@@ -24,7 +24,11 @@ public enum PaymentErrorCode implements ErrorCode {
 	/** No such hold on that Payment (Decision BJ6). */
 	PAYMENT_HOLD_NOT_FOUND(ErrorKind.NOT_FOUND),
 	/** A Refund asks more than the verified net paid less the open Refunds (API 05 §3.4). */
-	REFUND_AMOUNT_EXCEEDS_REFUNDABLE(ErrorKind.BUSINESS_RULE);
+	REFUND_AMOUNT_EXCEEDS_REFUNDABLE(ErrorKind.BUSINESS_RULE),
+	/** No such Refund on that Payment (API 05 §5). */
+	REFUND_NOT_FOUND(ErrorKind.NOT_FOUND),
+	/** The Refund's status does not allow the command (Payment §9.9). */
+	REFUND_INVALID_TRANSITION(ErrorKind.CONFLICT);
 
 	private final ErrorKind kind;
 

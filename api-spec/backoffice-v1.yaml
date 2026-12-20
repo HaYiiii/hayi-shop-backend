@@ -3641,6 +3641,137 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/payments/{paymentId}/refunds/{refundId}:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/PaymentIdPath'
+      - $ref: '#/components/parameters/RefundIdPath'
+    patch:
+      tags: [Refunds]
+      operationId: adjustRefund
+      summary: Staff change the amount of a Refund still asked for
+      description: |
+        `REFUND_APPROVE` at the Branch **with a fresh step-up** (API 01-security §7.3: the permission is **S**, missing →
+        `403 STEP_UP_REQUIRED`; API 05 §3.4, Decision G6). Only a `REQUESTED` Refund → else
+        `409 REFUND_INVALID_TRANSITION`. The new `amount` must fit the refundable amount besides the Refund's own share
+        (`verifiedNetPaidAmount` − the other open refunds) → else `422 REFUND_AMOUNT_EXCEEDS_REFUNDABLE`, e.g. to keep
+        part of the money of a cancelled Order. `adjustReason` is required (1–500 after trimming) → else `400`.
+        Audited (`REFUND_ADJUST`, old and new amount); signals `payment.changed`. Requires `X-CSRF-Token`;
+        `Idempotency-Key` optional.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdjustRefundRequest' }
+      responses:
+        '200':
+          description: The Refund and the Payment after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefundResult' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`PAYMENT_NOT_FOUND` or `REFUND_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          description: '`REFUND_AMOUNT_EXCEEDS_REFUNDABLE`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/approve:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/PaymentIdPath'
+      - $ref: '#/components/parameters/RefundIdPath'
+    post:
+      tags: [Refunds]
+      operationId: approveRefund
+      summary: A manager approves a Refund
+      description: |
+        `REFUND_APPROVE` at the Branch **with a fresh step-up** (API 05 §3.4, API 01-security §8) → else
+        `403 STEP_UP_REQUIRED`. `REQUESTED` → `APPROVED` with who and when; any other status →
+        `409 REFUND_INVALID_TRANSITION`. The requester may approve their own Refund (Decision G7), still with step-up;
+        the audit then says `selfApproved: true`. Nothing is paid back yet. Audited (`REFUND_APPROVE`); signals
+        `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      responses:
+        '200':
+          description: The Refund and the Payment after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefundResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: '`PERMISSION_DENIED`, `BRANCH_SCOPE_DENIED` or `STEP_UP_REQUIRED`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '404':
+          description: '`PAYMENT_NOT_FOUND` or `REFUND_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/reject:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/PaymentIdPath'
+      - $ref: '#/components/parameters/RefundIdPath'
+    post:
+      tags: [Refunds]
+      operationId: rejectRefund
+      summary: A manager turns a Refund request down
+      description: |
+        `REFUND_APPROVE` at the Branch **with a fresh step-up** (API 01-security §7.3, missing →
+        `403 STEP_UP_REQUIRED`; API 05 §3.4). `REQUESTED` → `CANCELLED`; its amount is refundable again. Any
+        other status → `409 REFUND_INVALID_TRANSITION`. `reason` is required (1–500 after trimming) → else `400`.
+        Audited (`REFUND_REJECT`, with the reason); signals `payment.changed`. Requires `X-CSRF-Token`;
+        `Idempotency-Key` optional.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RejectRefundRequest' }
+      responses:
+        '200':
+          description: The Refund and the Payment after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefundResult' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`PAYMENT_NOT_FOUND` or `REFUND_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /branches/{branchId}/payments/{paymentId}/transactions/{transactionId}/evidence:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3750,6 +3881,16 @@ components:
       in: cookie
       name: hy_b_rt
   parameters:
+    PaymentIdPath:
+      name: paymentId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    RefundIdPath:
+      name: refundId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     RefreshTokenCookie:
       name: hy_b_rt
       in: cookie
@@ -4051,6 +4192,23 @@ components:
       properties:
         refundId: { type: string, format: uuid }
         payment: { $ref: '#/components/schemas/BranchPayment' }
+    RefundResult:
+      type: object
+      required: [refundId, payment]
+      properties:
+        refundId: { type: string, format: uuid }
+        payment: { $ref: '#/components/schemas/BranchPayment' }
+    AdjustRefundRequest:
+      type: object
+      required: [amount, adjustReason]
+      properties:
+        amount: { type: integer, format: int64, minimum: 1, description: 'VND; ≤ verifiedNetPaidAmount − the other open refunds.' }
+        adjustReason: { type: string, minLength: 1, maxLength: 500, description: Why the amount changes; trimmed. }
+    RejectRefundRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 500, description: Why the Refund is turned down; trimmed. }
     BranchRefund:
       type: object
       description: A Refund as Staff see it (API 05 §3.4, ERD 09 `pay_refund`).

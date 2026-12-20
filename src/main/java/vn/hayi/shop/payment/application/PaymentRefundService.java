@@ -88,8 +88,7 @@ class PaymentRefundService implements PaymentRefunds {
 		if (!violations.isEmpty()) {
 			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED, violations);
 		}
-		Payment payment = this.payments.lockByIdAndBranchId(paymentId, branchId)
-			.orElseThrow(() -> new DomainException(PaymentErrorCode.PAYMENT_NOT_FOUND, "No Payment " + paymentId));
+		Payment payment = lock(branchId, paymentId);
 		long open = this.refunds.sumAmount(paymentId, OPEN);
 		Refund refund = this.refunds.save(Refund.request(payment, open, newCode(), input.amount(),
 				RefundMethod.valueOf(input.method()), input.reasonCode(), reasonText, actor.userId(), now));
@@ -101,20 +100,97 @@ class PaymentRefundService implements PaymentRefunds {
 		after.put("method", refund.getMethod().name());
 		after.put("reasonCode", refund.getReasonCode());
 		after.put("refundableBefore", payment.refundableAmount(open));
+		record(payment, "REFUND_REQUEST", null, after, reasonText, actor, now);
+		return refund.getId();
+	}
+
+	@Override
+	@Transactional
+	public void approve(UUID branchId, UUID paymentId, UUID refundId, Actor actor) {
+		Instant now = this.clock.instant();
+		Payment payment = lock(branchId, paymentId);
+		Refund refund = refund(paymentId, refundId);
+		String from = refund.getStatus().name();
+		refund.approve(actor.userId(), now);
+		this.refunds.save(refund);
+		Map<String, Object> after = new LinkedHashMap<>();
+		after.put("refundId", refundId);
+		after.put("refundStatus", refund.getStatus().name());
+		after.put("amount", refund.getAmount());
+		// Decision G7: a self-approval is allowed, and marked for later checks.
+		after.put("selfApproved", refund.isRequestedBy(actor.userId()));
+		record(payment, "REFUND_APPROVE", Map.of("refundId", refundId, "refundStatus", from), after, null, actor,
+				now);
+	}
+
+	@Override
+	@Transactional
+	public void adjust(UUID branchId, UUID paymentId, UUID refundId, long amount, String adjustReason,
+			Actor actor) {
+		Instant now = this.clock.instant();
+		String reason = requiredReason("adjustReason", adjustReason);
+		Payment payment = lock(branchId, paymentId);
+		Refund refund = refund(paymentId, refundId);
+		long before = refund.getAmount();
+		refund.adjust(payment, this.refunds.sumAmount(paymentId, OPEN), amount, now);
+		this.refunds.save(refund);
+		record(payment, "REFUND_ADJUST", Map.of("refundId", refundId, "amount", before),
+				Map.of("refundId", refundId, "amount", amount), reason, actor, now);
+	}
+
+	@Override
+	@Transactional
+	public void reject(UUID branchId, UUID paymentId, UUID refundId, String reason, Actor actor) {
+		Instant now = this.clock.instant();
+		String why = requiredReason("reason", reason);
+		Payment payment = lock(branchId, paymentId);
+		Refund refund = refund(paymentId, refundId);
+		String from = refund.getStatus().name();
+		refund.reject(now);
+		this.refunds.save(refund);
+		record(payment, "REFUND_REJECT", Map.of("refundId", refundId, "refundStatus", from),
+				Map.of("refundId", refundId, "refundStatus", refund.getStatus().name(), "amount", refund.getAmount()),
+				why, actor, now);
+	}
+
+	private Payment lock(UUID branchId, UUID paymentId) {
+		return this.payments.lockByIdAndBranchId(paymentId, branchId)
+			.orElseThrow(() -> new DomainException(PaymentErrorCode.PAYMENT_NOT_FOUND, "No Payment " + paymentId));
+	}
+
+	private Refund refund(UUID paymentId, UUID refundId) {
+		return this.refunds.findByIdAndPaymentId(refundId, paymentId)
+			.orElseThrow(() -> new DomainException(PaymentErrorCode.REFUND_NOT_FOUND,
+					"No Refund " + refundId + " on Payment " + paymentId));
+	}
+
+	private static String requiredReason(String field, String value) {
+		String trimmed = trimmed(value);
+		if (trimmed == null) {
+			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED, List.of(new Violation(field, "REQUIRED")));
+		}
+		if (trimmed.length() > Refund.REASON_TEXT_MAX) {
+			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED, List.of(new Violation(field, "TOO_LONG")));
+		}
+		return trimmed;
+	}
+
+	private void record(Payment payment, String action, Map<String, Object> before, Map<String, Object> after,
+			String reason, Actor actor, Instant now) {
 		this.audit.record(AuditEntry
-			.of(ActorContext.staff(actor.userId(), null), AuditSource.BACKOFFICE_WEB, "REFUND_REQUEST", "Payment",
+			.of(ActorContext.staff(actor.userId(), null), AuditSource.BACKOFFICE_WEB, action, "Payment",
 					payment.getId())
 			.withBranch(payment.getBranchId())
+			.withOldValue(before)
 			.withNewValue(after)
-			.withReason(reasonText)
+			.withReason(reason)
 			.withClient(actor.ipAddress(), actor.userAgent()));
 		// The Payment row is not changed: its version stays, the signal tells screens to read the Refunds again.
 		this.outbox.append(PaymentSettlementService.PAYMENT_CHANGED, "payment", "Payment", payment.getId(),
 				new PaymentChanged(payment.getId(), payment.getOrderId(), payment.getBranchId(),
 						payment.getSettlementStatus().name(), payment.getWorkflowState(),
-						payment.getPaidAmount() - payment.getRefundedAmount(), payment.getVersion(), "REFUND_REQUEST",
+						payment.getPaidAmount() - payment.getRefundedAmount(), payment.getVersion(), action,
 						actor.userId(), now));
-		return refund.getId();
 	}
 
 	private static String trimmed(String value) {
