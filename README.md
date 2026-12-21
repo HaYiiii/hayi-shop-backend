@@ -104,6 +104,9 @@ curl -s localhost:8080/actuator/health/readiness
 `backoffice-web`. Image lấy từ GHCR (`:main` hoặc `:<sha>`, CI của từng repo đẩy lên). Dockerfile của hai web nằm
 ở repo `hayi-shop-frontend` (`apps/*/Dockerfile`).
 
+Một máy chủ nhỏ có HTTPS (Caddy, `deploy/compose.aws.yaml`, secret sinh bằng `deploy/init-env.sh`): từng bước trong
+[deploy/AWS.md](deploy/AWS.md).
+
 ```bash
 cp deploy/env.example deploy/.env      # điền secret; deploy/.env không bao giờ commit
 ```

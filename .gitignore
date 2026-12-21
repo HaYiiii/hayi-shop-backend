@@ -38,3 +38,4 @@ out/
 ### Local ###
 .env
 *.local.yaml
+/deploy/s3.json
