@@ -10,10 +10,12 @@ import vn.hayi.shop.identity.domain.VerificationPurpose;
 
 /**
  * Development OTP "delivery": writes the code to the log, the only place it ever appears in plaintext (Decision AN6,
- * IMPLEMENTATION-PLAN §2.1 "OTP"). Exists only with the {@code local} and {@code test} profiles.
+ * IMPLEMENTATION-PLAN §2.1 "OTP"). Exists only with the {@code local}, {@code test} and {@code staging} profiles
+ * (user decision 2026-12-20, epic #193); with any other profile there is no {@link OtpSender} and the application does
+ * not start, so production needs a real provider.
  */
 @Component
-@Profile({ "local", "test" })
+@Profile({ "local", "test", "staging" })
 class LogOtpSender implements OtpSender {
 
 	private static final Logger log = LoggerFactory.getLogger(LogOtpSender.class);
