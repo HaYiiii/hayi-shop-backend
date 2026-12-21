@@ -32,11 +32,15 @@ class PaymentObligationService implements PaymentObligations {
 
 	private final PaymentHoldRepository holds;
 
+	private final PaymentRefundService refunds;
+
 	private final Clock clock;
 
-	PaymentObligationService(PaymentRepository payments, PaymentHoldRepository holds, Clock clock) {
+	PaymentObligationService(PaymentRepository payments, PaymentHoldRepository holds, PaymentRefundService refunds,
+			Clock clock) {
 		this.payments = payments;
 		this.holds = holds;
+		this.refunds = refunds;
 		this.clock = clock;
 	}
 
@@ -123,8 +127,12 @@ class PaymentObligationService implements PaymentObligations {
 	@Override
 	@Transactional(propagation = Propagation.MANDATORY)
 	public void cancelForOrder(UUID orderId) {
-		this.payments.findByOrderId(orderId)
-			.ifPresent(payment -> payment.cancelUncollected(this.clock.instant()));
+		Instant now = this.clock.instant();
+		this.payments.lockByOrderId(orderId).ifPresent(payment -> {
+			if (payment.cancelForOrder(now)) {
+				this.refunds.requestForCancelledOrder(payment, now);
+			}
+		});
 	}
 
 }

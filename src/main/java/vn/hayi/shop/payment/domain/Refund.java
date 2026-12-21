@@ -131,10 +131,15 @@ public class Refund implements Persistable<UUID> {
 
 	/**
 	 * Staff turn the request down (API 05 §3.4): {@code REQUESTED} → {@code CANCELLED}; its amount is refundable again.
-	 * @throws DomainException {@code REFUND_INVALID_TRANSITION} unless {@code REQUESTED}
+	 * A Refund the system asked for when the Order was cancelled is never turned down, only adjusted (Decision BK5).
+	 * @throws DomainException {@code REFUND_INVALID_TRANSITION} unless {@code REQUESTED} and asked for by Staff
 	 */
 	public void reject(Instant now) {
 		requireRequested("rejected");
+		if (isSystemRequested()) {
+			throw new DomainException(PaymentErrorCode.REFUND_INVALID_TRANSITION,
+					"Refund " + this.id + " was asked for by the system when the Order was cancelled; adjust it instead");
+		}
 		this.status = RefundStatus.CANCELLED;
 		this.updatedAt = now;
 	}
@@ -203,6 +208,11 @@ public class Refund implements Persistable<UUID> {
 	/** Whether {@code userId} asked for it (Decision G7 self-approval); never for a Refund the system made. */
 	public boolean isRequestedBy(UUID userId) {
 		return this.requestedByUserId != null && this.requestedByUserId.equals(userId);
+	}
+
+	/** Asked for by the system when its Order was cancelled (Decision G6): no requesting user. */
+	public boolean isSystemRequested() {
+		return this.requestedByUserId == null;
 	}
 
 	private void requireRequested(String what) {
