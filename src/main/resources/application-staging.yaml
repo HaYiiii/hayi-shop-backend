@@ -1,0 +1,50 @@
+# Staging (BE #195, epic #193): the container image with every setting from environment variables.
+# A required variable without a value stops the start (no default here on purpose). docs/staging.md lists them all.
+# Web and API share one origin per site (Decision AU1): cookies stay host-only, CORS stays off (AU2).
+spring:
+  datasource:
+    url: ${HAYI_DB_URL}                    # jdbc:mysql://mysql:3306/hayi_shop
+    username: ${HAYI_DB_USERNAME}
+    password: ${HAYI_DB_PASSWORD}
+  flyway:
+    enabled: true                          # migrations run on start
+  docker:
+    compose:
+      enabled: false                       # compose.yaml is for local bootRun only
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health                    # the deploy smoke check only; no info, metrics or modulith
+  endpoint:
+    health:
+      show-details: never
+      group:
+        readiness:
+          show-components: never           # UP / DOWN only, nothing for outsiders to read
+
+hayi:
+  security:
+    issuer: ${HAYI_SECURITY_ISSUER}                    # e.g. https://api.staging.hayi.vn
+    signing-key: ${HAYI_SECURITY_SIGNING_KEY}          # ES256 private JWK (JSON); a staging-only key
+    mfa-encryption-key: ${HAYI_SECURITY_MFA_ENCRYPTION_KEY}
+    allow-ephemeral-key: false
+    require-mfa: true
+  rate-limit:
+    public:
+      trusted-proxies: ${HAYI_RATE_LIMIT_TRUSTED_PROXIES}   # every hop: reverse proxy + web servers (AU3)
+  storage:
+    endpoint: ${HAYI_STORAGE_ENDPOINT}
+    region: ${HAYI_STORAGE_REGION:us-east-1}
+    access-key: ${HAYI_STORAGE_ACCESS_KEY}
+    secret-key: ${HAYI_STORAGE_SECRET_KEY}
+    public-bucket: ${HAYI_STORAGE_PUBLIC_BUCKET}
+    private-bucket: ${HAYI_STORAGE_PRIVATE_BUCKET}     # Decision BG1: never anonymous
+    public-base-url: ${HAYI_STORAGE_PUBLIC_BASE_URL}   # where browsers load public images
+    create-bucket: false                               # the deploy creates buckets (BE #196)
+  jobs:
+    enabled: true                                      # payment jobs (ShedLock keeps one runner)
+  outbox:
+    relay:
+      enabled: true
