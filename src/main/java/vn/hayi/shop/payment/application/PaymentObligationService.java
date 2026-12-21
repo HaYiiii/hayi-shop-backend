@@ -74,6 +74,14 @@ class PaymentObligationService implements PaymentObligations {
 	}
 
 	@Override
+	@Transactional(propagation = Propagation.MANDATORY)
+	public PrepaymentEligibility lockedPrepaymentEligibility(UUID orderId) {
+		return this.payments.lockByOrderId(orderId)
+			.map(PaymentObligationService::eligibility)
+			.orElseThrow(() -> new IllegalStateException("Order " + orderId + " has no Payment"));
+	}
+
+	@Override
 	@Transactional(readOnly = true)
 	public Map<UUID, PrepaymentEligibility> prepaymentEligibilities(Collection<UUID> orderIds) {
 		if (orderIds.isEmpty()) {
