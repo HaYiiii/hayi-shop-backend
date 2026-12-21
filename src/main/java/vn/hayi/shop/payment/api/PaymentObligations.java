@@ -64,6 +64,14 @@ public interface PaymentObligations {
 	PrepaymentEligibility prepaymentEligibility(UUID orderId);
 
 	/**
+	 * {@link #prepaymentEligibility} read under the Payment row lock, for the confirm / start-preparing guard (BE
+	 * #189): a refund completed or a transfer reversed meanwhile is seen, and none can land before the Order moves.
+	 * Runs in the caller's transaction, which already holds the Order lock (lock order Order → Payment, Decision BJ2)
+	 * and must be {@code READ_COMMITTED}.
+	 */
+	PrepaymentEligibility lockedPrepaymentEligibility(UUID orderId);
+
+	/**
 	 * @param reasons why not, e.g. {@code PAYMENT_PENDING_VERIFICATION}; empty when eligible
 	 */
 	/**

@@ -193,12 +193,15 @@ public class OrderCommandService {
 		}
 	}
 
-	/** Order §7.11–§7.12 through the Payment port; only checked when the transition itself is allowed. */
+	/**
+	 * Order §7.11–§7.12 through the Payment port; only checked when the transition itself is allowed. Read under the
+	 * Payment lock (BE #189): since refunds, the verified money can go down while the Order is being confirmed.
+	 */
 	private void requirePrepayment(Order order, boolean transitionAllowed) {
 		if (!transitionAllowed) {
 			return;
 		}
-		PrepaymentEligibility eligibility = this.payments.prepaymentEligibility(order.getId());
+		PrepaymentEligibility eligibility = this.payments.lockedPrepaymentEligibility(order.getId());
 		if (!eligibility.eligible()) {
 			throw new PrepaymentNotSatisfiedException(order.getId(), eligibility);
 		}
