@@ -61,6 +61,43 @@ Giới hạn upload của Customer (BE #173), vượt → `429 RATE_LIMITED` + `
 HAYI_BOOTSTRAP_OWNER_EMAIL=owner@hayi.local HAYI_BOOTSTRAP_OWNER_PASSWORD='mat khau tam thoi 01' ./gradlew bootRun
 ```
 
+## Container image
+
+`Dockerfile` hai stage (BE #194): build bằng Gradle trên JDK 25 (không chạy test, CI đã chạy), chạy trên JRE 25 với
+Spring Boot layered jar, user `hayi` không phải root, `TZ=UTC`, cổng `8080`. Image không chứa secret nào.
+
+- CI (`.github/workflows/ci.yml`, job **Container image**): PR chỉ build image; push lên `main` sau khi **Build & test**
+  xanh thì đẩy `ghcr.io/hayiiii/hayi-shop-backend:<sha>` và `:main` (dùng `GITHUB_TOKEN`, quyền `packages: write`).
+- Cấu hình qua biến môi trường: `SPRING_DATASOURCE_URL` / `_USERNAME` / `_PASSWORD`, `HAYI_SECURITY_SIGNING_KEY`,
+  `HAYI_SECURITY_MFA_ENCRYPTION_KEY`, `HAYI_STORAGE_*` (xem `application.yaml`). Health:
+  `/actuator/health/liveness` và `/actuator/health/readiness`.
+
+Chạy thử local trên MySQL của `compose.yaml` (khóa tạm và profile `local` chỉ cho máy dev, như `bootRun`; chưa có
+OTP sender thật nên ngoài `local` app chưa khởi động được):
+
+```bash
+docker build -t hayi-shop-backend:local .
+```
+
+```bash
+docker compose up -d mysql seaweedfs
+```
+
+```bash
+docker run --rm -p 8080:8080 --network "$(basename "$PWD")_default" \
+  -e SPRING_PROFILES_ACTIVE=local \
+  -e SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/hayi_shop \
+  -e SPRING_DATASOURCE_USERNAME=hayi -e SPRING_DATASOURCE_PASSWORD=hayi_dev \
+  -e HAYI_SECURITY_ALLOW_EPHEMERAL_KEY=true \
+  -e HAYI_SECURITY_MFA_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
+  -e HAYI_STORAGE_ENDPOINT=http://seaweedfs:8333 \
+  hayi-shop-backend:local
+```
+
+```bash
+curl -s localhost:8080/actuator/health/readiness
+```
+
 ## Cấu trúc
 
 ```text
