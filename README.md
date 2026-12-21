@@ -98,6 +98,37 @@ docker run --rm -p 8080:8080 --network "$(basename "$PWD")_default" \
 curl -s localhost:8080/actuator/health/readiness
 ```
 
+## Chạy cả hệ thống (deploy)
+
+`deploy/compose.yaml` chạy đủ 5 service trên một Docker host: `mysql`, `seaweedfs`, `backend`, `customer-web`,
+`backoffice-web`. Image lấy từ GHCR (`:main` hoặc `:<sha>`, CI của từng repo đẩy lên). Dockerfile của hai web nằm
+ở repo `hayi-shop-frontend` (`apps/*/Dockerfile`).
+
+```bash
+cp deploy/env.example deploy/.env      # điền secret; deploy/.env không bao giờ commit
+```
+
+```bash
+docker compose -f deploy/compose.yaml --env-file deploy/.env up -d --wait
+```
+
+| Service | Cổng host (mặc định) | Ghi chú |
+|---|---|---|
+| customer-web | 3000 | proxy `/api/customer`, `/api/public` tới backend |
+| backoffice-web | 8081 | nginx, proxy `/api/*` tới backend |
+| seaweedfs | 8333 | trình duyệt PUT ảnh thẳng vào URL pre-signed |
+| backend, mysql | không mở | chỉ trong mạng compose |
+
+- Build từ mã nguồn thay vì kéo GHCR (vd. máy ARM: image GHCR hiện chỉ có `linux/amd64`): thêm
+  `-f deploy/compose.build.yaml --build`; repo frontend nằm cạnh repo này hoặc đặt `HAYI_FRONTEND_DIR`.
+- `HAYI_STORAGE_ENDPOINT` phải tới được từ cả backend lẫn trình duyệt (chữ ký pre-signed gắn với host). Mặc định
+  `http://storage.localhost:8333`: trình duyệt hiểu `*.localhost` là máy này, còn backend đi qua `extra_hosts`. Trên
+  server, đặt URL công khai của storage (hoặc S3 thật + CDN qua `HAYI_STORAGE_PUBLIC_BASE_URL`).
+- Server chạy SeaweedFS cần `s3.json` riêng (`HAYI_SEAWEEDFS_S3_CONFIG`); `docker/seaweedfs/s3.json` chỉ dành cho dev.
+- `HAYI_RATE_LIMIT_TRUSTED_PROXIES` mặc định là subnet của mạng compose (`HAYI_DOCKER_SUBNET`), vì hai web là hop
+  proxy duy nhất tới backend (AU3). Có CDN/ingress phía trước thì thêm dải IP của nó.
+- Hiện app chỉ khởi động với profile `local` (OTP ghi log). Môi trường thật cần OTP sender thật trước đã.
+
 ## Cấu trúc
 
 ```text
