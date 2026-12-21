@@ -50,8 +50,8 @@ public class Refund implements Persistable<UUID> {
 	@Enumerated(EnumType.STRING)
 	private RefundStatus status;
 
+	/** Changed only by {@link #adjust} while {@code REQUESTED} (Decision BK9). */
 	@Enumerated(EnumType.STRING)
-	@Column(updatable = false)
 	private RefundMethod method;
 
 	@Column(updatable = false)
@@ -131,22 +131,32 @@ public class Refund implements Persistable<UUID> {
 
 	/**
 	 * Staff turn the request down (API 05 §3.4): {@code REQUESTED} → {@code CANCELLED}; its amount is refundable again.
-	 * @throws DomainException {@code REFUND_INVALID_TRANSITION} unless {@code REQUESTED}
+	 * A Refund the system asked for when the Order was cancelled is never turned down, only adjusted (Decision BK5).
+	 * @throws DomainException {@code REFUND_INVALID_TRANSITION} unless {@code REQUESTED} and asked for by Staff
 	 */
 	public void reject(Instant now) {
 		requireRequested("rejected");
+		if (isSystemRequested()) {
+			throw new DomainException(PaymentErrorCode.REFUND_INVALID_TRANSITION,
+					"Refund " + this.id + " was asked for by the system when the Order was cancelled; adjust it instead");
+		}
 		this.status = RefundStatus.CANCELLED;
 		this.updatedAt = now;
 	}
 
+	/** {@link #adjust(Payment, long, long, RefundMethod, Instant)} keeping the method. */
+	public void adjust(Payment payment, long openRefunds, long amount, Instant now) {
+		adjust(payment, openRefunds, amount, this.method, now);
+	}
+
 	/**
-	 * A new amount while {@code REQUESTED} (Decision G6: keep part of the money back). It may use the refundable amount
-	 * besides its own share.
+	 * A new amount and/or method while {@code REQUESTED} (Decision G6: keep part of the money back; BK9: the method too).
+	 * The amount may use the refundable amount besides its own share.
 	 * @param openRefunds the sum of the Payment's open Refunds, this one included, read under the Payment lock
 	 * @throws DomainException {@code REFUND_INVALID_TRANSITION} unless {@code REQUESTED};
 	 * {@code REFUND_AMOUNT_EXCEEDS_REFUNDABLE} when {@code amount} does not fit
 	 */
-	public void adjust(Payment payment, long openRefunds, long amount, Instant now) {
+	public void adjust(Payment payment, long openRefunds, long amount, RefundMethod method, Instant now) {
 		if (amount <= 0) {
 			throw new IllegalArgumentException("A refund is positive: " + amount);
 		}
@@ -156,6 +166,7 @@ public class Refund implements Persistable<UUID> {
 			throw new RefundAmountExceedsRefundableException(payment.getId(), refundable, amount);
 		}
 		this.amount = amount;
+		this.method = method;
 		this.updatedAt = now;
 	}
 
@@ -203,6 +214,11 @@ public class Refund implements Persistable<UUID> {
 	/** Whether {@code userId} asked for it (Decision G7 self-approval); never for a Refund the system made. */
 	public boolean isRequestedBy(UUID userId) {
 		return this.requestedByUserId != null && this.requestedByUserId.equals(userId);
+	}
+
+	/** Asked for by the system when its Order was cancelled (Decision G6): no requesting user. */
+	public boolean isSystemRequested() {
+		return this.requestedByUserId == null;
 	}
 
 	private void requireRequested(String what) {

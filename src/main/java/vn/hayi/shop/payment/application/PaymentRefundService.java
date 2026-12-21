@@ -23,11 +23,14 @@ import vn.hayi.shop.payment.api.PaymentSettlements.Actor;
 import vn.hayi.shop.payment.application.PaymentSettlementService.PaymentChanged;
 import vn.hayi.shop.payment.domain.Payment;
 import vn.hayi.shop.payment.domain.PaymentErrorCode;
+import vn.hayi.shop.payment.domain.PaymentMethod;
 import vn.hayi.shop.payment.domain.PaymentRepository;
+import vn.hayi.shop.payment.domain.PaymentTransactionRepository;
 import vn.hayi.shop.payment.domain.Refund;
 import vn.hayi.shop.payment.domain.RefundMethod;
 import vn.hayi.shop.payment.domain.RefundRepository;
 import vn.hayi.shop.payment.domain.RefundStatus;
+import vn.hayi.shop.payment.domain.TransactionStatus;
 import vn.hayi.shop.platform.outbox.OutboxWriter;
 import vn.hayi.shop.shared.actor.ActorContext;
 import vn.hayi.shop.shared.error.CommonErrorCode;
@@ -57,6 +60,8 @@ class PaymentRefundService implements PaymentRefunds {
 
 	private final RefundRepository refunds;
 
+	private final PaymentTransactionRepository transactions;
+
 	private final StoredObjects storedObjects;
 
 	private final AuditRecorder audit;
@@ -67,10 +72,12 @@ class PaymentRefundService implements PaymentRefunds {
 
 	private final RandomGenerator random = new SecureRandom();
 
-	PaymentRefundService(PaymentRepository payments, RefundRepository refunds, StoredObjects storedObjects,
-			AuditRecorder audit, OutboxWriter outbox, Clock clock) {
+	PaymentRefundService(PaymentRepository payments, RefundRepository refunds,
+			PaymentTransactionRepository transactions, StoredObjects storedObjects, AuditRecorder audit,
+			OutboxWriter outbox, Clock clock) {
 		this.payments = payments;
 		this.refunds = refunds;
+		this.transactions = transactions;
 		this.storedObjects = storedObjects;
 		this.audit = audit;
 		this.outbox = outbox;
@@ -140,17 +147,29 @@ class PaymentRefundService implements PaymentRefunds {
 
 	@Override
 	@Transactional
-	public void adjust(UUID branchId, UUID paymentId, UUID refundId, long amount, String adjustReason,
+	public void adjust(UUID branchId, UUID paymentId, UUID refundId, Long amount, String method, String adjustReason,
 			Actor actor) {
 		Instant now = this.clock.instant();
+		if (amount == null && method == null) {
+			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED,
+					List.of(new Violation("amount", "REQUIRED")));
+		}
 		String reason = requiredReason("adjustReason", adjustReason);
 		Payment payment = lock(branchId, paymentId);
 		Refund refund = refund(paymentId, refundId);
-		long before = refund.getAmount();
-		refund.adjust(payment, this.refunds.sumAmount(paymentId, OPEN), amount, now);
+		Map<String, Object> before = new LinkedHashMap<>();
+		before.put("refundId", refundId);
+		before.put("amount", refund.getAmount());
+		before.put("method", refund.getMethod().name());
+		refund.adjust(payment, this.refunds.sumAmount(paymentId, OPEN),
+				(amount != null) ? amount : refund.getAmount(),
+				(method != null) ? RefundMethod.valueOf(method) : refund.getMethod(), now);
 		this.refunds.save(refund);
-		record(payment, "REFUND_ADJUST", Map.of("refundId", refundId, "amount", before),
-				Map.of("refundId", refundId, "amount", amount), reason, actor, now);
+		Map<String, Object> after = new LinkedHashMap<>();
+		after.put("refundId", refundId);
+		after.put("amount", refund.getAmount());
+		after.put("method", refund.getMethod().name());
+		record(payment, "REFUND_ADJUST", before, after, reason, actor, now);
 	}
 
 	@Override
@@ -279,24 +298,67 @@ class PaymentRefundService implements PaymentRefunds {
 		return trimmed;
 	}
 
+	/**
+	 * Decision G6: the Order of {@code payment} was cancelled while it held verified money, so a Refund
+	 * {@code REQUESTED} of everything still refundable is made by the system ({@code reasonCode = ORDER_CANCELLED},
+	 * no requesting user), for Staff to adjust and approve (BK5: never rejected). Nothing refundable left → none.
+	 * Runs in the cancelling transaction with the Payment row locked.
+	 * <p>
+	 * {@code method} (API 05 §3.4): {@code MANUAL_BANK_TRANSFER} when any of the money came in by bank transfer,
+	 * otherwise {@code CASH}.
+	 */
+	void requestForCancelledOrder(Payment payment, Instant now) {
+		long open = this.refunds.sumAmount(payment.getId(), OPEN);
+		long amount = payment.refundableAmount(open);
+		if (amount <= 0) {
+			return;
+		}
+		RefundMethod method = this.transactions.findByPaymentIdOrderByCreatedAtAscIdAsc(payment.getId())
+			.stream()
+			.anyMatch(t -> t.getStatus() == TransactionStatus.SUCCEEDED
+					&& t.getMethod() == PaymentMethod.MANUAL_QR_TRANSFER)
+				? RefundMethod.MANUAL_BANK_TRANSFER : RefundMethod.CASH;
+		Refund refund = this.refunds.save(
+				Refund.request(payment, open, newCode(), amount, method, ORDER_CANCELLED, null, null, now));
+		Map<String, Object> after = new LinkedHashMap<>();
+		after.put("refundId", refund.getId());
+		after.put("refundCode", refund.getRefundCode());
+		after.put("refundStatus", refund.getStatus().name());
+		after.put("amount", refund.getAmount());
+		after.put("method", refund.getMethod().name());
+		after.put("reasonCode", refund.getReasonCode());
+		after.put("refundableBefore", amount);
+		write(payment, "REFUND_REQUEST",
+				AuditEntry.of(ActorContext.system(), AuditSource.SYSTEM, "REFUND_REQUEST", "Payment", payment.getId())
+					.withBranch(payment.getBranchId())
+					.withNewValue(after),
+				null, now);
+	}
+
 	private void record(Payment payment, String action, Map<String, Object> before, Map<String, Object> after,
 			String reason, Actor actor, Instant now) {
+		write(payment, action,
+				AuditEntry
+					.of(ActorContext.staff(actor.userId(), null), AuditSource.BACKOFFICE_WEB, action, "Payment",
+							payment.getId())
+					.withBranch(payment.getBranchId())
+					.withOldValue(before)
+					.withNewValue(after)
+					.withReason(reason)
+					.withClient(actor.ipAddress(), actor.userAgent()),
+				actor.userId(), now);
+	}
+
+	private void write(Payment payment, String action, AuditEntry entry, UUID actorUserId, Instant now) {
 		// Decision BK7: every Refund change writes the Payment row; flushed so the event carries the new version.
 		payment.refundsChanged(now);
 		this.payments.saveAndFlush(payment);
-		this.audit.record(AuditEntry
-			.of(ActorContext.staff(actor.userId(), null), AuditSource.BACKOFFICE_WEB, action, "Payment",
-					payment.getId())
-			.withBranch(payment.getBranchId())
-			.withOldValue(before)
-			.withNewValue(after)
-			.withReason(reason)
-			.withClient(actor.ipAddress(), actor.userAgent()));
+		this.audit.record(entry);
 		this.outbox.append(PaymentSettlementService.PAYMENT_CHANGED, "payment", "Payment", payment.getId(),
 				new PaymentChanged(payment.getId(), payment.getOrderId(), payment.getBranchId(),
 						payment.getSettlementStatus().name(), payment.getWorkflowState(),
 						payment.getPaidAmount() - payment.getRefundedAmount(), payment.getVersion(), action,
-						actor.userId(), now));
+						actorUserId, now));
 	}
 
 	private static String trimmed(String value) {

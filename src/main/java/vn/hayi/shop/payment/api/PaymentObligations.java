@@ -27,8 +27,8 @@ public interface PaymentObligations {
 
 	/**
 	 * Whether the Order's Payment holds verified money (verified net paid &gt; 0), read under the Payment's row lock
-	 * so a verification running at the same time is seen. Until S8 Refunds, such an Order is not cancelled (Decision
-	 * BI13). Call it in the cancelling transaction, after the Order row is locked.
+	 * so a verification running at the same time is seen. The review auto-cancel leaves such an Order alone (Decision
+	 * BJ3). Call it in the cancelling transaction, after the Order row is locked.
 	 */
 	boolean holdsVerifiedMoney(UUID orderId);
 
@@ -50,10 +50,10 @@ public interface PaymentObligations {
 	ReviewCancellation reviewCancellation(UUID orderId);
 
 	/**
-	 * The Order was cancelled (AGGREGATE-MAP T5): a Payment with nothing collected becomes {@code CANCELLED}, in the
-	 * caller's transaction. A Payment that collected money needs a Refund (Decision G6, S8); until then the caller
-	 * refuses the cancel first ({@link #holdsVerifiedMoney}, Decision BI13).
-	 * @throws IllegalStateException when money was collected
+	 * The Order was cancelled (AGGREGATE-MAP T5): its Payment becomes {@code CANCELLED} under the Payment row lock, in
+	 * the caller's transaction (after the Order lock). When it still holds verified money, a Refund {@code REQUESTED}
+	 * of all of it is made by the system in the same transaction (Decision G6), with Audit and {@code PaymentChanged}.
+	 * A Payment already cancelled changes nothing, so no second Refund is made.
 	 */
 	void cancelForOrder(UUID orderId);
 
