@@ -1,0 +1,25 @@
+# Public entry of the stack (deploy/compose.aws.yaml). HAYI_PUBLIC_HOST comes from deploy/.env, e.g.
+# 13-250-1-2.sslip.io (free, points at that IP) or a real domain. Caddy gets the Let's Encrypt certificates itself.
+#
+# Caddy replaces any X-Forwarded-For a client sends with the client's address, so the backend, which trusts the
+# compose subnet (HAYI_RATE_LIMIT_TRUSTED_PROXIES), sees the real client IP (Decision AU3, W9).
+
+shop.{$HAYI_PUBLIC_HOST} {
+	reverse_proxy customer-web:3000 {
+		flush_interval -1 # SSE: pass every event on at once
+	}
+}
+
+admin.{$HAYI_PUBLIC_HOST} {
+	reverse_proxy backoffice-web:8080 {
+		flush_interval -1
+	}
+}
+
+# Browsers PUT uploads straight to the pre-signed URL (Decision AF1); the backend calls the same host.
+storage.{$HAYI_PUBLIC_HOST} {
+	request_body {
+		max_size 20MB
+	}
+	reverse_proxy seaweedfs:8333
+}

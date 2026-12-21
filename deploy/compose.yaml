@@ -1,0 +1,123 @@
+# The whole HaYi Shop stack on one Docker host: MySQL, SeaweedFS (S3), backend, customer-web, backoffice-web.
+# Images come from GHCR (pushed by CI from main of each repo); compose.build.yaml builds them from source instead.
+#
+#   cp deploy/env.example deploy/.env      # fill in the values, never commit .env
+#   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
+#
+# Only the two webs and the storage endpoint are published: browsers call `/api` on the web's own origin
+# (Decision AU1) and PUT uploads straight to the pre-signed storage URL (Decision AF1). The backend stays private.
+
+name: hayi-shop
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  mysql:
+    <<: *restart
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-hayi_shop}
+      MYSQL_USER: ${MYSQL_USER:-hayi}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD}
+      TZ: UTC
+    command: ['--default-time-zone=+00:00', '--character-set-server=utf8mb4', '--collation-server=utf8mb4_0900_ai_ci']
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 -u"$$MYSQL_USER" -p"$$MYSQL_PASSWORD" --silent']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  # S3-compatible storage. Its identities (keys, anonymous read on the public bucket) come from an s3.json; the
+  # default is the dev file of this repo, so give every real environment its own HAYI_SEAWEEDFS_S3_CONFIG.
+  seaweedfs:
+    <<: *restart
+    image: chrislusf/seaweedfs:4.48
+    command: ['server', '-dir=/data', '-s3', '-s3.port=8333', '-s3.config=/etc/seaweedfs/s3.json']
+    volumes:
+      - seaweedfs-data:/data
+      - ${HAYI_SEAWEEDFS_S3_CONFIG:-../docker/seaweedfs/s3.json}:/etc/seaweedfs/s3.json:ro
+    ports:
+      - '${HAYI_STORAGE_PORT:-8333}:8333'
+
+  backend:
+    <<: *restart
+    image: ghcr.io/hayiiii/hayi-shop-backend:${HAYI_BACKEND_TAG:-main}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_started
+    environment:
+      # Until a real OTP sender exists the app only starts with the `local` profile (README "Container image").
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local}
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-hayi_shop}
+      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER:-hayi}
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD}
+      HAYI_SECURITY_SIGNING_KEY: ${HAYI_SECURITY_SIGNING_KEY:-}
+      HAYI_SECURITY_ALLOW_EPHEMERAL_KEY: ${HAYI_SECURITY_ALLOW_EPHEMERAL_KEY:-false}
+      HAYI_SECURITY_MFA_ENCRYPTION_KEY: ${HAYI_SECURITY_MFA_ENCRYPTION_KEY:?set HAYI_SECURITY_MFA_ENCRYPTION_KEY}
+      # Both the backend and the browser use this URL (the pre-signed PUT is signed for its host), so it must be
+      # reachable from both. Default: storage.localhost, which browsers resolve to this machine and extra_hosts
+      # below sends to the published port. On a server: the public URL of the storage (or a real S3 + CDN).
+      HAYI_STORAGE_ENDPOINT: ${HAYI_STORAGE_ENDPOINT:-http://storage.localhost:8333}
+      HAYI_STORAGE_REGION: ${HAYI_STORAGE_REGION:-us-east-1}
+      HAYI_STORAGE_ACCESS_KEY: ${HAYI_STORAGE_ACCESS_KEY:?set HAYI_STORAGE_ACCESS_KEY}
+      HAYI_STORAGE_SECRET_KEY: ${HAYI_STORAGE_SECRET_KEY:?set HAYI_STORAGE_SECRET_KEY}
+      HAYI_STORAGE_PUBLIC_BUCKET: ${HAYI_STORAGE_PUBLIC_BUCKET:-hayi-public}
+      HAYI_STORAGE_PRIVATE_BUCKET: ${HAYI_STORAGE_PRIVATE_BUCKET:-hayi-private}
+      HAYI_STORAGE_PUBLIC_BASE_URL: ${HAYI_STORAGE_PUBLIC_BASE_URL:-}
+      HAYI_STORAGE_CREATE_BUCKET: ${HAYI_STORAGE_CREATE_BUCKET:-true}
+      # The two webs proxy /api from inside this network (Decision AU3), so its subnet is the trusted hop.
+      HAYI_RATE_LIMIT_TRUSTED_PROXIES: ${HAYI_RATE_LIMIT_TRUSTED_PROXIES:-${HAYI_DOCKER_SUBNET:-172.30.0.0/24}}
+      HAYI_BOOTSTRAP_OWNER_EMAIL: ${HAYI_BOOTSTRAP_OWNER_EMAIL:-}
+      HAYI_BOOTSTRAP_OWNER_PASSWORD: ${HAYI_BOOTSTRAP_OWNER_PASSWORD:-}
+    extra_hosts:
+      - 'storage.localhost:host-gateway'
+    # The JRE image has neither curl nor wget: ask the readiness probe over bash's /dev/tcp.
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /actuator/health/readiness HTTP/1.0\r\n\r\n' >&3 && grep -q '"UP"' <&3
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  customer-web:
+    <<: *restart
+    image: ghcr.io/hayiiii/hayi-shop-customer-web:${HAYI_FRONTEND_TAG:-main}
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      HAYI_API_ORIGIN: http://backend:8080
+    ports:
+      - '${HAYI_CUSTOMER_WEB_PORT:-3000}:3000'
+
+  backoffice-web:
+    <<: *restart
+    image: ghcr.io/hayiiii/hayi-shop-backoffice-web:${HAYI_FRONTEND_TAG:-main}
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      HAYI_API_ORIGIN: http://backend:8080
+    ports:
+      - '${HAYI_BACKOFFICE_WEB_PORT:-8081}:8080'
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${HAYI_DOCKER_SUBNET:-172.30.0.0/24}
+
+volumes:
+  mysql-data:
+  seaweedfs-data:
