@@ -33,13 +33,15 @@ public interface PaymentRefunds {
 	void approve(UUID branchId, UUID paymentId, UUID refundId, PaymentSettlements.Actor actor);
 
 	/**
-	 * A new amount while {@code REQUESTED}.
+	 * A new amount and/or method while {@code REQUESTED} (Decision BK9).
+	 * @param amount {@code null} → unchanged
+	 * @param method {@code MANUAL_BANK_TRANSFER} or {@code CASH}; {@code null} → unchanged
 	 * @param adjustReason required; trimmed
 	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_NOT_FOUND}, {@code REFUND_NOT_FOUND},
 	 * {@code REFUND_INVALID_TRANSITION}, {@code REFUND_AMOUNT_EXCEEDS_REFUNDABLE}; {@code VALIDATION_FAILED} without a
-	 * reason
+	 * reason or with neither {@code amount} nor {@code method}
 	 */
-	void adjust(UUID branchId, UUID paymentId, UUID refundId, long amount, String adjustReason,
+	void adjust(UUID branchId, UUID paymentId, UUID refundId, Long amount, String method, String adjustReason,
 			PaymentSettlements.Actor actor);
 
 	/**

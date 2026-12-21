@@ -160,9 +160,9 @@ public class BranchPaymentReviews {
 
 	/** API 05 §3.4; the caller has checked {@code REFUND_APPROVE}. */
 	@Transactional(isolation = Isolation.READ_COMMITTED)
-	public RefundResult adjustRefund(UUID branchId, UUID paymentId, UUID refundId, long amount, String reason,
-			PaymentSettlements.Actor actor) {
-		this.refunds.adjust(branchId, paymentId, refundId, amount, reason, actor);
+	public RefundResult adjustRefund(UUID branchId, UUID paymentId, UUID refundId, Long amount, String method,
+			String reason, PaymentSettlements.Actor actor) {
+		this.refunds.adjust(branchId, paymentId, refundId, amount, method, reason, actor);
 		return new RefundResult(refundId, payment(branchId, paymentId));
 	}
 

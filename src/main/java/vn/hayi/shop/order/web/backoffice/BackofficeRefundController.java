@@ -84,7 +84,8 @@ class BackofficeRefundController implements RefundsApi {
 		PaymentSettlements.Actor actor = actor();
 		return this.idempotent.optional("REFUND_ADJUST", idempotencyKey, body, RefundResultDto.class,
 				Isolation.READ_COMMITTED, () -> ResponseEntity.ok(toDto(this.reviews.adjustRefund(branchId, paymentId,
-						refundId, body.getAmount(), body.getAdjustReason(), actor))));
+						refundId, body.getAmount(), (body.getMethod() != null) ? body.getMethod().getValue() : null,
+						body.getAdjustReason(), actor))));
 	}
 
 	@Override

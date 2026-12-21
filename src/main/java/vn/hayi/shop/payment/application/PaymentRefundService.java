@@ -147,17 +147,29 @@ class PaymentRefundService implements PaymentRefunds {
 
 	@Override
 	@Transactional
-	public void adjust(UUID branchId, UUID paymentId, UUID refundId, long amount, String adjustReason,
+	public void adjust(UUID branchId, UUID paymentId, UUID refundId, Long amount, String method, String adjustReason,
 			Actor actor) {
 		Instant now = this.clock.instant();
+		if (amount == null && method == null) {
+			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED,
+					List.of(new Violation("amount", "REQUIRED")));
+		}
 		String reason = requiredReason("adjustReason", adjustReason);
 		Payment payment = lock(branchId, paymentId);
 		Refund refund = refund(paymentId, refundId);
-		long before = refund.getAmount();
-		refund.adjust(payment, this.refunds.sumAmount(paymentId, OPEN), amount, now);
+		Map<String, Object> before = new LinkedHashMap<>();
+		before.put("refundId", refundId);
+		before.put("amount", refund.getAmount());
+		before.put("method", refund.getMethod().name());
+		refund.adjust(payment, this.refunds.sumAmount(paymentId, OPEN),
+				(amount != null) ? amount : refund.getAmount(),
+				(method != null) ? RefundMethod.valueOf(method) : refund.getMethod(), now);
 		this.refunds.save(refund);
-		record(payment, "REFUND_ADJUST", Map.of("refundId", refundId, "amount", before),
-				Map.of("refundId", refundId, "amount", amount), reason, actor, now);
+		Map<String, Object> after = new LinkedHashMap<>();
+		after.put("refundId", refundId);
+		after.put("amount", refund.getAmount());
+		after.put("method", refund.getMethod().name());
+		record(payment, "REFUND_ADJUST", before, after, reason, actor, now);
 	}
 
 	@Override

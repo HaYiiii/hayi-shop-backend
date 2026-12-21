@@ -149,6 +149,40 @@ class CancelWithRefundFlowTest extends CustomerOrderTestSupport {
 		assertThat(onlyRefund(this.paymentId)).containsEntry("status", "APPROVED").containsEntry("amount", 7_000L);
 	}
 
+	@Test
+	void staffChangeTheMethodOfARequestedRefund() throws Exception {
+		collect(this.paymentId, 10_000);
+		assertThat(customerCancel(this.orderId, null).getStatus()).isEqualTo(200);
+		String refund = staffPayment(this.paymentId) + "/refunds/" + onlyRefund(this.paymentId).get("id");
+
+		MockHttpServletResponse changed = perform(this.managerSteppedUp, patch(refund)
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"method\": \"MANUAL_BANK_TRANSFER\", \"adjustReason\": \"Khách muốn nhận chuyển khoản\"}"));
+
+		// Decision BK9: the amount stays when only the method is sent; Audit keeps both values.
+		assertThat(changed.getStatus()).as(changed.getContentAsString()).isEqualTo(200);
+		assertThat(onlyRefund(this.paymentId)).containsEntry("method", "MANUAL_BANK_TRANSFER")
+			.containsEntry("amount", 10_000L);
+		assertThat(count("SELECT COUNT(*) FROM aud_audit_log WHERE entity_id = UUID_TO_BIN(?)"
+				+ " AND action = 'REFUND_ADJUST' AND JSON_UNQUOTE(old_value->'$.method') = 'CASH'"
+				+ " AND JSON_UNQUOTE(new_value->'$.method') = 'MANUAL_BANK_TRANSFER'", this.paymentId))
+			.isEqualTo(1);
+	}
+
+	@Test
+	void anAdjustmentChangesSomething() throws Exception {
+		collect(this.paymentId, 10_000);
+		assertThat(customerCancel(this.orderId, null).getStatus()).isEqualTo(200);
+		String refund = staffPayment(this.paymentId) + "/refunds/" + onlyRefund(this.paymentId).get("id");
+
+		MockHttpServletResponse refused = perform(this.managerSteppedUp, patch(refund)
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"adjustReason\": \"Không đổi gì\"}"));
+
+		assertProblem(refused, 400, "VALIDATION_FAILED");
+		assertThat(JsonPath.<String>read(refused.getContentAsString(), "$.errors[0].field")).isEqualTo("amount");
+	}
+
 	// --- helpers ------------------------------------------------------------------------------------------------
 
 	private String placeOrderQuietly() {

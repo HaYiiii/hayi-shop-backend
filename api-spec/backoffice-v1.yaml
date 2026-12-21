@@ -3653,14 +3653,15 @@ paths:
     patch:
       tags: [Refunds]
       operationId: adjustRefund
-      summary: Staff change the amount of a Refund still asked for
+      summary: Staff change the amount or the method of a Refund still asked for
       description: |
         `REFUND_APPROVE` at the Branch **with a fresh step-up** (API 01-security §7.3: the permission is **S**, missing →
-        `403 STEP_UP_REQUIRED`; API 05 §3.4, Decision G6). Only a `REQUESTED` Refund → else
-        `409 REFUND_INVALID_TRANSITION`. The new `amount` must fit the refundable amount besides the Refund's own share
+        `403 STEP_UP_REQUIRED`; API 05 §3.4, Decisions G6, BK9). Only a `REQUESTED` Refund → else
+        `409 REFUND_INVALID_TRANSITION`. Changes `amount`, `method` or both (at least one → else `400` `amount`
+        `REQUIRED`). The new `amount` must fit the refundable amount besides the Refund's own share
         (`verifiedNetPaidAmount` − the other open refunds) → else `422 REFUND_AMOUNT_EXCEEDS_REFUNDABLE`, e.g. to keep
         part of the money of a cancelled Order. `adjustReason` is required (1–500 after trimming) → else `400`.
-        Audited (`REFUND_ADJUST`, old and new amount); signals `payment.changed`. Requires `X-CSRF-Token`;
+        Audited (`REFUND_ADJUST`, old and new `amount` / `method`); signals `payment.changed`. Requires `X-CSRF-Token`;
         `Idempotency-Key` optional.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
@@ -4330,10 +4331,16 @@ components:
         payment: { $ref: '#/components/schemas/BranchPayment' }
     AdjustRefundRequest:
       type: object
-      required: [amount, adjustReason]
+      required: [adjustReason]
+      description: At least one of `amount` and `method` (Decision BK9); neither → `400` `amount` `REQUIRED`.
       properties:
-        amount: { type: integer, format: int64, minimum: 1, description: 'VND; ≤ verifiedNetPaidAmount − the other open refunds.' }
-        adjustReason: { type: string, minLength: 1, maxLength: 500, description: Why the amount changes; trimmed. }
+        amount: { type: [integer, 'null'], format: int64, minimum: 1, description: 'VND; ≤ verifiedNetPaidAmount − the other open refunds. Omitted / null → unchanged.' }
+        method:
+          oneOf:
+            - $ref: '#/components/schemas/RefundMethod'
+            - type: 'null'
+          description: How the money goes back (BK2). Omitted / null → unchanged.
+        adjustReason: { type: string, minLength: 1, maxLength: 500, description: Why the Refund changes; trimmed. }
     RejectRefundRequest:
       type: object
       required: [reason]
