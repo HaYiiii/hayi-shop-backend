@@ -2232,10 +2232,13 @@ paths:
     post:
       tags: [Uploads]
       operationId: createUpload
-      summary: Ask for a pre-signed URL to upload one image
+      summary: Ask for a pre-signed URL to upload one image or refund evidence
       description: |
-        `CATALOG_MANAGE`. Only `PRODUCT_IMAGE` / `CATEGORY_IMAGE` in S2; a declared type outside jpeg/png/webp, more
-        than 5 MB or a malformed checksum → `400` (Decision AF1). Returns the `PUT` to send the bytes to, valid 10
+        The permission follows the purpose (API 06 §1.1, BE #186), at any Branch: `PRODUCT_IMAGE` /
+        `CATEGORY_IMAGE` → `CATALOG_MANAGE`; `REFUND_EVIDENCE` (private, for a Refund's `complete`) →
+        `REFUND_PROCESS`; holding neither, or not the one the purpose needs → `403 PERMISSION_DENIED`. A declared
+        type outside the purpose's list (images: jpeg/png/webp; refund evidence: also pdf → else `contentType`
+        `NOT_ALLOWED`), more than 5 MB or a malformed checksum → `400` (Decision AF1). Returns the `PUT` to send the bytes to, valid 10
         minutes, with the headers it was signed with, then call `finalize`. Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
@@ -2262,9 +2265,10 @@ paths:
     post:
       tags: [Uploads]
       operationId: finalizeUpload
-      summary: Check the uploaded bytes and make the image usable
+      summary: Check the uploaded bytes and make the file usable
       description: |
-        `CATALOG_MANAGE`; only the user who asked for the upload (else `403`). The server reads the object (Decision
+        `CATALOG_MANAGE` or `REFUND_PROCESS`; only the user who asked for the upload (else `403`). A PDF (refund
+        evidence) has no `width` / `height`. The server reads the object (Decision
         AF2): missing → `422 UPLOAD_NOT_FOUND_IN_STORAGE` (upload, then finalize again); over 5 MB →
         `422 UPLOAD_TOO_LARGE`; real type not jpeg/png/webp or not the declared one → `422 UPLOAD_MIME_MISMATCH`;
         SHA-256 differs → `422 UPLOAD_CHECKSUM_MISMATCH` (these three end the intent). Readable size → `ACTIVE` with
@@ -3772,6 +3776,127 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/start-processing:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/PaymentIdPath'
+      - $ref: '#/components/parameters/RefundIdPath'
+    post:
+      tags: [Refunds]
+      operationId: startRefundProcessing
+      summary: Staff start paying a Refund back
+      description: |
+        `REFUND_PROCESS` at the Branch (API 05 §3.4, Decision BK7). `APPROVED` → `PROCESSING`; any other status →
+        `409 REFUND_INVALID_TRANSITION`. The amount stays promised (open). Audited (`REFUND_START_PROCESSING`);
+        the Payment `version` moves; signals `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      responses:
+        '200':
+          description: The Refund and the Payment after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefundResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`PAYMENT_NOT_FOUND` or `REFUND_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/complete:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/PaymentIdPath'
+      - $ref: '#/components/parameters/RefundIdPath'
+    post:
+      tags: [Refunds]
+      operationId: completeRefund
+      summary: Staff record that the money went back
+      description: |
+        `REFUND_PROCESS` at the Branch (API 05 §3.4, Decisions BK6–BK7). `PROCESSING` → `COMPLETED` with
+        `completedAt`; any other status → `409 REFUND_INVALID_TRANSITION`. The Payment's `refundedAmount` grows by
+        the amount and its `settlementStatus` follows (BK6): everything paid given back → `REFUNDED`; the net paid
+        below the payable → `PARTIALLY_REFUNDED`; only an overpayment given back → unchanged. `evidenceObjectId` is
+        required: a Staff `REFUND_EVIDENCE` upload, `ACTIVE`, on no other Refund → else `400` with
+        `evidenceObjectId` `NOT_USABLE`. `providerReference` (≤ 128, trimmed) is required for
+        `MANUAL_BANK_TRANSFER` (`REQUIRED`), optional for `CASH`. Audited (`REFUND_COMPLETE`); writes
+        `RefundCompleted`; the Payment `version` moves; signals `payment.changed`. Requires `X-CSRF-Token` and
+        `Idempotency-Key`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CompleteRefundRequest' }
+      responses:
+        '200':
+          description: The Refund and the Payment after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefundResult' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`PAYMENT_NOT_FOUND` or `REFUND_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/fail:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/PaymentIdPath'
+      - $ref: '#/components/parameters/RefundIdPath'
+    post:
+      tags: [Refunds]
+      operationId: failRefund
+      summary: Staff record that paying back did not work
+      description: |
+        `REFUND_PROCESS` at the Branch (API 05 §3.4, Decision BK7). `PROCESSING` → `FAILED`, final; its amount is
+        refundable again (a new Refund may be requested). Any other status → `409 REFUND_INVALID_TRANSITION`.
+        `reason` is required (1–500 after trimming) → else `400`. Audited (`REFUND_FAIL`, with the reason); the
+        Payment `version` moves; signals `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FailRefundRequest' }
+      responses:
+        '200':
+          description: The Refund and the Payment after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefundResult' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`PAYMENT_NOT_FOUND` or `REFUND_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /branches/{branchId}/payments/{paymentId}/transactions/{transactionId}/evidence:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -4213,6 +4338,23 @@ components:
       required: [reason]
       properties:
         reason: { type: string, minLength: 1, maxLength: 500, description: Why the Refund is turned down; trimmed. }
+    CompleteRefundRequest:
+      type: object
+      required: [evidenceObjectId]
+      properties:
+        providerReference:
+          type: [string, 'null']
+          maxLength: 128
+          description: The bank's reference of the transfer back; required for `MANUAL_BANK_TRANSFER`, trimmed.
+        evidenceObjectId:
+          type: string
+          format: uuid
+          description: A Staff `REFUND_EVIDENCE` upload (`ACTIVE`, on no other Refund).
+    FailRefundRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 500, description: Why paying back did not work; trimmed. }
     BranchRefund:
       type: object
       description: A Refund as Staff see it (API 05 §3.4, ERD 09 `pay_refund`).
@@ -4884,11 +5026,12 @@ components:
         version: { type: integer, format: int64 }
     UploadPurpose:
       type: string
-      enum: [PRODUCT_IMAGE, CATEGORY_IMAGE]
-      description: What the file is for; S2 takes only these two (Decision AF1).
-    ImageMimeType:
+      enum: [PRODUCT_IMAGE, CATEGORY_IMAGE, REFUND_EVIDENCE]
+      description: What the file is for (Decision AF1; `REFUND_EVIDENCE` since BE #186, private).
+    UploadMimeType:
       type: string
-      enum: [image/jpeg, image/png, image/webp]
+      enum: [image/jpeg, image/png, image/webp, application/pdf]
+      description: '`application/pdf` only for `REFUND_EVIDENCE` (API 06 §1).'
     StaffAssignmentInput:
       type: object
       required: [branchId, assignmentType, effectiveFrom]
@@ -5037,7 +5180,7 @@ components:
       properties:
         purpose: { $ref: '#/components/schemas/UploadPurpose' }
         fileName: { type: string, minLength: 1, maxLength: 255 }
-        contentType: { $ref: '#/components/schemas/ImageMimeType' }
+        contentType: { $ref: '#/components/schemas/UploadMimeType' }
         sizeBytes: { type: integer, format: int64, minimum: 1, maximum: 5242880 }
         checksumSha256: { type: string, pattern: '^[0-9a-fA-F]{64}$', description: Hex SHA-256 of the bytes. }
     UploadIntent:

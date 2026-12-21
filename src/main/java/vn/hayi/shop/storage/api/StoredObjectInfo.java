@@ -28,10 +28,10 @@ public record StoredObjectInfo(UUID storedObjectId, Status status, Visibility vi
 
 	}
 
-	/** API 06 §1: the image purposes (S2) and payment evidence (S7). */
+	/** API 06 §1: the image purposes (S2), payment evidence (S7) and refund evidence (S8). */
 	public enum Purpose {
 
-		PRODUCT_IMAGE, CATEGORY_IMAGE, PAYMENT_EVIDENCE
+		PRODUCT_IMAGE, CATEGORY_IMAGE, PAYMENT_EVIDENCE, REFUND_EVIDENCE
 
 	}
 

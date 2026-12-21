@@ -276,6 +276,35 @@ public class Payment {
 		return Math.max(0, this.paidAmount - this.refundedAmount - openRefunds);
 	}
 
+	/**
+	 * A Refund of {@code amount} was paid back (Payment §9.9, Decision BK6): it adds to {@code refundedAmount}.
+	 * Everything paid given back → {@code REFUNDED} (a {@code CANCELLED} Payment that held money too); the net paid
+	 * below the payable → {@code PARTIALLY_REFUNDED}; otherwise only an overpayment went back and the status stays.
+	 * Called by {@link Refund#complete} only.
+	 */
+	void refundCompleted(long amount, Instant now) {
+		if (amount <= 0 || amount > this.paidAmount - this.refundedAmount) {
+			throw new IllegalArgumentException(
+					"Refund of " + amount + " does not fit the net paid of Payment " + this.id);
+		}
+		this.refundedAmount = Math.addExact(this.refundedAmount, amount);
+		if (this.refundedAmount >= this.paidAmount) {
+			this.settlementStatus = SettlementStatus.REFUNDED;
+		}
+		else if (this.paidAmount - this.refundedAmount < this.payableAmount) {
+			this.settlementStatus = SettlementStatus.PARTIALLY_REFUNDED;
+		}
+		this.updatedAt = now;
+	}
+
+	/**
+	 * One of its Refunds changed (Decision BK7): the Payment row is written, so its {@code version} moves and screens
+	 * holding the old one read it again.
+	 */
+	public void refundsChanged(Instant now) {
+		this.updatedAt = now;
+	}
+
 	/** Payment §9.12: no deposit asked, or the verified net paid covers it. */
 	public boolean prepaymentSatisfied() {
 		return PrepaymentRequirement.NOT_REQUIRED.name().equals(this.prepaymentRequirement)
@@ -327,6 +356,10 @@ public class Payment {
 
 	public String getPrepaymentRequirement() {
 		return this.prepaymentRequirement;
+	}
+
+	public Instant getUpdatedAt() {
+		return this.updatedAt;
 	}
 
 	public long getVersion() {

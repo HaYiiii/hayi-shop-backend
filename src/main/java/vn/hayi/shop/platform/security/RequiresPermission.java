@@ -27,4 +27,10 @@ public @interface RequiresPermission {
 
 	Permission[] value();
 
+	/**
+	 * {@code true}: holding <em>one</em> of {@link #value} is enough here, and the handler checks the one its request
+	 * needs (e.g. an upload's purpose, API 06 §1.1, BE #186). A refusal names the first permission.
+	 */
+	boolean anyOf() default false;
+
 }

@@ -14,6 +14,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.DomainException;
+import vn.hayi.shop.shared.error.RuleViolationsException;
+import vn.hayi.shop.shared.error.RuleViolationsException.Violation;
 import vn.hayi.shop.storage.domain.FileType;
 import vn.hayi.shop.storage.domain.StorageErrorCode;
 import vn.hayi.shop.storage.domain.StoredObject;
@@ -67,6 +69,11 @@ public class UploadService {
 		UploadPurpose uploadPurpose = UploadPurpose.valueOf(purpose);
 		FileType type = FileType.ofMimeType(contentType)
 			.orElseThrow(() -> new IllegalArgumentException("Not an accepted type: " + contentType));
+		if (!uploadPurpose.allowedTypes().contains(type)) {
+			// The Backoffice schema takes PDF for refund evidence only (API 06 §1): an image purpose refuses it.
+			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED,
+					List.of(new Violation("contentType", "NOT_ALLOWED")));
+		}
 		Instant now = this.clock.instant();
 		String bucket = (uploadPurpose.visibility() == Visibility.PUBLIC) ? this.store.publicBucket()
 				: this.store.privateBucket();
