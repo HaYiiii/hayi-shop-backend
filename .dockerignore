@@ -1,0 +1,8 @@
+# Only what the Dockerfile copies is needed; keep local state and secrets out of the build context.
+*
+!gradlew
+!settings.gradle.kts
+!build.gradle.kts
+!gradle/
+!api-spec/
+!src/main/
