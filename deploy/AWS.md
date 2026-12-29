@@ -1,7 +1,7 @@
 # Deploy HaYi Shop lên AWS (một máy EC2)
 
 Cả 5 service (MySQL, SeaweedFS, backend, customer-web, backoffice-web) chạy trên **một máy EC2 `t3.small`** ở
-Singapore, có **Caddy** đứng trước để cấp HTTPS miễn phí (Let's Encrypt). Không cần Vercel, không cần domain trả phí.
+Singapore, có **Caddy** đứng trước để cấp HTTPS miễn phí (Let's Encrypt). Không cần Vercel, không cần domain trả phí. Phần chung cho mọi máy chủ: [RUNBOOK.md](RUNBOOK.md).
 
 ```text
 Internet ──443──▶ Caddy ──▶ shop.<host>    → customer-web ──/api──▶ backend ──▶ MySQL
@@ -23,7 +23,7 @@ thoại) được **ghi vào log** thay vì gửi SMS. Hợp cho demo, staging n
 đăng nhập như khách:
 
 ```bash
-docker compose -f deploy/compose.yaml --env-file deploy/.env logs backend | grep "DEV OTP"
+deploy/dc.sh logs backend | grep "DEV OTP"
 ```
 
 ---
@@ -35,8 +35,8 @@ docker compose -f deploy/compose.yaml --env-file deploy/.env logs backend | grep
 2. aws.amazon.com → **Create an AWS Account** → chọn **Free plan**.
 3. Đăng nhập lại bằng root → góc phải tên tài khoản → **Security credentials** → **Assign MFA device** (app
    Authenticator).
-4. **Billing and Cost Management → Budgets → Create budget** → *Monthly cost budget*, số tiền $20, email cảnh báo
-   của bạn. Tạo thêm một cái $100. AWS gửi mail khi chi tiêu (kể cả trừ vào credit) chạm ngưỡng.
+4. **Billing and Cost Management → Budgets → Create budget** → *Monthly cost budget*, số tiền $35, email cảnh báo
+   của bạn. AWS gửi mail khi chi tiêu (kể cả trừ vào credit) chạm ngưỡng.
 5. Góc phải trên chọn region **Asia Pacific (Singapore) ap-southeast-1**. Mọi bước sau làm trong region này.
 
 ## 2. Tạo máy EC2
@@ -60,7 +60,7 @@ của bạn là `13-250-1-2.sslip.io`.
 
 > IP công khai bị tính phí cả khi máy tắt. Khi bỏ hẳn: *Disassociate* rồi *Release* Elastic IP.
 
-## 3. Cài máy
+## 3. Cài và chạy
 
 Trên máy của bạn (Mac):
 
@@ -72,101 +72,15 @@ chmod 400 ~/Downloads/hayi-shop.pem
 ssh -i ~/Downloads/hayi-shop.pem ubuntu@13.250.1.2
 ```
 
-Trên EC2 (từ đây trở đi):
+Rồi làm theo [RUNBOOK.md](RUNBOOK.md) mục 1 trên EC2. Security group ở bước 2 đã là tường lửa, nên bỏ qua `ufw`.
+Host của bạn là `13-250-1-2.sslip.io` (IP Elastic, dấu chấm thành gạch ngang).
 
-```bash
-sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-```
+Nâng cấp, rollback, khôi phục backup, xử lý lỗi: các mục sau của [RUNBOOK.md](RUNBOOK.md).
 
-```bash
-curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker ubuntu
-```
+## 4. Riêng AWS
 
-Thoát (`exit`) rồi SSH vào lại để nhóm `docker` có hiệu lực. Kiểm tra: `docker run --rm hello-world`.
-
-```bash
-git clone https://github.com/HaYiiii/hayi-shop-backend.git ~/hayi-shop-backend
-```
-
-> Khi PR thêm `deploy/` chưa merge vào `main`, thêm `-b chore/deploy-compose` vào lệnh clone.
-
-## 4. Sinh secret
-
-```bash
-cd ~/hayi-shop-backend && deploy/init-env.sh 13-250-1-2.sslip.io <email-cua-ban>
-```
-
-Script tạo `deploy/.env` và `deploy/s3.json` với mật khẩu MySQL, khóa ký JWT, khóa MFA, khóa S3 ngẫu nhiên, rồi in ra
-**mật khẩu tạm của Owner**: chép lại. Script không bao giờ ghi đè file đã có.
-
-**Sao lưu `deploy/.env` ra chỗ an toàn** (trình quản lý mật khẩu): mất `HAYI_SECURITY_MFA_ENCRYPTION_KEY` là mọi
-TOTP đã đăng ký không dùng được nữa; mất mật khẩu MySQL là không vào được dữ liệu.
-
-```bash
-cat deploy/.env
-```
-
-## 5. Chạy
-
-```bash
-docker compose -f deploy/compose.yaml -f deploy/compose.aws.yaml --env-file deploy/.env up -d --wait
-```
-
-Lần đầu mất vài phút (kéo image, chạy migration, Caddy lấy chứng chỉ). Kiểm tra:
-
-```bash
-docker compose -f deploy/compose.yaml -f deploy/compose.aws.yaml --env-file deploy/.env ps
-```
-
-Mọi service `running`/`healthy`. Mở trình duyệt:
-
-- Khách: `https://shop.13-250-1-2.sslip.io`
-- Backoffice: `https://admin.13-250-1-2.sslip.io`
-
-## 6. Đăng nhập lần đầu (Owner)
-
-1. Vào trang backoffice, đăng nhập bằng email + mật khẩu tạm ở bước 4.
-2. App bắt **đổi mật khẩu** ngay (Decision K3), rồi **đăng ký TOTP**: quét mã QR bằng app Authenticator (Google
-   Authenticator, 1Password…) và lưu mã khôi phục. Từ lần sau, đăng nhập = email + mật khẩu + mã TOTP.
-3. Xóa hai dòng `HAYI_BOOTSTRAP_OWNER_EMAIL` / `HAYI_BOOTSTRAP_OWNER_PASSWORD` trong `deploy/.env` (`nano
-   deploy/.env`), rồi chạy lại lệnh `up` ở bước 5.
-
-## 7. Vận hành
-
-**Cập nhật lên bản mới nhất của `main`:**
-
-```bash
-cd ~/hayi-shop-backend && git pull
-```
-
-```bash
-docker compose -f deploy/compose.yaml -f deploy/compose.aws.yaml --env-file deploy/.env pull
-```
-
-Rồi chạy lại lệnh `up` ở bước 5. Flyway tự chạy migration mới. Ghim một bản cụ thể: đặt `HAYI_BACKEND_TAG` /
-`HAYI_FRONTEND_TAG` trong `.env` thành SHA của commit.
-
-**Xem log:** `docker compose -f deploy/compose.yaml --env-file deploy/.env logs -f backend` (Ctrl+C để thoát).
-
-**Backup MySQL mỗi đêm** (`mkdir -p ~/backup`, rồi `crontab -e`, thêm một dòng):
-
-```text
-0 3 * * * cd /home/ubuntu/hayi-shop-backend && docker compose -f deploy/compose.yaml --env-file deploy/.env exec -T mysql sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --single-transaction hayi_shop' | gzip > /home/ubuntu/backup/hayi-$(date +\%F).sql.gz
-```
-
-Thỉnh thoảng tải về máy bạn: `scp -i ~/Downloads/hayi-shop.pem 'ubuntu@13.250.1.2:backup/*' ./`.
-
-**Trước khi hết Free plan:** quyết định nâng cấp hay dời đi; lấy backup ra trước. Dừng hẳn: *Terminate* instance,
-*Release* Elastic IP, xóa volume còn lại.
-
-## Gặp lỗi
-
-| Triệu chứng | Xem / sửa |
-|---|---|
-| Trình duyệt báo lỗi chứng chỉ, trang không mở | `docker compose ... logs caddy`. Cổng 80/443 phải mở trong security group. Let's Encrypt giới hạn số chứng chỉ cho sslip.io: nếu bị chặn, dùng DuckDNS (miễn phí) hoặc domain thật, sửa `HAYI_PUBLIC_HOST` trong `.env`, chạy lại `up` |
-| `backend` không `healthy` | `docker compose ... logs backend`. Thiếu biến trong `.env` thì app dừng và ghi rõ biến nào |
-| Backend bị kill (`Exited (137)`) | thiếu RAM: kiểm tra swap (`free -h`); thử `HAYI_BACKEND_MEM_LIMIT=1100m` trong `.env`, hoặc nâng lên `t3.medium` (tốn credit gấp đôi) |
-| `backend` không khởi động, `storage-init` báo `bucket ... not created` | `docker compose ... logs storage-init seaweedfs`: khóa S3 trong `.env` phải khớp `deploy/s3.json` |
-| Lỗi `!reset` khi chạy `up` | Docker Compose quá cũ (cần 2.24+): cài lại Docker bằng lệnh ở bước 3 |
-| Upload ảnh lỗi | mở DevTools → Network xem request tới `storage.<host>`; báo lại lỗi CORS/403 |
-| SSH không vào được | IP của bạn đổi: sửa rule SSH trong security group về *My IP* mới |
+- Chép backup về máy bạn: `scp -i ~/Downloads/hayi-shop.pem 'ubuntu@13.250.1.2:backup/*.sql.gz' ./`.
+- SSH không vào được: IP của bạn đổi, sửa rule SSH trong security group về *My IP* mới.
+- Backend bị kill vì thiếu RAM dù đã có swap: nâng lên `t3.medium` (tốn credit gấp đôi).
+- **Trước khi hết Free plan:** quyết định nâng cấp hay dời đi; lấy backup ra trước. Dừng hẳn: *Terminate* instance,
+  *Release* Elastic IP, xóa volume còn lại.

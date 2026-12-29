@@ -1,4 +1,4 @@
-# Public entry of the stack (deploy/compose.aws.yaml). HAYI_PUBLIC_HOST comes from deploy/.env, e.g.
+# Public entry of the stack (deploy/compose.server.yaml). HAYI_PUBLIC_HOST comes from deploy/.env, e.g.
 # 13-250-1-2.sslip.io (free, points at that IP) or a real domain. Caddy gets the Let's Encrypt certificates itself.
 #
 # Caddy replaces any X-Forwarded-For a client sends with the client's address, so the backend, which trusts the
