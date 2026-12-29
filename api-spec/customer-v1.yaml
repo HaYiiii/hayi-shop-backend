@@ -1591,7 +1591,7 @@ components:
     CustomerPayment:
       type: object
       description: |
-        API 05 §1. `verifiedNetPaidAmount` = paid − refunded; `outstandingAmount` = payable − that, never below 0.
+        API 05 §1. `verifiedNetPaidAmount` = paid − refunded; `outstandingAmount` = max(0, payable − (that + refunded)): a refund never makes the customer owe again (Decision BL1).
         `requiredPrepaymentAmount` was fixed when the Order was placed (Decision BE1).
       required: [paymentId, orderId, orderCode, method, prepaymentRequirement, payableAmount, requiredPrepaymentAmount,
         paidAmount, refundedAmount, verifiedNetPaidAmount, outstandingAmount, settlementStatus, workflowState,
@@ -1797,7 +1797,7 @@ components:
         amount: { type: integer, format: int64 }
     OrderPayment:
       type: object
-      description: Composed from the Payment (Order §7.5); `outstandingAmount` = payable − net paid, never below 0.
+      description: 'Composed from the Payment (Order §7.5); `outstandingAmount` = max(0, payable − (verifiedNetPaid + refunded)), so a refund never makes the customer owe again (API 05 §1, Decision BL1).'
       required: [paymentId, method, settlementStatus, workflowState, payableAmount, paidAmount, refundedAmount,
         outstandingAmount]
       properties:

@@ -400,9 +400,13 @@ public class Payment {
 		return this.refundedAmount;
 	}
 
-	/** API 05: {@code payableAmount} − net paid, never below 0 (an overpayment is shown apart). */
+	/**
+	 * API 05 §1, Decision BL1: {@code max(0, payableAmount − (verifiedNetPaidAmount + refundedAmount))}, so a refund
+	 * never makes the customer owe again; an overpayment is shown apart. The one place this is computed.
+	 */
 	public long getOutstandingAmount() {
-		return Math.max(0, this.payableAmount - (this.paidAmount - this.refundedAmount));
+		long verifiedNetPaid = this.paidAmount - this.refundedAmount;
+		return Math.max(0, this.payableAmount - (verifiedNetPaid + this.refundedAmount));
 	}
 
 	public Instant getPaymentDueAt() {
