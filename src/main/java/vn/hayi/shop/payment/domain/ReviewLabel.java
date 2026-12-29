@@ -8,8 +8,7 @@ import java.util.Set;
 /**
  * A label of the Payment Review queue (Staff Ops §16.6, API 05 §3.1): a projection of the Payment, not a Payment
  * state. The rules here and the SQL of the queue query ({@code PaymentReviewService.LABEL_SQL}) must say the same
- * thing.
- * Refund labels come with S8.
+ * thing. A {@code CANCELLED} or {@code REFUNDED} Payment carries the refund labels only (Decision BK10).
  */
 public enum ReviewLabel {
 
@@ -26,14 +25,39 @@ public enum ReviewLabel {
 	/** A transfer was verified but the deposit is still short. */
 	UNDERPAYMENT,
 	/** At least one active Staff hold (Decision BJ4, BJ7). */
-	STAFF_HOLD;
+	STAFF_HOLD,
+	/** A {@code REQUESTED} Refund the system made (G6), waiting for Staff to check the amount (Decision BK3). */
+	REFUND_REQUESTED,
+	/** A {@code REQUESTED} Refund Staff made, waiting for someone with {@code REFUND_APPROVE} (BK3). */
+	REFUND_APPROVAL_REQUIRED,
+	/** An {@code APPROVED} or {@code PROCESSING} Refund (BK3). */
+	REFUND_PROCESSING;
 
-	/** What the labels are read from: the Payment row and two facts about its transactions. */
+	/** The labels that come from collecting money: none on a cancelled or refunded Payment (BK10). */
+	private static final Set<ReviewLabel> COLLECTION = EnumSet.range(PENDING_VERIFICATION, STAFF_HOLD);
+
+	/** What the open Refunds of a Payment say (BK3). */
+	public record OpenRefunds(boolean systemRequested, boolean staffRequested, boolean inProgress) {
+
+		/** No open Refund. */
+		public static final OpenRefunds NONE = new OpenRefunds(false, false, false);
+
+	}
+
+	/** What the labels are read from: the Payment row and facts about its transactions, holds and Refunds. */
 	public record Facts(String settlementStatus, String workflowState, long payable, long requiredPrepayment,
 			long verifiedNetPaid, Instant paymentDueAt, boolean hasReportedTransfer, boolean hasVerifiedTransfer,
-			boolean hasActiveHold) {
+			boolean hasActiveHold, OpenRefunds openRefunds) {
 
-		/** Without an active hold. */
+		/** Without an open Refund. */
+		public Facts(String settlementStatus, String workflowState, long payable, long requiredPrepayment,
+				long verifiedNetPaid, Instant paymentDueAt, boolean hasReportedTransfer, boolean hasVerifiedTransfer,
+				boolean hasActiveHold) {
+			this(settlementStatus, workflowState, payable, requiredPrepayment, verifiedNetPaid, paymentDueAt,
+					hasReportedTransfer, hasVerifiedTransfer, hasActiveHold, OpenRefunds.NONE);
+		}
+
+		/** Without an active hold or an open Refund. */
 		public Facts(String settlementStatus, String workflowState, long payable, long requiredPrepayment,
 				long verifiedNetPaid, Instant paymentDueAt, boolean hasReportedTransfer, boolean hasVerifiedTransfer) {
 			this(settlementStatus, workflowState, payable, requiredPrepayment, verifiedNetPaid, paymentDueAt,
@@ -42,6 +66,11 @@ public enum ReviewLabel {
 
 		boolean depositMissing() {
 			return this.verifiedNetPaid < this.requiredPrepayment;
+		}
+
+		/** Cancelled or refunded: nothing more is collected (Decision BH1, BK8). */
+		boolean closed() {
+			return "CANCELLED".equals(this.settlementStatus) || "REFUNDED".equals(this.settlementStatus);
 		}
 
 	}
@@ -70,6 +99,19 @@ public enum ReviewLabel {
 		}
 		if (facts.hasActiveHold()) {
 			labels.add(STAFF_HOLD);
+		}
+		if (facts.closed()) {
+			labels.removeAll(COLLECTION);
+		}
+		OpenRefunds refunds = facts.openRefunds();
+		if (refunds.systemRequested()) {
+			labels.add(REFUND_REQUESTED);
+		}
+		if (refunds.staffRequested()) {
+			labels.add(REFUND_APPROVAL_REQUIRED);
+		}
+		if (refunds.inProgress()) {
+			labels.add(REFUND_PROCESSING);
 		}
 		return labels;
 	}

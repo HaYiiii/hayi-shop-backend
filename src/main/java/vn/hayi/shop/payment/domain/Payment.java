@@ -115,11 +115,12 @@ public class Payment {
 
 	/**
 	 * The Order was cancelled (Payment §9.6): {@code CANCELLED}, and it takes no new money. Money it still holds goes
-	 * back through a Refund the caller requests (Decision G6). Already cancelled → nothing changes.
+	 * back through a Refund the caller requests (Decision G6). Already cancelled, or {@code REFUNDED} with everything
+	 * given back (Decision BK6, BK8) → nothing changes.
 	 * @return whether it was cancelled now (not before)
 	 */
 	public boolean cancelForOrder(Instant now) {
-		if (this.settlementStatus == SettlementStatus.CANCELLED) {
+		if (this.settlementStatus == SettlementStatus.CANCELLED || this.settlementStatus == SettlementStatus.REFUNDED) {
 			return false;
 		}
 		this.settlementStatus = SettlementStatus.CANCELLED;
