@@ -3662,8 +3662,9 @@ paths:
         (`verifiedNetPaidAmount` − the other open refunds) → else `422 REFUND_AMOUNT_EXCEEDS_REFUNDABLE`, e.g. to keep
         part of the money of a cancelled Order. `adjustReason` is required (1–500 after trimming) → else `400`.
         Audited (`REFUND_ADJUST`, old and new `amount` / `method`); signals `payment.changed`. Requires `X-CSRF-Token`;
-        `Idempotency-Key` optional.
+        `Idempotency-Key` optional; `If-Match` optional on the Payment version (BE #205).
       parameters:
+        - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyOptional'
       requestBody:
@@ -3673,7 +3674,9 @@ paths:
             schema: { $ref: '#/components/schemas/AdjustRefundRequest' }
       responses:
         '200':
-          description: The Refund and the Payment after the change.
+          description: The Refund and the Payment after the change; the `ETag` is the Payment version (BE #205).
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefundResult' }
@@ -3686,10 +3689,11 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`REFUND_INVALID_TRANSITION`, `CONCURRENT_MODIFICATION` (no `If-Match`, Decision O5), `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
         '422':
           description: '`REFUND_AMOUNT_EXCEEDS_REFUNDABLE` with `refundableAmount` and `requestedAmount` (BE #200)'
           content:
@@ -3709,13 +3713,17 @@ paths:
         `403 STEP_UP_REQUIRED`. `REQUESTED` → `APPROVED` with who and when; any other status →
         `409 REFUND_INVALID_TRANSITION`. The requester may approve their own Refund (Decision G7), still with step-up;
         the audit then says `selfApproved: true`. Nothing is paid back yet. Audited (`REFUND_APPROVE`); signals
-        `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional.
+        `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional. Send `If-Match` with the Payment
+        version the approver saw (BE #205): an adjust since then → `412 VERSION_CONFLICT`, nothing approved.
       parameters:
+        - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyOptional'
       responses:
         '200':
-          description: The Refund and the Payment after the change.
+          description: The Refund and the Payment after the change; the `ETag` is the Payment version (BE #205).
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefundResult' }
@@ -3731,10 +3739,11 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`REFUND_INVALID_TRANSITION`, `CONCURRENT_MODIFICATION` (no `If-Match`, Decision O5), `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
   /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/reject:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3750,8 +3759,9 @@ paths:
         other status → `409 REFUND_INVALID_TRANSITION`; so is a Refund the system requested when the Order was
         cancelled (`reasonCode = ORDER_CANCELLED`, Decision BK5): adjust its amount instead. `reason` is required (1–500 after trimming) → else `400`.
         Audited (`REFUND_REJECT`, with the reason); signals `payment.changed`. Requires `X-CSRF-Token`;
-        `Idempotency-Key` optional.
+        `Idempotency-Key` optional; `If-Match` optional on the Payment version (BE #205).
       parameters:
+        - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyOptional'
       requestBody:
@@ -3761,7 +3771,9 @@ paths:
             schema: { $ref: '#/components/schemas/RejectRefundRequest' }
       responses:
         '200':
-          description: The Refund and the Payment after the change.
+          description: The Refund and the Payment after the change; the `ETag` is the Payment version (BE #205).
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefundResult' }
@@ -3774,10 +3786,11 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`REFUND_INVALID_TRANSITION`, `CONCURRENT_MODIFICATION` (no `If-Match`, Decision O5), `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
   /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/start-processing:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3790,13 +3803,17 @@ paths:
       description: |
         `REFUND_PROCESS` at the Branch (API 05 §3.4, Decision BK7). `APPROVED` → `PROCESSING`; any other status →
         `409 REFUND_INVALID_TRANSITION`. The amount stays promised (open). Audited (`REFUND_START_PROCESSING`);
-        the Payment `version` moves; signals `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional.
+        the Payment `version` moves; signals `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional;
+        `If-Match` optional on the Payment version (BE #205).
       parameters:
+        - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyOptional'
       responses:
         '200':
-          description: The Refund and the Payment after the change.
+          description: The Refund and the Payment after the change; the `ETag` is the Payment version (BE #205).
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefundResult' }
@@ -3808,10 +3825,11 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`REFUND_INVALID_TRANSITION`, `CONCURRENT_MODIFICATION` (no `If-Match`, Decision O5), `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
   /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/complete:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3830,8 +3848,9 @@ paths:
         `evidenceObjectId` `NOT_USABLE`. `providerReference` (≤ 128, trimmed) is required for
         `MANUAL_BANK_TRANSFER` (`REQUIRED`), optional for `CASH`. Audited (`REFUND_COMPLETE`); writes
         `RefundCompleted`; the Payment `version` moves; signals `payment.changed`. Requires `X-CSRF-Token` and
-        `Idempotency-Key`.
+        `Idempotency-Key`; `If-Match` optional on the Payment version (BE #205).
       parameters:
+        - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyRequired'
       requestBody:
@@ -3841,7 +3860,9 @@ paths:
             schema: { $ref: '#/components/schemas/CompleteRefundRequest' }
       responses:
         '200':
-          description: The Refund and the Payment after the change.
+          description: The Refund and the Payment after the change; the `ETag` is the Payment version (BE #205).
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefundResult' }
@@ -3854,10 +3875,11 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`REFUND_INVALID_TRANSITION`, `CONCURRENT_MODIFICATION` (no `If-Match`, Decision O5), `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
   /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/fail:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3871,8 +3893,10 @@ paths:
         `REFUND_PROCESS` at the Branch (API 05 §3.4, Decision BK7). `PROCESSING` → `FAILED`, final; its amount is
         refundable again (a new Refund may be requested). Any other status → `409 REFUND_INVALID_TRANSITION`.
         `reason` is required (1–500 after trimming) → else `400`. Audited (`REFUND_FAIL`, with the reason); the
-        Payment `version` moves; signals `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional.
+        Payment `version` moves; signals `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional;
+        `If-Match` optional on the Payment version (BE #205).
       parameters:
+        - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyOptional'
       requestBody:
@@ -3882,7 +3906,9 @@ paths:
             schema: { $ref: '#/components/schemas/FailRefundRequest' }
       responses:
         '200':
-          description: The Refund and the Payment after the change.
+          description: The Refund and the Payment after the change; the `ETag` is the Payment version (BE #205).
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefundResult' }
@@ -3895,10 +3921,11 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`REFUND_INVALID_TRANSITION`, `CONCURRENT_MODIFICATION` (no `If-Match`, Decision O5), `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
   /branches/{branchId}/payments/{paymentId}/transactions/{transactionId}/evidence:
     parameters:
       - $ref: '#/components/parameters/BranchId'
