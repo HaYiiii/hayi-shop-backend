@@ -110,6 +110,36 @@ class PaymentSettlementTest {
 	}
 
 	@Test
+	void aRefundOnAnOrderThatGoesOnLeavesNothingOutstanding() {
+		Payment payment = qr(50_000);
+		payment.received(140_000, false, NOW);
+
+		payment.refundCompleted(20_000, NOW);
+
+		assertThat(payment.getOutstandingAmount()).as("a refund never makes the customer owe again (BL1)").isZero();
+	}
+
+	@Test
+	void anUnderpaidOrderWithARefundStillOwesOnlyWhatWasNeverPaid() {
+		Payment payment = qr(50_000);
+		payment.received(100_000, false, NOW);
+
+		payment.refundCompleted(20_000, NOW);
+
+		assertThat(payment.getOutstandingAmount()).isEqualTo(40_000);
+	}
+
+	@Test
+	void refundingAnOverpaymentLeavesNothingOutstanding() {
+		Payment payment = qr(50_000);
+		payment.received(150_000, false, NOW);
+
+		payment.refundCompleted(10_000, NOW);
+
+		assertThat(payment.getOutstandingAmount()).isZero();
+	}
+
+	@Test
 	void noDepositIsAlwaysSatisfied() {
 		Payment payment = Payment.open(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
 				PaymentMethod.PAY_AT_STORE, PrepaymentRequirement.NOT_REQUIRED, 0, null, 140_000, NOW);

@@ -4577,7 +4577,7 @@ components:
         grandTotal: { type: integer, format: int64 }
     OrderPayment:
       type: object
-      description: Composed from the Payment (Order §7.5); `outstandingAmount` = payable − net paid, never below 0.
+      description: 'Composed from the Payment (Order §7.5); `outstandingAmount` = max(0, payable − (verifiedNetPaid + refunded)), so a refund never makes the customer owe again (API 05 §1, Decision BL1).'
       required: [paymentId, method, settlementStatus, workflowState, payableAmount, paidAmount, refundedAmount,
         outstandingAmount]
       properties:

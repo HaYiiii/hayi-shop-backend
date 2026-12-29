@@ -23,7 +23,8 @@ public interface OrderPayments {
 
 	/**
 	 * A Payment as API 04 §1 shows it.
-	 * @param outstandingAmount {@code payableAmount} − net paid ({@code paid − refunded}), never below 0 (API 05)
+	 * @param outstandingAmount {@code payableAmount} − (net paid + refunded), never below 0: a refund never makes the customer
+	 * owe again (API 05 §1, Decision BL1)
 	 */
 	record PaymentState(UUID paymentId, String method, String settlementStatus, String workflowState,
 			long payableAmount, long paidAmount, long refundedAmount, long outstandingAmount) {
