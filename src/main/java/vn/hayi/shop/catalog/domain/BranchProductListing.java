@@ -206,6 +206,11 @@ public class BranchProductListing implements Persistable<UUID> {
 	}
 
 	/** The override of this Variant, if it has one. */
+	/** The size overrides at this Branch. */
+	public List<BranchVariantListing> getVariants() {
+		return List.copyOf(this.variants);
+	}
+
 	public Optional<BranchVariantListing> variant(UUID variantId) {
 		int index = indexOf(variantId);
 		return (index >= 0) ? Optional.of(this.variants.get(index)) : Optional.empty();

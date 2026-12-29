@@ -2068,6 +2068,28 @@ paths:
         '412': { $ref: '#/components/responses/VersionConflict' }
         '422': { $ref: '#/components/responses/ListingRuleViolated' }
         '428': { $ref: '#/components/responses/PreconditionRequired' }
+  /branches/{branchId}/sold-out:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+    get:
+      tags: [SoldOut]
+      operationId: getSoldOutWorkspace
+      summary: What is sold out or paused at this Branch, and what that makes unsellable
+      description: |
+        `SOLD_OUT_MANAGE` at that Branch (API 08 §3 "Quy tắc đọc"). Unknown Branch → `404 BRANCH_NOT_FOUND`; a
+        `CLOSED` Branch can still be read. `products`, `variants` and `optionItems` hold only what is itself
+        `SOLD_OUT` or `PAUSED` here (not archived), sorted by name. `affectedProductCount` counts the Products on sale
+        here that offer the item. `derivedUnavailableProducts` lists the Products on sale here that sizes or options
+        make unsellable (AH3). `inventoryWarnings` stays empty until Inventory (S17). A fixed number of queries.
+      responses:
+        '200':
+          description: The Sold-out workspace of the Branch.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SoldOutWorkspace' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /branches/{branchId}/sold-out/actions:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -5399,6 +5421,79 @@ components:
         cause:
           type: string
           enum: [ALL_VARIANTS_UNAVAILABLE, REQUIRED_OPTION_GROUP_UNSATISFIABLE]
+    SoldOutWorkspaceProduct:
+      type: object
+      required: [productId, name, state, soldOutUntil, reason, stockShortage, changedAt, changedByUserId, changedBy]
+      properties:
+        productId: { type: string, format: uuid }
+        name: { type: string }
+        state: { $ref: '#/components/schemas/AvailabilityState' }
+        soldOutUntil: { type: [string, 'null'], format: date-time }
+        reason: { type: [string, 'null'] }
+        stockShortage: { type: boolean }
+        changedAt: { type: [string, 'null'], format: date-time }
+        changedByUserId: { type: [string, 'null'], format: uuid }
+        changedBy: { type: [string, 'null'], description: 'The StaffProfile full name; null when there is none.' }
+    SoldOutWorkspaceVariant:
+      type: object
+      required: [productId, productName, variantId, variantName, state, soldOutUntil, reason, stockShortage,
+        changedAt, changedByUserId, changedBy]
+      properties:
+        productId: { type: string, format: uuid }
+        productName: { type: string }
+        variantId: { type: string, format: uuid }
+        variantName: { type: string }
+        state: { $ref: '#/components/schemas/AvailabilityState' }
+        soldOutUntil: { type: [string, 'null'], format: date-time }
+        reason: { type: [string, 'null'] }
+        stockShortage: { type: boolean }
+        changedAt: { type: [string, 'null'], format: date-time }
+        changedByUserId: { type: [string, 'null'], format: uuid }
+        changedBy: { type: [string, 'null'] }
+    SoldOutWorkspaceOptionItem:
+      type: object
+      required: [optionItemId, name, optionGroupId, optionGroupName, state, soldOutUntil, reason, stockShortage,
+        changedAt, changedByUserId, changedBy, affectedProductCount]
+      properties:
+        optionItemId: { type: string, format: uuid }
+        name: { type: string }
+        optionGroupId: { type: string, format: uuid }
+        optionGroupName: { type: string }
+        state: { $ref: '#/components/schemas/AvailabilityState' }
+        soldOutUntil: { type: [string, 'null'], format: date-time }
+        reason: { type: [string, 'null'] }
+        stockShortage: { type: boolean }
+        changedAt: { type: [string, 'null'], format: date-time }
+        changedByUserId: { type: [string, 'null'], format: uuid }
+        changedBy: { type: [string, 'null'] }
+        affectedProductCount: { type: integer, format: int32, description: 'Products on sale here that offer the item.' }
+    SoldOutInventoryWarning:
+      type: object
+      required: [inventoryItemName, availableQty, unit]
+      properties:
+        inventoryItemName: { type: string }
+        availableQty: { type: string }
+        unit: { type: string }
+    SoldOutWorkspace:
+      type: object
+      required: [products, variants, optionItems, derivedUnavailableProducts, inventoryWarnings]
+      properties:
+        products:
+          type: array
+          items: { $ref: '#/components/schemas/SoldOutWorkspaceProduct' }
+        variants:
+          type: array
+          items: { $ref: '#/components/schemas/SoldOutWorkspaceVariant' }
+        optionItems:
+          type: array
+          items: { $ref: '#/components/schemas/SoldOutWorkspaceOptionItem' }
+        derivedUnavailableProducts:
+          type: array
+          items: { $ref: '#/components/schemas/SoldOutAffectedProduct' }
+        inventoryWarnings:
+          type: array
+          description: 'Read-only input from Inventory; empty until S17.'
+          items: { $ref: '#/components/schemas/SoldOutInventoryWarning' }
     SoldOutActionResult:
       type: object
       required: [target, state, heldState, reason, stockShortage, changedAt, changedByUserId, affectedProducts]

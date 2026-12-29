@@ -9,7 +9,7 @@ public enum AvailabilityState {
 	OUTSIDE_SELLING_HOURS;
 
 	/** The states only the Sold-out workspace sets (Decision W2). */
-	boolean isManualStop() {
+	public boolean isManualStop() {
 		return this == SOLD_OUT || this == PAUSED;
 	}
 
