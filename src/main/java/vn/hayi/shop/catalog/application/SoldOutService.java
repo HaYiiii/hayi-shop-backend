@@ -116,14 +116,17 @@ public class SoldOutService {
 	 * @throws DomainException {@code BRANCH_NOT_FOUND}, {@code BRANCH_INVALID_TRANSITION} ({@code CLOSED}),
 	 * {@code SOLD_OUT_TARGET_INVALID} (also {@code EXTEND} of a target not sold out until a time),
 	 * {@code SOLD_OUT_UNTIL_IN_PAST}; {@code VALIDATION_FAILED} for a {@code VARIANT} without {@code productId}, or
-	 * {@code until} missing on {@code SOLD_OUT_UNTIL} / {@code EXTEND} or sent with another action
+	 * {@code until} missing on {@code SOLD_OUT_UNTIL} / {@code EXTEND}, sent with another action or past what the
+	 * column holds
 	 */
 	@Transactional
 	public Result act(UUID branchId, Command command, CatalogClient client) {
 		SoldOutAction action = SoldOutAction.valueOf(command.action());
 		if (action.timed() != (command.until() != null)) {
-			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED, List.of(
-					new RuleViolationsException.Violation("until", action.timed() ? "REQUIRED" : "NOT_ALLOWED")));
+			throw untilViolation(action.timed() ? "REQUIRED" : "NOT_ALLOWED");
+		}
+		if (command.until() != null && command.until().isAfter(LATEST_UNTIL)) {
+			throw untilViolation("OUT_OF_RANGE");
 		}
 		this.branches.requireConfigurable(branchId);
 		return switch (command.targetType()) {
@@ -163,8 +166,8 @@ public class SoldOutService {
 		}
 		BranchProductListing listing = listingOf(branchId, product.getId());
 		Instant now = this.clock.instant();
-		SoldOutState before = listing.markVariant(variantId, action, command.reason(), command.until(), client.actor().actorUserId(),
-				now);
+		SoldOutState before = listing.markVariant(variantId, action, command.reason(), command.until(),
+				client.actor().actorUserId(), now);
 		// no override and nothing to change (a reopen of an inherited size): nothing was created
 		SoldOutState after = listing.variant(variantId).map(BranchVariantListing::soldOutState).orElse(before);
 		if (!after.equals(before)) {
@@ -303,6 +306,14 @@ public class SoldOutService {
 		values.put("soldOutUntil", state.soldOutUntil());
 		values.put("reason", state.reason());
 		return values;
+	}
+
+	/** The last instant a MySQL {@code DATETIME(6)} column holds (UTC). */
+	static final Instant LATEST_UNTIL = Instant.parse("9999-12-31T23:59:59.999999Z");
+
+	private static RuleViolationsException untilViolation(String code) {
+		return new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED,
+				List.of(new RuleViolationsException.Violation("until", code)));
 	}
 
 	private static DomainException invalid(String message) {

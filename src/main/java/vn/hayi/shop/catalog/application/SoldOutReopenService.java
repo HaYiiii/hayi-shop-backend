@@ -158,13 +158,20 @@ public class SoldOutReopenService {
 			.list();
 	}
 
-	/** A row Staff changed meanwhile is left for the next run. */
+	/**
+	 * A row Staff changed meanwhile is left for the next run; a row that fails for another reason is logged and
+	 * skipped, so it never keeps the other rows (or the options after the listings) from reopening.
+	 */
 	private static <T> T guarded(Supplier<T> work, String what) {
 		try {
 			return work.get();
 		}
 		catch (OptimisticLockingFailureException ex) {
 			LOG.info("Sold-out reopen: {} changed meanwhile, left for the next run", what);
+			return null;
+		}
+		catch (RuntimeException ex) {
+			LOG.warn("Sold-out reopen: {} failed, skipped in this run", what, ex);
 			return null;
 		}
 	}
