@@ -10,7 +10,9 @@ Internet ──443──▶ Caddy ──▶ shop.<host>    → customer-web ─�
 ```
 
 - `<host>` mặc định là **sslip.io**, miễn phí, không cần đăng ký: IP `13.250.1.2` → `13-250-1-2.sslip.io`.
-- Backend và MySQL không mở ra ngoài; chỉ cổng 80/443 của Caddy.
+- Chỉ Caddy mở cổng (80/443); các service khác chỉ nằm trong mạng compose.
+- Lúc khởi động, `storage-init` tạo hai bucket thẳng trên `seaweedfs:8333` rồi thoát (trạng thái `Exited (0)` là
+  bình thường); backend không cần đi qua Caddy để khởi động.
 - Image lấy từ GHCR (public, `linux/amd64`), nên máy phải là **x86_64**, không phải Arm/Graviton.
 
 **Chi phí (ước tính, kiểm tra bằng AWS Pricing Calculator):** `t3.small` + 30 GB gp3 + IPv4 công khai ≈ $25–30/tháng.
@@ -164,5 +166,7 @@ Thỉnh thoảng tải về máy bạn: `scp -i ~/Downloads/hayi-shop.pem 'ubunt
 | Trình duyệt báo lỗi chứng chỉ, trang không mở | `docker compose ... logs caddy`. Cổng 80/443 phải mở trong security group. Let's Encrypt giới hạn số chứng chỉ cho sslip.io: nếu bị chặn, dùng DuckDNS (miễn phí) hoặc domain thật, sửa `HAYI_PUBLIC_HOST` trong `.env`, chạy lại `up` |
 | `backend` không `healthy` | `docker compose ... logs backend`. Thiếu biến trong `.env` thì app dừng và ghi rõ biến nào |
 | Backend bị kill (`Exited (137)`) | thiếu RAM: kiểm tra swap (`free -h`); thử `HAYI_BACKEND_MEM_LIMIT=1100m` trong `.env`, hoặc nâng lên `t3.medium` (tốn credit gấp đôi) |
+| `backend` không khởi động, `storage-init` báo `bucket ... not created` | `docker compose ... logs storage-init seaweedfs`: khóa S3 trong `.env` phải khớp `deploy/s3.json` |
+| Lỗi `!reset` khi chạy `up` | Docker Compose quá cũ (cần 2.24+): cài lại Docker bằng lệnh ở bước 3 |
 | Upload ảnh lỗi | mở DevTools → Network xem request tới `storage.<host>`; báo lại lỗi CORS/403 |
 | SSH không vào được | IP của bạn đổi: sửa rule SSH trong security group về *My IP* mới |
