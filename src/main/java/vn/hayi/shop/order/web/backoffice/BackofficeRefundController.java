@@ -5,6 +5,7 @@ import java.util.UUID;
 
 import jakarta.servlet.http.HttpServletRequest;
 
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Isolation;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import vn.hayi.shop.order.application.BranchPaymentReviews;
 import vn.hayi.shop.payment.api.PaymentRefunds;
+import vn.hayi.shop.payment.api.PaymentReviews.EvidenceLink;
 import vn.hayi.shop.payment.api.PaymentSettlements;
 import vn.hayi.shop.platform.idempotency.IdempotentCommands;
 import vn.hayi.shop.platform.security.AuthenticatedSession;
@@ -23,6 +25,7 @@ import vn.hayi.shop.platform.web.VersionTags;
 import vn.hayi.shop.platform.web.spec.backoffice.api.RefundsApi;
 import vn.hayi.shop.platform.web.spec.backoffice.model.AdjustRefundRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.CompleteRefundRequestDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.DownloadLinkDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.FailRefundRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.RefundRequestedDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.RefundResultDto;
@@ -62,6 +65,7 @@ class BackofficeRefundController implements RefundsApi {
 					BranchPaymentReviews.RefundResult requested = this.reviews.requestRefund(branchId, paymentId,
 							input, actor);
 					return ResponseEntity.status(HttpStatus.CREATED)
+						.eTag(VersionTags.of(requested.payment().payment().version()))
 						.body(new RefundRequestedDto(requested.refundId(),
 								BackofficePaymentReviewController.toDto(requested.payment())));
 				});
@@ -138,6 +142,15 @@ class BackofficeRefundController implements RefundsApi {
 		return this.idempotent.optional("REFUND_FAIL", idempotencyKey, body, RefundResultDto.class,
 				Isolation.READ_COMMITTED, () -> answer(
 						this.reviews.failRefund(branchId, paymentId, refundId, body.getReason(), expected, actor)));
+	}
+
+	@Override
+	@RequiresPermission(Permission.PAYMENT_VIEW)
+	public ResponseEntity<DownloadLinkDto> getRefundEvidence(UUID branchId, UUID paymentId, UUID refundId) {
+		EvidenceLink link = this.reviews.refundEvidence(branchId, paymentId, refundId);
+		return ResponseEntity.ok()
+			.cacheControl(CacheControl.noStore())
+			.body(new DownloadLinkDto(link.url().toString(), BackofficePaymentReviewController.utc(link.expiresAt())));
 	}
 
 	/** The Refund and the Payment after the change; the {@code ETag} is the Payment version (BE #205, O4). */

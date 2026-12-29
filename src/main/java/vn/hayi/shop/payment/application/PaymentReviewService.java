@@ -187,7 +187,8 @@ class PaymentReviewService implements PaymentReviews {
 					.map(r -> new StaffRefund(r.getId(), r.getRefundCode(), r.getAmount(), r.getStatus().name(),
 							r.getMethod().name(), r.getReasonCode(), r.getReasonText(), r.getProviderReference(),
 							r.getRequestedByUserId(), r.getApprovedByUserId(), r.getCreatedAt(), r.getApprovedAt(),
-							r.getCompletedAt()))
+							r.getProcessingStartedAt(), r.getCompletedAt(), r.getFailReason(),
+							r.getEvidenceObjectId() != null))
 					.toList(),
 				payment.getVersion());
 	}
@@ -207,6 +208,24 @@ class PaymentReviewService implements PaymentReviews {
 			.map(link -> new EvidenceLink(link.url(), link.expiresAt()))
 			.orElseThrow(() -> new DomainException(PaymentErrorCode.PAYMENT_EVIDENCE_NOT_FOUND,
 					"The evidence of transaction " + transactionId + " is no longer usable"));
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public EvidenceLink refundEvidence(UUID branchId, UUID paymentId, UUID refundId) {
+		atBranch(branchId, paymentId);
+		Refund refund = this.refunds.findByIdAndPaymentId(refundId, paymentId)
+			.orElseThrow(() -> new DomainException(PaymentErrorCode.REFUND_NOT_FOUND,
+					"No Refund " + refundId + " on Payment " + paymentId));
+		// Only complete() links evidence (BK7); BH8's code covers "none" and "no longer usable" alike.
+		if (refund.getEvidenceObjectId() == null) {
+			throw new DomainException(PaymentErrorCode.PAYMENT_EVIDENCE_NOT_FOUND,
+					"Refund " + refundId + " has no evidence");
+		}
+		return this.storedObjects.downloadLink(refund.getEvidenceObjectId())
+			.map(link -> new EvidenceLink(link.url(), link.expiresAt()))
+			.orElseThrow(() -> new DomainException(PaymentErrorCode.PAYMENT_EVIDENCE_NOT_FOUND,
+					"The evidence of Refund " + refundId + " is no longer usable"));
 	}
 
 	private Payment atBranch(UUID branchId, UUID paymentId) {

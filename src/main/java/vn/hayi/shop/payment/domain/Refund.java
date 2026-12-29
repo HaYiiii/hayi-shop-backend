@@ -71,6 +71,10 @@ public class Refund implements Persistable<UUID> {
 
 	private Instant approvedAt;
 
+	private Instant processingStartedAt;
+
+	private String failReason;
+
 	private Instant completedAt;
 
 	@Column(updatable = false)
@@ -177,6 +181,7 @@ public class Refund implements Persistable<UUID> {
 	public void startProcessing(Instant now) {
 		requireStatus(RefundStatus.APPROVED, "processed");
 		this.status = RefundStatus.PROCESSING;
+		this.processingStartedAt = now;
 		this.updatedAt = now;
 	}
 
@@ -202,12 +207,14 @@ public class Refund implements Persistable<UUID> {
 
 	/**
 	 * Paying back did not work (Decision BK7): {@code PROCESSING} → {@code FAILED}, final; its amount is refundable
-	 * again.
+	 * again. The reason is kept for Staff after a reload (BE #203).
+	 * @param reason why, checked and trimmed by the caller (≤ {@link #REASON_TEXT_MAX})
 	 * @throws DomainException {@code REFUND_INVALID_TRANSITION} unless {@code PROCESSING}
 	 */
-	public void fail(Instant now) {
+	public void fail(String reason, Instant now) {
 		requireStatus(RefundStatus.PROCESSING, "failed");
 		this.status = RefundStatus.FAILED;
+		this.failReason = reason;
 		this.updatedAt = now;
 	}
 
@@ -294,6 +301,14 @@ public class Refund implements Persistable<UUID> {
 
 	public Instant getApprovedAt() {
 		return this.approvedAt;
+	}
+
+	public Instant getProcessingStartedAt() {
+		return this.processingStartedAt;
+	}
+
+	public String getFailReason() {
+		return this.failReason;
 	}
 
 	public Instant getCompletedAt() {
