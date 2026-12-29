@@ -76,6 +76,18 @@ class SoldOutUntilTest extends BranchMenuTestSupport {
 	}
 
 	@Test
+	void anUntilPastWhatCanBeStoredIsInvalid() throws Exception {
+		Product latte = listedProduct(30000);
+
+		MockHttpServletResponse response = postSoldOutAction(staff("BARISTA"), "SOLD_OUT_UNTIL", product(latte), null,
+				Instant.parse("+12000-01-01T00:00:00Z"));
+
+		assertProblem(response, 400, "VALIDATION_FAILED");
+		assertThat(response.getContentAsString()).contains("until");
+		assertThat(state(latte)).isEqualTo("AVAILABLE");
+	}
+
+	@Test
 	void extendMovesTheEndAndKeepsTheReasonUnlessANewOneIsGiven() throws Exception {
 		Session barista = staff("BARISTA");
 		Product latte = listedProduct(30000);
@@ -205,6 +217,31 @@ class SoldOutUntilTest extends BranchMenuTestSupport {
 		assertThat(column(latte, "sold_out_until")).isNull();
 		relist(latte);
 		assertThat(state(latte)).isEqualTo("AVAILABLE");
+	}
+
+	@Test
+	void aRowThatFailsIsSkippedAndTheOthersStillReopen() throws Exception {
+		Session barista = staff("BARISTA");
+		Product broken = listedProduct(30000);
+		Group milk = group(0, "SINGLE", 1);
+		String item = milk.items().getFirst();
+		timed(barista, "SOLD_OUT_UNTIL", product(broken), null, in(Duration.ofMinutes(2)));
+		timed(barista, "SOLD_OUT_UNTIL", option(item), null, in(Duration.ofMinutes(2)));
+		this.jdbc.sql("UPDATE cat_branch_product_listing SET availability_state = 'BROKEN' WHERE id = UUID_TO_BIN(?)")
+			.param(listingId(broken))
+			.update();
+		this.clock.advance(Duration.ofMinutes(3));
+
+		try {
+			this.reopen.run();
+
+			assertThat(optionState(item)).as("options come after listings and still reopen").isEqualTo("AVAILABLE");
+			assertThat(state(broken)).isEqualTo("BROKEN");
+		}
+		finally {
+			this.jdbc.sql("UPDATE cat_branch_product_listing SET availability_state = 'AVAILABLE', sold_out_until = NULL"
+					+ " WHERE id = UUID_TO_BIN(?)").param(listingId(broken)).update();
+		}
 	}
 
 	@Test
