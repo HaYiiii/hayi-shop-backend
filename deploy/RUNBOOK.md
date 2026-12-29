@@ -211,6 +211,17 @@ khi đó không đọc được SSH key.
 | Secret | `STAGING_SSH_KNOWN_HOSTS` | kết quả của `ssh-keyscan -t ed25519 <host>` (kiểm tra fingerprint với máy trước) |
 | Variable | `STAGING_PUBLIC_HOST` | như `HAYI_PUBLIC_HOST`, ví dụ `13-250-1-2.sslip.io`; thiếu thì bỏ qua bước kiểm tra IP |
 | Variable | `STAGING_APP_DIR` | thư mục clone trên máy, tính từ home (mặc định `hayi-shop-backend`) |
+| Secret | `STAGING_AWS_ACCESS_KEY_ID` | access key của IAM user `hayi-deploy` (AWS.md mục 5) |
+| Secret | `STAGING_AWS_SECRET_ACCESS_KEY` | secret key của user đó |
+| Variable | `STAGING_AWS_REGION` | region của EC2, ví dụ `ap-southeast-1` |
+| Variable | `STAGING_SECURITY_GROUP_ID` | `sg-…` của security group `hayi-shop`; thiếu thì bỏ qua bước mở SSH |
+
+**Cổng 22 cho runner:** security group chỉ cho SSH từ IP của bạn. Mỗi job mở cổng 22 cho đúng IP của runner (`/32`,
+mô tả `hayi-deploy-run-<run id>`) bằng IAM user `hayi-deploy`, chỉ có quyền `ec2:AuthorizeSecurityGroupIngress` và
+`ec2:RevokeSecurityGroupIngress` trên security group đó, rồi xoá rule ở bước *Close SSH* (luôn chạy, kể cả khi lỗi hay
+bị huỷ). Cách tạo IAM user và policy: [AWS.md](AWS.md) mục 5. Bước *Close SSH* đỏ, hoặc runner chết giữa chừng →
+rule còn lại: xoá tay trong EC2 → Security Groups. Máy không ở AWS: bỏ trống `STAGING_SECURITY_GROUP_ID` và tự mở
+cổng 22 cho runner theo cách của nhà cung cấp.
 
 Package GHCR đang public nên máy không cần token. Nếu chuyển sang private: `docker login ghcr.io` một lần trên máy
 bằng token `read:packages` (mục 1); workflow không mang token này.
@@ -236,6 +247,9 @@ Nếu đã sửa tag trong `deploy/.env` bằng tay theo mục 3/4 thì lần de
 | `backend` không `healthy` | `deploy/dc.sh logs backend`. Thiếu biến trong `.env` thì app dừng và ghi rõ biến nào |
 | Backend bị kill (`Exited (137)`) | chạm trần RAM của container: `docker stats --no-stream`; tăng `HAYI_BACKEND_MEM_LIMIT` (mặc định `1536m`) trong `.env`. Máy 2 GB: đặt `900m` và `HAYI_MYSQL_BUFFER_POOL=256M`, thêm swap 4 GB |
 | Upload ảnh lỗi | DevTools → Network, xem request tới `storage.<host>`: lỗi CORS hay 403 |
+| Workflow deploy: `ssh: connect … timed out` | cổng 22 chưa mở cho runner: kiểm tra bước *Open SSH for this runner* đã chạy (có `STAGING_SECURITY_GROUP_ID`), đúng region và security group |
+| Workflow deploy: `UnauthorizedOperation` ở bước *Open SSH* | policy của `hayi-deploy` sai ARN (region, account, `sg-…`): AWS.md mục 5 |
+| Workflow deploy: bước *Close SSH* đỏ | rule `hayi-deploy-run-<run id>` còn trong security group: xoá tay |
 | Workflow deploy: `Host key verification failed` | `STAGING_SSH_KNOWN_HOSTS` sai hoặc máy đổi key: chạy lại `ssh-keyscan`, kiểm tra fingerprint |
 | Workflow deploy: `another deploy (pid …) is running` | một deploy khác (tay hoặc workflow) đang chạy: chờ xong rồi chạy lại; log ở `~/deploy-logs/` |
 | Workflow deploy: `ended without a status` | `deploy.sh` bị kill (ví dụ máy khởi động lại): xem log mới nhất trong `~/deploy-logs/`, `deploy/dc.sh ps`, rồi chạy lại |

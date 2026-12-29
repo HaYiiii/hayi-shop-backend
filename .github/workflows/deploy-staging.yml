@@ -100,6 +100,45 @@ jobs:
           echo "::notice::Dry run: secret STAGING_SSH_HOST is not set in the staging environment (deploy/RUNBOOK.md §7)."
           echo "Would run on the server: cd $APP_DIR && git fetch origin main && git merge --ff-only FETCH_HEAD && deploy/deploy.sh$ARGS"
 
+      # User decision on PR #233: the security group allows SSH only from the admin's IP. Each job opens port 22 for
+      # this runner's address (/32) and removes that rule again in "Close SSH" below, whatever happened. The IAM user
+      # may only authorize/revoke ingress on this one security group (deploy/AWS.md §5). Without the AWS variables the
+      # step is skipped (SSH reachable some other way).
+      - name: Open SSH for this runner
+        id: sg
+        if: env.SSH_HOST != '' && vars.STAGING_SECURITY_GROUP_ID != ''
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.STAGING_AWS_REGION }}
+          SG_ID: ${{ vars.STAGING_SECURITY_GROUP_ID }}
+        run: |
+          for name in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is missing: set secrets STAGING_AWS_ACCESS_KEY_ID / STAGING_AWS_SECRET_ACCESS_KEY and variable STAGING_AWS_REGION (deploy/RUNBOOK.md §7)"
+              exit 1
+            fi
+          done
+          ip=$(curl -fsS --retry 3 https://checkip.amazonaws.com | tr -d '[:space:]')
+          if ! [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+            echo "::error::could not read the runner's public IPv4 address (got '$ip')"
+            exit 1
+          fi
+          permission="IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$ip/32,Description=hayi-deploy-run-$GITHUB_RUN_ID}]"
+          if out=$(aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --ip-permissions "$permission" 2>&1); then
+            echo "opened=true" >> "$GITHUB_OUTPUT"
+            echo "permission=$permission" >> "$GITHUB_OUTPUT"
+            echo "SSH open for $ip/32 on $SG_ID"
+          elif grep -q 'InvalidPermission.Duplicate' <<< "$out"; then
+            # A rule for this address already exists (not ours): use it, never remove it.
+            echo "SSH already allowed for $ip/32 on $SG_ID; leaving that rule alone"
+          else
+            echo "::error::could not open SSH on $SG_ID: $out"
+            exit 1
+          fi
+          # The rule can take a few seconds to apply.
+          sleep 5
+
       - name: Set up SSH
         if: env.SSH_HOST != ''
         env:
@@ -162,3 +201,25 @@ jobs:
           echo "failed login answered $status"
           # shellcheck disable=SC2029 # $marker expands here; ${SSH_CLIENT} is escaped and expands on the server
           ssh staging "cd $APP_DIR && deploy/check-client-ip.sh $marker \"\${SSH_CLIENT%% *}\""
+
+      # Always, even after a failure or a cancel: remove the rule "Open SSH for this runner" added, and only that one.
+      # If this step itself cannot run (runner lost), the rule stays: its description names the run; remove it by hand
+      # (deploy/RUNBOOK.md §7).
+      - name: Close SSH
+        if: always() && steps.sg.outputs.opened == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.STAGING_AWS_REGION }}
+          SG_ID: ${{ vars.STAGING_SECURITY_GROUP_ID }}
+          PERMISSION: ${{ steps.sg.outputs.permission }}
+        run: |
+          for _ in 1 2 3; do
+            if aws ec2 revoke-security-group-ingress --group-id "$SG_ID" --ip-permissions "$PERMISSION" > /dev/null; then
+              echo "SSH closed again on $SG_ID"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::could not remove the SSH rule (run $GITHUB_RUN_ID) from $SG_ID: remove it by hand (deploy/RUNBOOK.md §7)"
+          exit 1
