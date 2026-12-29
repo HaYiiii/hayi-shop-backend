@@ -114,21 +114,18 @@ public class Payment {
 	}
 
 	/**
-	 * The Order was cancelled before anything was collected: {@code CANCELLED} (Payment §9.6). Already cancelled →
-	 * nothing changes.
-	 * @throws IllegalStateException when money was collected: that needs a Refund (Decision G6, S8)
+	 * The Order was cancelled (Payment §9.6): {@code CANCELLED}, and it takes no new money. Money it still holds goes
+	 * back through a Refund the caller requests (Decision G6). Already cancelled → nothing changes.
+	 * @return whether it was cancelled now (not before)
 	 */
-	public void cancelUncollected(Instant now) {
+	public boolean cancelForOrder(Instant now) {
 		if (this.settlementStatus == SettlementStatus.CANCELLED) {
-			return;
-		}
-		if (this.paidAmount > 0) {
-			// S8 (Decision G6): create a Refund REQUESTED here instead of refusing.
-			throw new IllegalStateException("Payment " + this.id + " collected money; a Refund is needed (S8)");
+			return false;
 		}
 		this.settlementStatus = SettlementStatus.CANCELLED;
 		this.cancelledAt = now;
 		this.updatedAt = now;
+		return true;
 	}
 
 	/**
@@ -278,8 +275,9 @@ public class Payment {
 
 	/**
 	 * A Refund of {@code amount} was paid back (Payment §9.9, Decision BK6): it adds to {@code refundedAmount}.
-	 * Everything paid given back → {@code REFUNDED} (a {@code CANCELLED} Payment that held money too); the net paid
-	 * below the payable → {@code PARTIALLY_REFUNDED}; otherwise only an overpayment went back and the status stays.
+	 * Everything paid given back → {@code REFUNDED} (a {@code CANCELLED} Payment that held money too); a
+	 * {@code CANCELLED} Payment that keeps part of it stays {@code CANCELLED} (Decision BK8); the net paid below the
+	 * payable → {@code PARTIALLY_REFUNDED}; otherwise only an overpayment went back and the status stays.
 	 * Called by {@link Refund#complete} only.
 	 */
 	void refundCompleted(long amount, Instant now) {
@@ -290,6 +288,9 @@ public class Payment {
 		this.refundedAmount = Math.addExact(this.refundedAmount, amount);
 		if (this.refundedAmount >= this.paidAmount) {
 			this.settlementStatus = SettlementStatus.REFUNDED;
+		}
+		else if (this.settlementStatus == SettlementStatus.CANCELLED) {
+			// Decision BK8: the part kept stays visible through the verified net paid; the status does not move.
 		}
 		else if (this.paidAmount - this.refundedAmount < this.payableAmount) {
 			this.settlementStatus = SettlementStatus.PARTIALLY_REFUNDED;

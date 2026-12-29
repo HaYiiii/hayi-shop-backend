@@ -10,8 +10,6 @@ public enum OrderErrorCode implements ErrorCode {
 	ORDER_NOT_FOUND(ErrorKind.NOT_FOUND),
 	/** Order §7.6: too late, or not in a state the Customer may cancel (API 04 §2). */
 	ORDER_SELF_CANCEL_NOT_ALLOWED(ErrorKind.CONFLICT),
-	/** The Order's Payment holds verified money: no cancel until S8 Refunds (Decision BI13, G6). */
-	ORDER_CANCEL_REFUND_REQUIRED(ErrorKind.CONFLICT),
 	/** A Staff command not allowed from the current status; the Problem carries {@code currentStatus} (API 04 §3.2). */
 	ORDER_INVALID_TRANSITION(ErrorKind.CONFLICT),
 	/** {@code mark-ready} while the checklist is not done and no override (Staff Ops §16.5). */

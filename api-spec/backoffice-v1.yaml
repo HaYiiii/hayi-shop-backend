@@ -2729,7 +2729,7 @@ paths:
       summary: Cancel many Orders
       description: |
         Bulk `cancel` (`ORDER_CANCEL`; after `PREPARING` each Order also needs `ORDER_CANCEL_PRIVILEGED` and a `reason`,
-        as the single command); as `bulk/confirm`. An Order holding verified money fails with `ORDER_CANCEL_REFUND_REQUIRED` (Decision BI13). Requires `X-CSRF-Token`.
+        as the single command); as `bulk/confirm`. An Order holding verified money is cancelled with a system Refund `REQUESTED`, as the single command (Decision G6). Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyRequired'
@@ -2966,7 +2966,7 @@ paths:
         (missing → `422 CANCEL_REASON_REQUIRED`). Once `PREPARING` or `READY` it is exceptional: `ORDER_CANCEL_PRIVILEGED`
         (missing → `403 PERMISSION_DENIED`) and a `reason` (missing → `422 CANCEL_REASON_REQUIRED`). Same consequences as
         T5: the slot is released, a Payment with nothing collected becomes `CANCELLED`, `OrderCancelled` is published.
-        Audited. `COMPLETED` / `CANCELLED` → `409 ORDER_INVALID_TRANSITION`; an Order whose Payment holds verified money → `409 ORDER_CANCEL_REFUND_REQUIRED` until S8 Refunds (Decision BI13). Requires `X-CSRF-Token`.
+        Audited. `COMPLETED` / `CANCELLED` → `409 ORDER_INVALID_TRANSITION`; when its Payment holds verified money, the Payment becomes `CANCELLED` and the system requests a Refund of all of it (`REQUESTED`, `reasonCode = ORDER_CANCELLED`) in the same transaction, for Staff to adjust and approve (Decision G6, BK5). Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IfMatchOptional'
@@ -2995,7 +2995,7 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`ORDER_INVALID_TRANSITION` with `currentStatus`, `ORDER_CANCEL_REFUND_REQUIRED`, `CONCURRENT_MODIFICATION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`ORDER_INVALID_TRANSITION` with `currentStatus`, `CONCURRENT_MODIFICATION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -3653,14 +3653,15 @@ paths:
     patch:
       tags: [Refunds]
       operationId: adjustRefund
-      summary: Staff change the amount of a Refund still asked for
+      summary: Staff change the amount or the method of a Refund still asked for
       description: |
         `REFUND_APPROVE` at the Branch **with a fresh step-up** (API 01-security §7.3: the permission is **S**, missing →
-        `403 STEP_UP_REQUIRED`; API 05 §3.4, Decision G6). Only a `REQUESTED` Refund → else
-        `409 REFUND_INVALID_TRANSITION`. The new `amount` must fit the refundable amount besides the Refund's own share
+        `403 STEP_UP_REQUIRED`; API 05 §3.4, Decisions G6, BK9). Only a `REQUESTED` Refund → else
+        `409 REFUND_INVALID_TRANSITION`. Changes `amount`, `method` or both (at least one → else `400` `amount`
+        `REQUIRED`). The new `amount` must fit the refundable amount besides the Refund's own share
         (`verifiedNetPaidAmount` − the other open refunds) → else `422 REFUND_AMOUNT_EXCEEDS_REFUNDABLE`, e.g. to keep
         part of the money of a cancelled Order. `adjustReason` is required (1–500 after trimming) → else `400`.
-        Audited (`REFUND_ADJUST`, old and new amount); signals `payment.changed`. Requires `X-CSRF-Token`;
+        Audited (`REFUND_ADJUST`, old and new `amount` / `method`); signals `payment.changed`. Requires `X-CSRF-Token`;
         `Idempotency-Key` optional.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
@@ -3746,7 +3747,8 @@ paths:
       description: |
         `REFUND_APPROVE` at the Branch **with a fresh step-up** (API 01-security §7.3, missing →
         `403 STEP_UP_REQUIRED`; API 05 §3.4). `REQUESTED` → `CANCELLED`; its amount is refundable again. Any
-        other status → `409 REFUND_INVALID_TRANSITION`. `reason` is required (1–500 after trimming) → else `400`.
+        other status → `409 REFUND_INVALID_TRANSITION`; so is a Refund the system requested when the Order was
+        cancelled (`reasonCode = ORDER_CANCELLED`, Decision BK5): adjust its amount instead. `reason` is required (1–500 after trimming) → else `400`.
         Audited (`REFUND_REJECT`, with the reason); signals `payment.changed`. Requires `X-CSRF-Token`;
         `Idempotency-Key` optional.
       parameters:
@@ -4329,10 +4331,16 @@ components:
         payment: { $ref: '#/components/schemas/BranchPayment' }
     AdjustRefundRequest:
       type: object
-      required: [amount, adjustReason]
+      required: [adjustReason]
+      description: At least one of `amount` and `method` (Decision BK9); neither → `400` `amount` `REQUIRED`.
       properties:
-        amount: { type: integer, format: int64, minimum: 1, description: 'VND; ≤ verifiedNetPaidAmount − the other open refunds.' }
-        adjustReason: { type: string, minLength: 1, maxLength: 500, description: Why the amount changes; trimmed. }
+        amount: { type: [integer, 'null'], format: int64, minimum: 1, description: 'VND; ≤ verifiedNetPaidAmount − the other open refunds. Omitted / null → unchanged.' }
+        method:
+          oneOf:
+            - $ref: '#/components/schemas/RefundMethod'
+            - type: 'null'
+          description: How the money goes back (BK2). Omitted / null → unchanged.
+        adjustReason: { type: string, minLength: 1, maxLength: 500, description: Why the Refund changes; trimmed. }
     RejectRefundRequest:
       type: object
       required: [reason]

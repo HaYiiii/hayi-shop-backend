@@ -92,7 +92,7 @@ class PaymentSettlementTest {
 	@Test
 	void aCancelledPaymentTakesNoMoney() {
 		Payment payment = qr(50_000);
-		payment.cancelUncollected(NOW);
+		payment.cancelForOrder(NOW);
 
 		assertThatThrownBy(() -> payment.received(10_000, false, NOW)).isInstanceOf(DomainException.class)
 			.extracting(ex -> ((DomainException) ex).code())
