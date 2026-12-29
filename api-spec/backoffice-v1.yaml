@@ -4288,7 +4288,7 @@ components:
     PaymentReviewItem:
       type: object
       required: [paymentId, orderId, orderCode, labels, method, requiredPrepaymentAmount, verifiedNetPaidAmount,
-        reportedTransactions, paymentDueAt, orderStatus, slotStart, requestedDate]
+        reportedTransactions, paymentDueAt, orderStatus, slotStart, requestedDate, openRefund]
       properties:
         paymentId: { type: string, format: uuid }
         orderId: { type: string, format: uuid }
@@ -4306,6 +4306,41 @@ components:
         orderStatus: { $ref: '#/components/schemas/OrderStatus' }
         slotStart: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
         requestedDate: { type: string, format: date }
+        openRefund:
+          oneOf:
+            - $ref: '#/components/schemas/PaymentReviewOpenRefund'
+            - type: 'null'
+          description: The oldest open Refund (`REQUESTED` / `APPROVED` / `PROCESSING`), or null when none (D3k screen 43, BE #231).
+    PaymentReviewOpenRefund:
+      type: object
+      required: [refundId, amount, status, method, createdBy, createdAt, approvedBy, approvedAt, openRefundCount]
+      properties:
+        refundId: { type: string, format: uuid }
+        amount: { type: integer, format: int64 }
+        status:
+          type: string
+          enum: [REQUESTED, APPROVED, PROCESSING]
+        method: { $ref: '#/components/schemas/RefundMethod' }
+        createdBy: { $ref: '#/components/schemas/PaymentReviewRefundCreator' }
+        createdAt: { type: string, format: date-time }
+        approvedBy:
+          oneOf:
+            - $ref: '#/components/schemas/PaymentReviewRefundApprover'
+            - type: 'null'
+          description: Null until a Staff member approves it.
+        approvedAt: { type: [string, 'null'], format: date-time }
+        openRefundCount: { type: integer, format: int32, minimum: 1, description: 'Open refunds of this Payment, this one included: more than 1 → the FE shows "+n".' }
+    PaymentReviewRefundCreator:
+      type: object
+      required: [type, displayName]
+      properties:
+        type: { type: string, enum: [SYSTEM, STAFF] }
+        displayName: { type: [string, 'null'], description: The Staff member's name; null for a SYSTEM refund (G6). }
+    PaymentReviewRefundApprover:
+      type: object
+      required: [displayName]
+      properties:
+        displayName: { type: [string, 'null'], description: 'The Staff member''s name; null if the profile is gone.' }
     ReportedTransaction:
       type: object
       required: [transactionId, transactionCode, amount, reportedAt, hasEvidence, evidenceUsedElsewhere]

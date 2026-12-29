@@ -42,7 +42,16 @@ public interface PaymentReviews {
 
 	record ReviewItem(UUID paymentId, UUID orderId, List<String> labels, String method,
 			long requiredPrepaymentAmount, long verifiedNetPaidAmount, List<ReportedTransaction> reportedTransactions,
-			Instant paymentDueAt) {
+			Instant paymentDueAt, OpenRefund openRefund) {
+	}
+
+	/**
+	 * The oldest open Refund of a queue row (API 05 §3.1, BE #231).
+	 * @param requestedByUserId null for a SYSTEM refund (G6)
+	 * @param openRefundCount the Payment's open refunds, this one included
+	 */
+	record OpenRefund(UUID refundId, long amount, String status, String method, UUID requestedByUserId,
+			Instant createdAt, UUID approvedByUserId, Instant approvedAt, int openRefundCount) {
 	}
 
 	/** @param evidenceUsedElsewhere the same evidence is linked to a transaction of another Payment */
