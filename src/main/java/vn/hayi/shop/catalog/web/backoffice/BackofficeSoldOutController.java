@@ -59,7 +59,8 @@ class BackofficeSoldOutController implements SoldOutApi {
 		SoldOutTargetDto target = body.getTarget();
 		SoldOutService.Result result = this.soldOut.act(branchId,
 				new SoldOutService.Command(body.getAction().getValue(), target.getType().getValue(), target.getId(),
-						target.getProductId(), body.getReason()),
+						target.getProductId(), body.getReason(),
+						(body.getUntil() != null) ? body.getUntil().toInstant() : null),
 				client());
 		return ResponseEntity.ok(toDto(result));
 	}
@@ -120,8 +121,7 @@ class BackofficeSoldOutController implements SoldOutApi {
 				result.targetId());
 		target.setProductId(result.productId());
 		return new SoldOutActionResultDto(target, AvailabilityStateDto.fromValue(result.state()), result.heldState(),
-				result.reason(), result.stockShortage(),
-				(result.changedAt() != null) ? result.changedAt().atOffset(ZoneOffset.UTC) : null,
+				utc(result.soldOutUntil()), result.reason(), result.stockShortage(), utc(result.changedAt()),
 				result.changedByUserId(),
 				result.affectedProducts()
 					.stream()

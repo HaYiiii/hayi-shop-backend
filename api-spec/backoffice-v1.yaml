@@ -2100,7 +2100,11 @@ paths:
       description: |
         `SOLD_OUT_MANAGE` at that Branch (BARISTA included, Decision G4). `SOLD_OUT_NOW` → `SOLD_OUT`, `PAUSE` →
         `PAUSED`, `REOPEN_NOW` → `AVAILABLE`; each clears `soldOutUntil`, `REOPEN_NOW` clears the reason and never
-        the stock-shortage signal. A Product or size off sale (`NOT_AVAILABLE`) keeps the new state in `heldState`
+        the stock-shortage signal. `SOLD_OUT_UNTIL` → `SOLD_OUT` with `soldOutUntil` = `until`; `EXTEND` changes the
+        `until` of a target sold out until a time (else `422 SOLD_OUT_TARGET_INVALID`), keeping the reason unless one
+        is sent. `until` not after now → `422 SOLD_OUT_UNTIL_IN_PAST`; `until` missing on those two or sent with
+        another action → `400`. The reopen job (every minute) ends a due stop: on sale → `AVAILABLE`, off sale → no
+        longer held. A Product or size off sale (`NOT_AVAILABLE`) keeps the new state in `heldState`
         (Decision AD5). Target: a non-archived Product listed here; a non-archived Variant of `productId` (required for
         `VARIANT`), whose Product is listed here; a non-archived option item of a non-archived group. Anything else →
         `422 SOLD_OUT_TARGET_INVALID`. Unknown Branch → `404 BRANCH_NOT_FOUND`, `CLOSED` →
@@ -5408,10 +5412,13 @@ components:
       properties:
         action:
           type: string
-          enum: [SOLD_OUT_NOW, PAUSE, REOPEN_NOW]
-          description: '`SOLD_OUT_UNTIL` and `EXTEND` come with BE #217.'
+          enum: [SOLD_OUT_NOW, SOLD_OUT_UNTIL, EXTEND, PAUSE, REOPEN_NOW]
         target: { $ref: '#/components/schemas/SoldOutTarget' }
-        reason: { type: [string, 'null'], maxLength: 255 }
+        reason: { type: [string, 'null'], maxLength: 255, description: '`EXTEND` without one keeps the current reason.' }
+        until:
+          type: [string, 'null']
+          format: date-time
+          description: 'Required with `SOLD_OUT_UNTIL` and `EXTEND`, after now; not allowed with the others.'
     SoldOutAffectedProduct:
       type: object
       required: [productId, name, cause]
@@ -5496,13 +5503,15 @@ components:
           items: { $ref: '#/components/schemas/SoldOutInventoryWarning' }
     SoldOutActionResult:
       type: object
-      required: [target, state, heldState, reason, stockShortage, changedAt, changedByUserId, affectedProducts]
+      required: [target, state, heldState, soldOutUntil, reason, stockShortage, changedAt, changedByUserId,
+        affectedProducts]
       properties:
         target: { $ref: '#/components/schemas/SoldOutTarget' }
         state: { $ref: '#/components/schemas/AvailabilityState' }
         heldState:
           type: [string, 'null']
           description: '`SOLD_OUT` or `PAUSED` held while off sale (Decision AD5); `null` otherwise.'
+        soldOutUntil: { type: [string, 'null'], format: date-time, description: 'When the reopen job ends the stop.' }
         reason: { type: [string, 'null'] }
         stockShortage: { type: boolean, description: An Inventory stock-shortage signal is set (never cleared here). }
         changedAt: { type: [string, 'null'], format: date-time }
@@ -6450,7 +6459,7 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
     SoldOutTargetInvalid:
-      description: '`SOLD_OUT_TARGET_INVALID` (API 08 §3)'
+      description: '`SOLD_OUT_TARGET_INVALID` or `SOLD_OUT_UNTIL_IN_PAST` (API 08 §3)'
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }

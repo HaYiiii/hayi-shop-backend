@@ -34,6 +34,13 @@ Dọn storage (BE #166, File Storage §18.8), cấu hình bằng duration của 
 
 Ngoài chứng từ thanh toán không được gắn (dòng trên), object `ACTIVE` và `QUARANTINED` không bao giờ bị job xoá; chứng từ đang gắn vào một giao dịch cũng vậy.
 
+Hết hàng có hạn (BE #217, API 08 §3): job `sold-out-reopen` mở lại món, size, option có `sold_out_until` đã tới.
+
+| Thuộc tính | Mặc định | Ý nghĩa |
+|---|---|---|
+| `hayi.jobs.sold-out-reopen.interval` | `1m` | Chu kỳ job; món mở lại trễ nhất khoảng một chu kỳ sau `until` |
+| `hayi.jobs.sold-out-reopen.initial-delay` | `1m` | Chờ sau khi app khởi động |
+
 Giới hạn upload của Customer (BE #173), vượt → `429 RATE_LIMITED` + `Retry-After`:
 
 | Thuộc tính | Mặc định | Ý nghĩa |

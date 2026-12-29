@@ -99,10 +99,18 @@ public class BranchOptionItemListing implements Persistable<BranchOptionItemList
 	 * A Sold-out workspace action on the option here (API 08 §3). Returns the state before; equal to
 	 * {@link #soldOutState()} when nothing changed.
 	 */
-	public SoldOutState mark(SoldOutAction action, String reason, UUID actorUserId, Instant now) {
+	public SoldOutState mark(SoldOutAction action, String reason, Instant until, UUID actorUserId, Instant now) {
+		return apply(soldOutState().after(action, reason, until, actorUserId, now), now);
+	}
+
+	/** Ends the option's timed stop when it is due (reopen job, BE #217). Returns the state before. */
+	public SoldOutState expire(Instant now) {
+		return apply(soldOutState().expired(now), now);
+	}
+
+	private SoldOutState apply(SoldOutState next, Instant now) {
 		SoldOutState before = soldOutState();
-		SoldOutState next = before.after(action, reason, actorUserId, now);
-		if (next != before) {
+		if (!next.equals(before)) {
 			this.availabilityState = next.state();
 			this.soldOutUntil = next.soldOutUntil();
 			this.stateReason = next.reason();

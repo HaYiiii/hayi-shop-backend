@@ -28,6 +28,8 @@ public enum CatalogErrorCode implements ErrorCode {
 	CATALOG_PRICE_NEGATIVE(ErrorKind.BUSINESS_RULE),
 	/** Not sold at the Branch, archived, or a Variant of another Product (API 08 §3). */
 	SOLD_OUT_TARGET_INVALID(ErrorKind.BUSINESS_RULE),
+	/** {@code SOLD_OUT_UNTIL} / {@code EXTEND} with {@code until} not in the future (API 08 §3). */
+	SOLD_OUT_UNTIL_IN_PAST(ErrorKind.BUSINESS_RULE),
 	CATALOG_OPTION_GROUP_NOT_FOUND(ErrorKind.NOT_FOUND),
 	CATALOG_OPTION_ITEM_NOT_FOUND(ErrorKind.NOT_FOUND),
 	CATALOG_OPTION_ARCHIVED(ErrorKind.CONFLICT),

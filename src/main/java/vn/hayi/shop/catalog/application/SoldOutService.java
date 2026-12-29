@@ -86,7 +86,8 @@ public class SoldOutService {
 	}
 
 	/** What to do and to which target; {@code productId} names the Product of a {@code VARIANT}. */
-	public record Command(String action, String targetType, UUID targetId, UUID productId, String reason) {
+	public record Command(String action, String targetType, UUID targetId, UUID productId, String reason,
+			Instant until) {
 	}
 
 	/**
@@ -95,13 +96,13 @@ public class SoldOutService {
 	 * @param stockShortage Inventory's stock-shortage signal is set
 	 */
 	public record Result(String targetType, UUID targetId, UUID productId, String state, String heldState,
-			String reason, boolean stockShortage, Instant changedAt, UUID changedByUserId,
+			Instant soldOutUntil, String reason, boolean stockShortage, Instant changedAt, UUID changedByUserId,
 			List<AffectedProduct> affectedProducts) {
 
 		static Result of(String targetType, UUID targetId, UUID productId, SoldOutState state,
 				List<AffectedProduct> affectedProducts) {
 			return new Result(targetType, targetId, productId, state.state().name(),
-					(state.heldState() != null) ? state.heldState().name() : null, state.reason(),
+					(state.heldState() != null) ? state.heldState().name() : null, state.soldOutUntil(), state.reason(),
 					state.stockShortageSince() != null, state.changedAt(), state.changedByUserId(), affectedProducts);
 		}
 
@@ -113,11 +114,17 @@ public class SoldOutService {
 	/**
 	 * Runs the action at the Branch; nothing changed → nothing written.
 	 * @throws DomainException {@code BRANCH_NOT_FOUND}, {@code BRANCH_INVALID_TRANSITION} ({@code CLOSED}),
-	 * {@code SOLD_OUT_TARGET_INVALID}; {@code VALIDATION_FAILED} for a {@code VARIANT} without {@code productId}
+	 * {@code SOLD_OUT_TARGET_INVALID} (also {@code EXTEND} of a target not sold out until a time),
+	 * {@code SOLD_OUT_UNTIL_IN_PAST}; {@code VALIDATION_FAILED} for a {@code VARIANT} without {@code productId}, or
+	 * {@code until} missing on {@code SOLD_OUT_UNTIL} / {@code EXTEND} or sent with another action
 	 */
 	@Transactional
 	public Result act(UUID branchId, Command command, CatalogClient client) {
 		SoldOutAction action = SoldOutAction.valueOf(command.action());
+		if (action.timed() != (command.until() != null)) {
+			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED, List.of(
+					new RuleViolationsException.Violation("until", action.timed() ? "REQUIRED" : "NOT_ALLOWED")));
+		}
 		this.branches.requireConfigurable(branchId);
 		return switch (command.targetType()) {
 			case "PRODUCT" -> product(branchId, action, command, client);
@@ -131,7 +138,7 @@ public class SoldOutService {
 		Product product = sellable(command.targetId());
 		BranchProductListing listing = listingOf(branchId, product.getId());
 		Instant now = this.clock.instant();
-		SoldOutState before = listing.mark(action, command.reason(), client.actor().actorUserId(), now);
+		SoldOutState before = listing.mark(action, command.reason(), command.until(), client.actor().actorUserId(), now);
 		SoldOutState after = listing.soldOutState();
 		if (!after.equals(before)) {
 			listing = this.listings.saveAndFlush(listing);
@@ -156,7 +163,7 @@ public class SoldOutService {
 		}
 		BranchProductListing listing = listingOf(branchId, product.getId());
 		Instant now = this.clock.instant();
-		SoldOutState before = listing.markVariant(variantId, action, command.reason(), client.actor().actorUserId(),
+		SoldOutState before = listing.markVariant(variantId, action, command.reason(), command.until(), client.actor().actorUserId(),
 				now);
 		// no override and nothing to change (a reopen of an inherited size): nothing was created
 		SoldOutState after = listing.variant(variantId).map(BranchVariantListing::soldOutState).orElse(before);
@@ -180,7 +187,7 @@ public class SoldOutService {
 		Optional<BranchOptionItemListing> existing = this.optionListings
 			.findById(new BranchOptionItemListing.Key(branchId, itemId));
 		BranchOptionItemListing listing = existing.orElseGet(() -> BranchOptionItemListing.create(branchId, itemId, now));
-		SoldOutState before = listing.mark(action, command.reason(), client.actor().actorUserId(), now);
+		SoldOutState before = listing.mark(action, command.reason(), command.until(), client.actor().actorUserId(), now);
 		SoldOutState after = listing.soldOutState();
 		if (!after.equals(before)) {
 			saveOption(listing);
@@ -257,16 +264,24 @@ public class SoldOutService {
 
 	private void changed(CatalogClient client, SoldOutAction action, UUID branchId, String targetType, UUID targetId,
 			UUID productId, String entityType, UUID entityId, SoldOutState before, SoldOutState after) {
-		Map<String, Object> oldValue = values(targetType, targetId, productId, before);
-		Map<String, Object> newValue = new LinkedHashMap<>();
-		newValue.put("action", action.name());
-		newValue.putAll(values(targetType, targetId, productId, after));
-		this.audit.record(AuditEntry.of(client.actor(), AuditSource.BACKOFFICE_WEB, "SOLD_OUT_ACTION", entityType,
+		AuditEntry entry = AuditEntry.of(client.actor(), AuditSource.BACKOFFICE_WEB, "SOLD_OUT_ACTION", entityType,
 				entityId)
-			.withBranch(branchId)
-			.withOldValue(oldValue)
-			.withNewValue(newValue)
-			.withClient(client.ipAddress(), client.userAgent()));
+			.withClient(client.ipAddress(), client.userAgent());
+		record(entry, action.name(), branchId, targetType, targetId, productId, entityType, entityId, before, after);
+	}
+
+	/**
+	 * The Audit (old/new values, {@code action} in the new one) and the Outbox {@code SoldOutChanged} of one change, in
+	 * the caller's transaction; shared with the reopen job.
+	 */
+	void record(AuditEntry entry, String action, UUID branchId, String targetType, UUID targetId, UUID productId,
+			String entityType, UUID entityId, SoldOutState before, SoldOutState after) {
+		Map<String, Object> newValue = new LinkedHashMap<>();
+		newValue.put("action", action);
+		newValue.putAll(values(targetType, targetId, productId, after));
+		this.audit.record(entry.withBranch(branchId)
+			.withOldValue(values(targetType, targetId, productId, before))
+			.withNewValue(newValue));
 		Map<String, Object> payload = new LinkedHashMap<>();
 		payload.put("branchId", branchId);
 		payload.put("targetType", targetType);
@@ -285,6 +300,7 @@ public class SoldOutService {
 		}
 		values.put("state", state.state().name());
 		values.put("heldState", (state.heldState() != null) ? state.heldState().name() : null);
+		values.put("soldOutUntil", state.soldOutUntil());
 		values.put("reason", state.reason());
 		return values;
 	}
