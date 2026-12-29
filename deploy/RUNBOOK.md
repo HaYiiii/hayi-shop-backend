@@ -17,7 +17,8 @@ Internet ──443──▶ Caddy ──▶ shop.<host>    → customer-web ─�
 | `storage-init.sh` | chạy mỗi lần `up`: tạo bucket, **chứng minh bucket private từ chối GET ẩn danh** (403) và bucket public đọc được; sai thì backend không khởi động |
 | `backup.sh` / `restore.sh` | dump MySQL mỗi đêm, giữ 7 ngày / khôi phục một bản dump |
 | `Caddyfile` | ba host; `flush_interval -1` để SSE không bị Caddy giữ lại |
-| `deploy.sh` | đổi tag, `pull`, `up --wait`, smoke check, tự rollback về tag cũ nếu lỗi (mục 7) |
+| `deploy.sh` | đổi tag, `pull`, `up --wait`, smoke check, tự rollback về cặp tag tốt cuối cùng nếu lỗi (mục 7) |
+| `deploy-detached.sh` | chạy `deploy.sh` tách khỏi phiên SSH, log vào `~/deploy-logs/` (mục 7) |
 | `check-client-ip.sh` | kiểm tra backend thấy đúng IP client qua Caddy → customer-web (workflow deploy gọi) |
 | `test/rollback-test.sh` | thử `deploy.sh` trên một stack giả (CI job "Deploy scripts") |
 
@@ -165,14 +166,23 @@ Sang máy mới: cài theo mục 1 nhưng **chép `deploy/.env` và `deploy/s3.j
 ## 7. Deploy tự động từ GitHub Actions
 
 Workflow `.github/workflows/deploy-staging.yml` (BE #197) SSH vào máy và chạy `deploy/deploy.sh`, làm đúng mục 3 và
-mục 4 (trường hợp không có migration) một cách tự động:
+mục 4 (trường hợp không có migration) một cách tự động. Script chạy **tách khỏi phiên SSH**
+(`deploy/deploy-detached.sh`, log ở `~/deploy-logs/`, giữ 30 ngày): mất kết nối hay job bị huỷ thì deploy vẫn chạy
+hết; workflow chỉ theo dõi log và đọc mã thoát. Mỗi lúc chỉ một deploy (khoá `deploy/.deploy-lock`; khoá của một lần
+chạy đã chết được lấy lại tự động).
 
-1. ghi tag mới vào `deploy/.env`, `pull` image (tag chưa có image → dừng ngay, **không** đổi gì);
+1. ghi tag mới vào `deploy/.env` (thay cả file một lần, không bao giờ ghi dở), `pull` image (tag chưa có image →
+   dừng ngay, **không** đổi gì);
 2. `deploy/backup.sh` (dump MySQL vào `~/backup`, như cron đêm; lỗi → dừng, không đổi gì). Stack phải đang chạy, nên
    lần khởi động đầu tiên vẫn làm tay theo mục 1;
-3. `up -d --wait`, rồi smoke check từ trong mạng compose: backend readiness, customer-web và backoffice-web trả 2xx;
-4. lỗi → ghi lại tag cũ, `up` lại, smoke check lại. Exit `1` = đã rollback xong, `2` = rollback cũng lỗi (vào máy xem
-   ngay: `deploy/dc.sh ps`, `deploy/dc.sh logs backend`);
+3. `up -d --wait`, rồi smoke check từ trong mạng compose: backend readiness, customer-web và backoffice-web trả 2xx.
+   Qua → ghi cặp tag vào `deploy/.deploy-last-good`, reload Caddy (nếu `Caddyfile` đổi), xoá image cũ, chỉ giữ cặp
+   đang chạy và cặp tốt trước đó;
+4. lỗi → quay về cặp trong `deploy/.deploy-last-good` (cặp **cuối cùng đã qua smoke check**, không phải cái đang ghi
+   trong `.env`, nên một lần chạy bị ngắt giữa chừng không làm hỏng đích rollback), `up` lại, smoke check lại.
+   Mã thoát: `0` xong; `1` đã rollback; `2` rollback cũng lỗi (vào máy xem ngay: `deploy/dc.sh ps`,
+   `deploy/dc.sh logs backend`); `64` tham số sai hoặc `.env` thiếu dòng tag; `75` đang có deploy khác. `64`/`75`
+   không đổi gì;
 5. thêm một bước: từ runner gửi một lần đăng nhập sai tới `https://shop.<host>` với `X-Forwarded-For` giả, rồi kiểm tra
    backend ghi đúng IP của runner (không phải IP giả, không phải IP proxy). Sai → workflow đỏ, **không** rollback
    (đây là lỗi cấu hình proxy, không phải lỗi phiên bản).
@@ -182,11 +192,16 @@ mục 4 (trường hợp không có migration) một cách tự động:
 `repository_dispatch` loại `frontend-images-pushed` với `client_payload.frontend_tag`. Repo frontend chưa gửi sự
 kiện này (cần một token có quyền trên repo backend): cho tới lúc đó, deploy frontend mới bằng cách chạy tay.
 
+**Hàng chờ:** GitHub chỉ giữ **một** lần chạy đang chờ: một lần chạy mới hơn thay lần đang chờ (lần bị thay hiện
+*cancelled*). Ví dụ một deploy frontend đang chờ sau một deploy khác có thể bị một deploy backend thay mất: chạy tay lại
+với tag frontend đó.
+
 Rollback tự động **không** lùi migration: bản mới đã chạy migration thì làm theo mục 4 (khôi phục backup) nếu cần.
 `deploy/` trên máy luôn được cập nhật theo `main` (fast-forward) trước khi chạy, kể cả khi deploy một SHA cũ.
 
 **Bạn phải thêm** (Settings → Environments → `staging`; workflow tự tạo environment ở lần chạy đầu, bạn có thể thêm
-người duyệt sau):
+người duyệt sau). Nên đặt **Deployment branches and tags → Selected branches → `main`**: workflow sửa trên nhánh khác
+khi đó không đọc được SSH key.
 
 | Loại | Tên | Giá trị |
 |---|---|---|
@@ -204,6 +219,8 @@ bằng token `read:packages` (mục 1); workflow không mang token này.
 Sau khi thêm secret: chạy tay một lần không nhập tag (deploy lại đúng tag đang chạy) để thử SSH và smoke check.
 
 **Chạy tay trên máy** (cùng script): `deploy/deploy.sh --backend <sha> --frontend <sha>` (bỏ một tham số = giữ tag đó).
+Nếu đã sửa tag trong `deploy/.env` bằng tay theo mục 3/4 thì lần deploy tự động sau vẫn rollback về
+`deploy/.deploy-last-good`; xoá file đó nếu muốn lấy cặp trong `.env` làm đích rollback.
 
 ## Gặp lỗi
 
@@ -220,5 +237,7 @@ Sau khi thêm secret: chạy tay một lần không nhập tag (deploy lại đ�
 | Backend bị kill (`Exited (137)`) | chạm trần RAM của container: `docker stats --no-stream`; tăng `HAYI_BACKEND_MEM_LIMIT` (mặc định `1536m`) trong `.env`. Máy 2 GB: đặt `900m` và `HAYI_MYSQL_BUFFER_POOL=256M`, thêm swap 4 GB |
 | Upload ảnh lỗi | DevTools → Network, xem request tới `storage.<host>`: lỗi CORS hay 403 |
 | Workflow deploy: `Host key verification failed` | `STAGING_SSH_KNOWN_HOSTS` sai hoặc máy đổi key: chạy lại `ssh-keyscan`, kiểm tra fingerprint |
+| Workflow deploy: `another deploy (pid …) is running` | một deploy khác (tay hoặc workflow) đang chạy: chờ xong rồi chạy lại; log ở `~/deploy-logs/` |
+| Workflow deploy: `ended without a status` | `deploy.sh` bị kill (ví dụ máy khởi động lại): xem log mới nhất trong `~/deploy-logs/`, `deploy/dc.sh ps`, rồi chạy lại |
 | Workflow deploy: `Not possible to fast-forward` | checkout trên máy có commit/sửa cục bộ: `git status` trên máy, trả về `main` |
 | Workflow deploy: `client IP: backend saw …` | Caddy hoặc customer-web không chuyển đúng `X-Forwarded-For`, hoặc `HAYI_RATE_LIMIT_TRUSTED_PROXIES` sai (Decision AU3, W9) |

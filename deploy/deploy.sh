@@ -1,29 +1,38 @@
 #!/usr/bin/env bash
-# Deploys a pair of image tags on this server, smoke-checks the stack, and rolls back to the pair that was running
-# if anything fails (BE #197, deploy/RUNBOOK.md §7). The deploy-staging workflow runs it over SSH; it works by hand too.
+# Deploys a pair of image tags on this server, smoke-checks the stack, and rolls back to the last pair that passed
+# a smoke check if anything fails (BE #197, deploy/RUNBOOK.md §7). The deploy-staging workflow starts it with
+# deploy/deploy-detached.sh, so it outlives the SSH session; it works by hand too.
 #
 #   deploy/deploy.sh [--backend <sha>] [--frontend <sha>]
 #
 # A tag you leave out keeps the value in deploy/.env. Exit codes:
-#   0  deployed, smoke check passed
-#   1  failed and rolled back: the previous tags are in deploy/.env again and passed the smoke check
-#   2  failed and the rollback failed too: someone has to look now (deploy/dc.sh ps, deploy/dc.sh logs backend)
+#   0   deployed, smoke check passed
+#   1   failed and rolled back: the last good tags are in deploy/.env again and passed the smoke check
+#   2   failed and the rollback failed too: someone has to look now (deploy/dc.sh ps, deploy/dc.sh logs backend)
+#   64  bad arguments or deploy/.env without a tag line: nothing was changed
+#   75  another deploy is running: nothing was changed
 #
-# Smoke check, from inside the compose network: backend readiness, then customer-web and backoffice-web return 2xx.
-# The rollback does not undo migrations: Flyway never goes back (RUNBOOK §4).
+# Order: tags -> pull (a missing image stops here) -> MySQL dump (deploy/backup.sh; HAYI_DEPLOY_BACKUP=0 skips it)
+# -> up --wait -> smoke check from inside the compose network (backend readiness, both webs 2xx). After a passed
+# smoke check the pair is recorded in deploy/.deploy-last-good; that file, never deploy/.env, is the rollback
+# target, so a run killed halfway (lost SSH, timeout) cannot make a broken pair the next rollback target. Then old
+# images are removed, keeping the current and the previous good pair. The rollback does not undo migrations:
+# Flyway never goes back (RUNBOOK §4). The very first start of a stack is still RUNBOOK §1 by hand.
 #
-# Before `up` it takes a MySQL dump with deploy/backup.sh (HAYI_DEPLOY_BACKUP=0 skips it; the stack must be running,
-# so the very first start is still RUNBOOK §1 by hand).
-#
-# Tests (deploy/test/rollback-test.sh) set HAYI_DEPLOY_DC and HAYI_DEPLOY_ENV_FILE to a stand-in stack.
+# Tests (deploy/test/rollback-test.sh) point HAYI_DEPLOY_DC, HAYI_DEPLOY_ENV_FILE, HAYI_DEPLOY_STATE_DIR and
+# HAYI_DEPLOY_BACKUP_CMD at a stand-in stack.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 dc="${HAYI_DEPLOY_DC:-$here/dc.sh}"
 env_file="${HAYI_DEPLOY_ENV_FILE:-$here/.env}"
+state_dir="${HAYI_DEPLOY_STATE_DIR:-$here}"
+backup_cmd="${HAYI_DEPLOY_BACKUP_CMD:-$here/backup.sh}"
 wait_timeout="${HAYI_DEPLOY_WAIT_TIMEOUT:-600}"
 smoke_retries="${HAYI_DEPLOY_SMOKE_RETRIES:-30}"
 curl_image='curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40'
+last_good="$state_dir/.deploy-last-good"
+lock="$state_dir/.deploy-lock"
 
 usage="usage: deploy/deploy.sh [--backend <sha>] [--frontend <sha>]"
 backend_tag=''
@@ -37,41 +46,69 @@ while [ $# -gt 0 ]; do
 done
 
 log() { printf '[deploy %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+die() { local code="$1"; shift; log "$*" >&2; exit "$code"; }
 
-[ -f "$env_file" ] || { echo "$env_file not found (deploy/RUNBOOK.md §1)" >&2; exit 64; }
+[ -f "$env_file" ] || die 64 "$env_file not found (deploy/RUNBOOK.md §1)"
+
+# One deploy at a time on this server. A lock left by a killed run (its pid is gone) is taken over.
+if ! mkdir "$lock" 2>/dev/null; then
+	holder="$(cat "$lock/pid" 2>/dev/null || true)"
+	if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+		die 75 "another deploy (pid $holder) is running: nothing was changed"
+	fi
+	log "taking over the lock of a deploy that is gone (pid ${holder:-unknown})"
+	rm -rf "$lock"
+	mkdir "$lock"
+fi
+echo "$$" > "$lock/pid"
+trap 'rm -rf "$lock"' EXIT
 
 tag_of() {
-	grep -E "^$1=" "$env_file" | tail -n 1 | cut -d= -f2- | tr -d "'\""
-}
-
-# Rewrites one KEY=value line in place; `cat >` keeps the file's owner and mode (0600).
-set_tag() {
-	local key="$1" value="$2" tmp
-	tmp="$(mktemp)"
-	if grep -qE "^$key=" "$env_file"; then
-		sed -E "s|^$key=.*|$key=$value|" "$env_file" > "$tmp"
-	else
-		cat "$env_file" > "$tmp"
-		printf '%s=%s\n' "$key" "$value" >> "$tmp"
-	fi
-	cat "$tmp" > "$env_file"
-	rm -f "$tmp"
+	local line
+	line="$(grep -E "^$1=" "$2" | tail -n 1)" || return 1
+	printf '%s' "${line#*=}" | tr -d "'\""
 }
 
 is_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 
-old_backend="$(tag_of HAYI_BACKEND_TAG)"
-old_frontend="$(tag_of HAYI_FRONTEND_TAG)"
-new_backend="${backend_tag:-$old_backend}"
-new_frontend="${frontend_tag:-$old_frontend}"
-for tag in "$new_backend" "$new_frontend"; do
-	is_sha "$tag" || { echo "image tag '$tag' is not a full commit sha" >&2; exit 64; }
-done
-
+# Replaces deploy/.env atomically: a temporary file beside it (mode 0600, git-ignored), then rename. It holds the
+# signing and MFA keys, so it is never truncated in place.
 use_tags() {
-	set_tag HAYI_BACKEND_TAG "$1"
-	set_tag HAYI_FRONTEND_TAG "$2"
+	local tmp
+	tmp="$(umask 077 && mktemp "$env_file.XXXXXX")"
+	awk -v b="$1" -v f="$2" '
+		/^HAYI_BACKEND_TAG=/ { print "HAYI_BACKEND_TAG=" b; next }
+		/^HAYI_FRONTEND_TAG=/ { print "HAYI_FRONTEND_TAG=" f; next }
+		{ print }' "$env_file" > "$tmp"
+	chmod 600 "$tmp"
+	mv -f "$tmp" "$env_file"
 }
+
+record_good() {
+	local tmp
+	tmp="$(mktemp "$last_good.XXXXXX")"
+	printf 'HAYI_BACKEND_TAG=%s\nHAYI_FRONTEND_TAG=%s\n' "$1" "$2" > "$tmp"
+	mv -f "$tmp" "$last_good"
+}
+
+for key in HAYI_BACKEND_TAG HAYI_FRONTEND_TAG; do
+	grep -qE "^$key=" "$env_file" || die 64 "$env_file has no $key line: add one (deploy/RUNBOOK.md §2); nothing was changed"
+done
+env_backend="$(tag_of HAYI_BACKEND_TAG "$env_file")"
+env_frontend="$(tag_of HAYI_FRONTEND_TAG "$env_file")"
+# The rollback target: the last pair that passed a smoke check; before the first automatic deploy, what .env runs.
+if [ -f "$last_good" ]; then
+	good_backend="$(tag_of HAYI_BACKEND_TAG "$last_good")"
+	good_frontend="$(tag_of HAYI_FRONTEND_TAG "$last_good")"
+else
+	good_backend="$env_backend"
+	good_frontend="$env_frontend"
+fi
+new_backend="${backend_tag:-$env_backend}"
+new_frontend="${frontend_tag:-$env_frontend}"
+for tag in "$new_backend" "$new_frontend"; do
+	is_sha "$tag" || die 64 "image tag '$tag' is not a full commit sha; nothing was changed"
+done
 
 smoke() {
 	local cid url
@@ -93,35 +130,58 @@ up() {
 	"$dc" up -d --wait --wait-timeout "$wait_timeout" && smoke
 }
 
-log "backend  $old_backend -> $new_backend"
-log "frontend $old_frontend -> $new_frontend"
+# Caddy reads its mounted Caddyfile only at start: `up -d` alone does not pick up a changed one.
+reload_caddy() {
+	if [ -n "$("$dc" ps -q caddy 2>/dev/null || true)" ]; then
+		"$dc" exec -T caddy caddy reload --config /etc/caddy/Caddyfile || log "caddy reload failed (old Caddyfile kept)"
+	fi
+}
+
+# Removes images of our repositories that are neither the running pair nor the previous good one.
+prune() {
+	local keep="$1 $2 $3 $4" image repo ref tag
+	for image in $("$dc" config --images 2>/dev/null | sort -u); do
+		case "$image" in *@*) continue ;; esac # base images pinned by digest: not ours
+		repo="${image%:*}"
+		for ref in $(docker image ls "$repo" --format '{{.Repository}}:{{.Tag}}' 2>/dev/null); do
+			tag="${ref##*:}"
+			is_sha "$tag" || continue
+			case " $keep " in *" $tag "*) continue ;; esac
+			docker image rm "$ref" >/dev/null 2>&1 && log "pruned $ref" || true
+		done
+	done
+}
+
+log "backend  $env_backend -> $new_backend (last good $good_backend)"
+log "frontend $env_frontend -> $new_frontend (last good $good_frontend)"
 
 use_tags "$new_backend" "$new_frontend"
 # Pull first: a tag with no image (CI not green yet, wrong sha) fails here, before anything is restarted.
 if ! "$dc" pull backend customer-web backoffice-web; then
-	use_tags "$old_backend" "$old_frontend"
-	log "pull failed: nothing was changed, deploy/.env keeps the previous tags"
-	exit 1
+	use_tags "$env_backend" "$env_frontend"
+	die 1 "pull failed: nothing was changed, deploy/.env keeps the previous tags"
 fi
 
 # A dump before the new backend can run migrations: the only way back past one (RUNBOOK §4, §5).
-if [ "${HAYI_DEPLOY_BACKUP:-1}" = 1 ] && ! "$here/backup.sh"; then
-	use_tags "$old_backend" "$old_frontend"
-	log "backup failed: nothing was changed, deploy/.env keeps the previous tags"
-	exit 1
+if [ "${HAYI_DEPLOY_BACKUP:-1}" = 1 ] && ! "$backup_cmd"; then
+	use_tags "$env_backend" "$env_frontend"
+	die 1 "backup failed: nothing was changed, deploy/.env keeps the previous tags"
 fi
 
 if up; then
+	record_good "$new_backend" "$new_frontend"
+	reload_caddy
+	prune "$new_backend" "$new_frontend" "$good_backend" "$good_frontend"
 	log "deployed: backend $new_backend, frontend $new_frontend"
 	exit 0
 fi
 
-log "new version failed; rolling back to backend $old_backend, frontend $old_frontend"
+log "new version failed; rolling back to the last good backend $good_backend, frontend $good_frontend"
 "$dc" logs --tail 80 backend || true
-use_tags "$old_backend" "$old_frontend"
+use_tags "$good_backend" "$good_frontend"
 if up; then
-	log "rolled back: the previous version is running again and passed the smoke check"
+	record_good "$good_backend" "$good_frontend"
+	log "rolled back: the last good version is running again and passed the smoke check"
 	exit 1
 fi
-log "ROLLBACK FAILED: the stack is not healthy. Check: deploy/dc.sh ps; deploy/dc.sh logs backend"
-exit 2
+die 2 "ROLLBACK FAILED: the stack is not healthy. Check: deploy/dc.sh ps; deploy/dc.sh logs backend"

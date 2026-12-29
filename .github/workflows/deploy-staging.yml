@@ -1,5 +1,5 @@
 # Deploy to staging (BE #197, deploy/RUNBOOK.md §7): over SSH, deploy/deploy.sh pulls the image tags, runs
-# `up -d --wait`, smoke-checks and rolls back to the running tags if anything fails.
+# `up -d --wait`, smoke-checks and rolls back to the last good tags if anything fails.
 #
 # Triggers:
 # - backend CI green on a push to main: deploys that backend commit, the frontend tag stays as it is;
@@ -32,7 +32,10 @@ on:
 permissions:
   contents: read
 
-# One deploy at a time, in order; never cancel one halfway (it could be rolling back).
+# One deploy job at a time, never cancelled halfway (it could be rolling back); deploy.sh also holds a lock on the
+# server. GitHub keeps only ONE pending run per group: a newer pending run replaces an older one, so a frontend
+# deploy waiting behind a running one can be dropped by a backend deploy. The dropped run shows as cancelled; run
+# it again by hand with its frontend tag (RUNBOOK §7).
 concurrency:
   group: deploy-staging
   cancel-in-progress: false
@@ -45,7 +48,8 @@ jobs:
       github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Worst case of deploy.sh: pull + backup + (up --wait 10 min + smoke retries ~6 min) twice, about 40 min.
+    timeout-minutes: 75
     environment: staging
     env:
       SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
@@ -122,8 +126,29 @@ jobs:
         env:
           ARGS: ${{ steps.tags.outputs.args }}
         run: |
+          # deploy.sh runs detached on the server (deploy-detached.sh): a dropped connection or a cancelled job never
+          # stops it halfway. This step only follows its log, reconnecting if needed, then exits with its code.
           # shellcheck disable=SC2029 # the directory and the tags are meant to expand here, on the runner
-          ssh staging "cd $APP_DIR && git fetch --quiet origin main && git merge --ff-only --quiet FETCH_HEAD && deploy/deploy.sh$ARGS"
+          started=$(ssh staging "cd $APP_DIR && git fetch --quiet origin main && git merge --ff-only --quiet FETCH_HEAD && deploy/deploy-detached.sh$ARGS")
+          read -r pid log status <<< "$started"
+          echo "deploy.sh is pid $pid on the server; log $log"
+          for attempt in $(seq 1 20); do
+            # shellcheck disable=SC2029
+            if ssh staging "tail -n +1 --pid=$pid -f $log"; then
+              break
+            fi
+            echo "::warning::lost the connection while following the log (attempt $attempt), reconnecting"
+            sleep 15
+          done
+          # shellcheck disable=SC2029
+          code=$(ssh staging "cat $status 2>/dev/null || true")
+          case "$code" in
+            0) echo "deployed" ;;
+            1) echo "::error::the new version failed and was rolled back (log above)"; exit 1 ;;
+            2) echo "::error::the new version failed and the ROLLBACK FAILED too: look at the server now"; exit 2 ;;
+            '') echo "::error::deploy.sh ended without a status (killed?): check $log on the server"; exit 1 ;;
+            *) echo "::error::deploy.sh exited $code (log above)"; exit 1 ;;
+          esac
 
       # Planner note (FE #151): the backend must see the runner's address, not the forged X-Forwarded-For nor a proxy.
       - name: Client IP through Caddy and customer-web

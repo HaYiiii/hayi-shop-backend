@@ -107,7 +107,7 @@ jobs:
         run: >-
           docker run --rm -v "$PWD:/repo" -w /repo
           koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
-          deploy/deploy.sh deploy/check-client-ip.sh deploy/test/rollback-test.sh deploy/dc.sh
+          deploy/deploy.sh deploy/deploy-detached.sh deploy/check-client-ip.sh deploy/test/rollback-test.sh deploy/dc.sh
 
       - name: Rollback test on a local compose stack
         run: deploy/test/rollback-test.sh
