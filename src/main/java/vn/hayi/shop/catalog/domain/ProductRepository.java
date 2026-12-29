@@ -31,6 +31,11 @@ public interface ProductRepository extends Repository<Product, UUID> {
 
 	List<Product> findByIdIn(Collection<UUID> ids);
 
+	/** The {@code ACTIVE} Products that offer the option group, for what an option's stop affects (API 08 §3). */
+	@Query("select distinct p from Product p join p.optionGroups g where g.optionGroupId = :groupId"
+			+ " and p.status = vn.hayi.shop.catalog.domain.ProductStatus.ACTIVE")
+	List<Product> findActiveByOptionGroupId(UUID groupId);
+
 	/** Whether a Product image already uses this stored object (Decision AG1). */
 	@Query("select count(i) > 0 from ProductImage i where i.storedObjectId = :storedObjectId")
 	boolean isImageInUse(UUID storedObjectId);

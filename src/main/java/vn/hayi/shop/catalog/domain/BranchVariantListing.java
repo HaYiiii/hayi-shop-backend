@@ -28,6 +28,16 @@ public record BranchVariantListing(UUID variantId, Long price, @Enumerated(EnumT
 				stateChanged ? actorUserId : this.stateChangedByUserId, now);
 	}
 
+	public SoldOutState soldOutState() {
+		return new SoldOutState(this.availabilityState, this.heldState, this.soldOutUntil, this.stateReason,
+				this.stockShortageSince, this.stateChangedAt, this.stateChangedByUserId);
+	}
+
+	BranchVariantListing with(SoldOutState next, Instant now) {
+		return new BranchVariantListing(this.variantId, this.price, next.state(), next.heldState(), next.soldOutUntil(),
+				next.reason(), next.stockShortageSince(), next.changedAt(), next.changedByUserId(), now);
+	}
+
 	ListingAvailability availability() {
 		return new ListingAvailability(this.availabilityState, this.heldState);
 	}

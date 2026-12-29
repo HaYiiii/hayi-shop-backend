@@ -30,22 +30,7 @@ public record BranchSellability(AvailabilityState availability, long fromPrice, 
 	 */
 	public static Optional<BranchSellability> of(Product product, BranchProductListing listing,
 			Map<UUID, OptionGroup> groups, Map<UUID, AvailabilityState> optionStates, LocalDateTime at) {
-		if (product.getStatus() != ProductStatus.ACTIVE || listing == null
-				|| listing.getAvailabilityState() == AvailabilityState.NOT_AVAILABLE) {
-			return Optional.empty();
-		}
-		List<Offered> offered = product.getVariants()
-			.stream()
-			.filter(variant -> variant.getStatus() == VariantStatus.ACTIVE)
-			.map(variant -> {
-				Optional<BranchVariantListing> override = listing.variant(variant.getId());
-				AvailabilityState state = override.map(BranchVariantListing::availabilityState)
-					.orElse(AvailabilityState.AVAILABLE);
-				Long price = override.map(BranchVariantListing::price).orElse(null);
-				return new Offered(state, (price != null) ? price : variant.getBasePrice());
-			})
-			.filter(size -> size.state != AvailabilityState.NOT_AVAILABLE)
-			.toList();
+		List<Offered> offered = offered(product, listing);
 		if (offered.isEmpty()) {
 			return Optional.empty();
 		}
@@ -61,13 +46,64 @@ public record BranchSellability(AvailabilityState availability, long fromPrice, 
 				fromPrice, outside));
 	}
 
+	/** Why a Product on the menu cannot be sold although its own listing is not stopped (Decision F, AH3). */
+	public enum DerivedCause {
+
+		/** Every size on offer is {@code SOLD_OUT} or {@code PAUSED}. */
+		ALL_VARIANTS_UNAVAILABLE,
+		/** A required option group has too few sellable items, or was archived. */
+		REQUIRED_OPTION_GROUP_UNSATISFIABLE
+
+	}
+
+	/**
+	 * Why a Product on the menu (AH1) is sold out indirectly, as the Sold-out workspace reports it (API 08 §3): empty
+	 * when it is not on the menu, its own listing is {@code SOLD_OUT} / {@code PAUSED}, or it can be sold. Same rule as
+	 * {@link #of}.
+	 */
+	public static Optional<DerivedCause> derivedCause(Product product, BranchProductListing listing,
+			Map<UUID, OptionGroup> groups, Map<UUID, AvailabilityState> optionStates) {
+		List<Offered> offered = offered(product, listing);
+		if (offered.isEmpty() || STOPPED.contains(listing.getAvailabilityState())) {
+			return Optional.empty();
+		}
+		return cause(product, offered.stream().filter(size -> size.state == AvailabilityState.AVAILABLE).toList(),
+				groups, optionStates);
+	}
+
+	/** The {@code ACTIVE} sizes on offer at the Branch; none when the Product is not on the menu (AH1). */
+	private static List<Offered> offered(Product product, BranchProductListing listing) {
+		if (product.getStatus() != ProductStatus.ACTIVE || listing == null
+				|| listing.getAvailabilityState() == AvailabilityState.NOT_AVAILABLE) {
+			return List.of();
+		}
+		return product.getVariants()
+			.stream()
+			.filter(variant -> variant.getStatus() == VariantStatus.ACTIVE)
+			.map(variant -> {
+				Optional<BranchVariantListing> override = listing.variant(variant.getId());
+				AvailabilityState state = override.map(BranchVariantListing::availabilityState)
+					.orElse(AvailabilityState.AVAILABLE);
+				Long price = override.map(BranchVariantListing::price).orElse(null);
+				return new Offered(state, (price != null) ? price : variant.getBasePrice());
+			})
+			.filter(size -> size.state != AvailabilityState.NOT_AVAILABLE)
+			.toList();
+	}
+
 	private static AvailabilityState availability(Product product, BranchProductListing listing,
 			List<Offered> available, Map<UUID, OptionGroup> groups, Map<UUID, AvailabilityState> optionStates) {
 		if (STOPPED.contains(listing.getAvailabilityState())) {
 			return listing.getAvailabilityState();
 		}
+		return cause(product, available, groups, optionStates).isPresent() ? AvailabilityState.SOLD_OUT
+				: AvailabilityState.AVAILABLE;
+	}
+
+	private static Optional<DerivedCause> cause(Product product, List<Offered> available,
+			Map<UUID, OptionGroup> groups, Map<UUID, AvailabilityState> optionStates) {
 		if (available.isEmpty()) {
-			return AvailabilityState.SOLD_OUT;
+			return Optional.of(DerivedCause.ALL_VARIANTS_UNAVAILABLE);
 		}
 		Set<UUID> hidden = product.getOptionItemOverrides()
 			.stream()
@@ -77,10 +113,10 @@ public record BranchSellability(AvailabilityState availability, long fromPrice, 
 		for (ProductOptionGroupConfig config : product.getOptionGroups()) {
 			OptionGroup group = groups.get(config.optionGroupId());
 			if (group != null && !requiredGroupSatisfied(config, group, hidden, optionStates)) {
-				return AvailabilityState.SOLD_OUT;
+				return Optional.of(DerivedCause.REQUIRED_OPTION_GROUP_UNSATISFIABLE);
 			}
 		}
-		return AvailabilityState.AVAILABLE;
+		return Optional.empty();
 	}
 
 	/** An optional group never blocks; a required one needs enough sellable items, and is unsatisfied once archived. */
