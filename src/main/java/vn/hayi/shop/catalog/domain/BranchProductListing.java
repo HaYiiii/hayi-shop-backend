@@ -165,10 +165,42 @@ public class BranchProductListing implements Persistable<UUID> {
 	 * A Sold-out workspace action on the Product here (API 08 §3, Decision AD5). Returns the state before; equal to
 	 * {@link #soldOutState()} when nothing changed.
 	 */
-	public SoldOutState mark(SoldOutAction action, String reason, UUID actorUserId, Instant now) {
+	public SoldOutState mark(SoldOutAction action, String reason, Instant until, UUID actorUserId, Instant now) {
+		return apply(soldOutState().after(action, reason, until, actorUserId, now), now);
+	}
+
+	/** Ends the Product's timed stop when it is due (reopen job, BE #217). Returns the state before. */
+	public SoldOutState expire(Instant now) {
+		return apply(soldOutState().expired(now), now);
+	}
+
+	/**
+	 * Ends every due timed stop of the sizes here (reopen job, BE #217).
+	 * @return each size that changed, with its state before and after
+	 */
+	public List<ExpiredVariant> expireVariants(Instant now) {
+		List<ExpiredVariant> expired = new ArrayList<>();
+		for (int i = 0; i < this.variants.size(); i++) {
+			BranchVariantListing current = this.variants.get(i);
+			SoldOutState before = current.soldOutState();
+			SoldOutState after = before.expired(now);
+			if (after != before) {
+				this.variants.set(i, current.with(after, now));
+				expired.add(new ExpiredVariant(current.variantId(), before, after));
+			}
+		}
+		if (!expired.isEmpty()) {
+			this.updatedAt = now;
+		}
+		return expired;
+	}
+
+	public record ExpiredVariant(UUID variantId, SoldOutState before, SoldOutState after) {
+	}
+
+	private SoldOutState apply(SoldOutState next, Instant now) {
 		SoldOutState before = soldOutState();
-		SoldOutState next = before.after(action, reason, actorUserId, now);
-		if (next != before) {
+		if (!next.equals(before)) {
 			this.availabilityState = next.state();
 			this.heldState = next.heldState();
 			this.soldOutUntil = next.soldOutUntil();
@@ -185,13 +217,13 @@ public class BranchProductListing implements Persistable<UUID> {
 	 * Returns the state before; equal to the size's state after when nothing changed.
 	 * @param variantId a non-archived Variant of this Product, checked by the caller
 	 */
-	public SoldOutState markVariant(UUID variantId, SoldOutAction action, String reason, UUID actorUserId,
-			Instant now) {
+	public SoldOutState markVariant(UUID variantId, SoldOutAction action, String reason, Instant until,
+			UUID actorUserId, Instant now) {
 		int index = indexOf(variantId);
 		BranchVariantListing current = (index >= 0) ? this.variants.get(index)
 				: BranchVariantListing.inherited(variantId, now);
 		SoldOutState before = current.soldOutState();
-		SoldOutState next = before.after(action, reason, actorUserId, now);
+		SoldOutState next = before.after(action, reason, until, actorUserId, now);
 		if (next != before) {
 			BranchVariantListing updated = current.with(next, now);
 			if (index >= 0) {
@@ -205,12 +237,12 @@ public class BranchProductListing implements Persistable<UUID> {
 		return before;
 	}
 
-	/** The override of this Variant, if it has one. */
 	/** The size overrides at this Branch. */
 	public List<BranchVariantListing> getVariants() {
 		return List.copyOf(this.variants);
 	}
 
+	/** The override of this Variant, if it has one. */
 	public Optional<BranchVariantListing> variant(UUID variantId) {
 		int index = indexOf(variantId);
 		return (index >= 0) ? Optional.of(this.variants.get(index)) : Optional.empty();

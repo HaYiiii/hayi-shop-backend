@@ -72,6 +72,28 @@ class SoldOutWorkspaceTest extends BranchMenuTestSupport {
 	}
 
 	@Test
+	void aStopOnAnArchivedSizeOptionOrOptionGroupIsNotListed() throws Exception {
+		Product latte = listedProduct(30000, 40000);
+		seedVariant(latte, latte.variants().get(1), "SOLD_OUT");
+		archiveAt("/products/" + latte.id() + "/variants/" + latte.variants().get(1));
+		Group milk = group(0, "SINGLE", 2);
+		Group syrup = group(0, "SINGLE", 1);
+		attach(latte.id(), milk.id());
+		soldOutOption(milk.items().get(0));
+		soldOutOption(milk.items().get(1));
+		archiveAt("/option-groups/" + milk.id() + "/items/" + milk.items().get(0));
+		soldOutOption(syrup.items().getFirst());
+		archiveAt("/option-groups/" + syrup.id());
+
+		String body = workspace(this.admin);
+
+		assertThat(JsonPath.<List<String>>read(body, "$.variants[*].variantId"))
+			.doesNotContain(latte.variants().get(1));
+		assertThat(JsonPath.<List<String>>read(body, "$.optionItems[*].optionItemId"))
+			.as("only the live item of a live group").containsExactly(milk.items().get(1));
+	}
+
+	@Test
 	void stoppedSizesAreListedAndAProductWithNoSizeLeftIsDerived() throws Exception {
 		Product milkTea = listedProduct(30000, 40000);
 		Product coffee = listedProduct(30000, 40000);
@@ -206,6 +228,12 @@ class SoldOutWorkspaceTest extends BranchMenuTestSupport {
 		Product product = product(category(null), prices);
 		list(product.id());
 		return product;
+	}
+
+	private void archiveAt(String path) throws Exception {
+		MockHttpServletResponse archived = this.auth.perform(post("/api/backoffice/v1" + path + "/archive"),
+				this.admin, true);
+		assertThat(archived.getStatus()).as(archived.getContentAsString()).isEqualTo(200);
 	}
 
 	private void archive(Product product) throws Exception {

@@ -112,32 +112,14 @@ public class SoldOutWorkspaceService {
 			.toList();
 		Map<UUID, OptionGroup> groups = groups(found, stoppedOptions);
 
-		List<SoldOutState> stops = new ArrayList<>();
-		List<StoppedProduct> stoppedProducts = new ArrayList<>();
-		List<StoppedVariant> stoppedVariants = new ArrayList<>();
-		for (Product product : found) {
-			BranchProductListing listing = onSale.get(product.getId());
-			if (listing.getAvailabilityState().isManualStop()) {
-				stops.add(listing.soldOutState());
-			}
-			for (BranchVariantListing override : listing.getVariants()) {
-				if (override.availabilityState().isManualStop() && liveVariant(product, override.variantId())) {
-					stops.add(override.soldOutState());
-				}
-			}
-		}
-		stoppedOptions.forEach(option -> stops.add(option.soldOutState()));
-		Map<UUID, String> names = this.staff.fullNames(stops.stream()
-			.map(SoldOutState::changedByUserId)
-			.filter(java.util.Objects::nonNull)
-			.collect(Collectors.toSet()));
-
+		// What is stopped is decided once; names are read after, in one batch.
+		List<Product> stoppedProductList = new ArrayList<>();
+		List<StoppedSize> stoppedSizes = new ArrayList<>();
 		List<SoldOutService.AffectedProduct> derived = new ArrayList<>();
 		for (Product product : found) {
 			BranchProductListing listing = onSale.get(product.getId());
 			if (listing.getAvailabilityState().isManualStop()) {
-				stoppedProducts.add(new StoppedProduct(product.getId(), product.getName(),
-						stop(listing.soldOutState(), names)));
+				stoppedProductList.add(product);
 			}
 			Map<UUID, ProductVariant> variants = product.getVariants()
 				.stream()
@@ -146,14 +128,30 @@ public class SoldOutWorkspaceService {
 				ProductVariant variant = variants.get(override.variantId());
 				if (override.availabilityState().isManualStop() && variant != null
 						&& variant.getStatus() != VariantStatus.ARCHIVED) {
-					stoppedVariants.add(new StoppedVariant(product.getId(), product.getName(), variant.getId(),
-							variant.getName(), stop(override.soldOutState(), names)));
+					stoppedSizes.add(new StoppedSize(product, variant, override.soldOutState()));
 				}
 			}
 			BranchSellability.derivedCause(product, listing, groups, optionStates)
 				.ifPresent(cause -> derived
 					.add(new SoldOutService.AffectedProduct(product.getId(), product.getName(), cause.name())));
 		}
+		List<SoldOutState> stops = new ArrayList<>();
+		stoppedProductList.forEach(product -> stops.add(onSale.get(product.getId()).soldOutState()));
+		stoppedSizes.forEach(size -> stops.add(size.state()));
+		stoppedOptions.forEach(option -> stops.add(option.soldOutState()));
+		Map<UUID, String> names = this.staff.fullNames(stops.stream()
+			.map(SoldOutState::changedByUserId)
+			.filter(java.util.Objects::nonNull)
+			.collect(Collectors.toSet()));
+
+		List<StoppedProduct> stoppedProducts = stoppedProductList.stream()
+			.map(product -> new StoppedProduct(product.getId(), product.getName(),
+					stop(onSale.get(product.getId()).soldOutState(), names)))
+			.collect(Collectors.toCollection(ArrayList::new));
+		List<StoppedVariant> stoppedVariants = stoppedSizes.stream()
+			.map(size -> new StoppedVariant(size.product().getId(), size.product().getName(), size.variant().getId(),
+					size.variant().getName(), stop(size.state(), names)))
+			.collect(Collectors.toCollection(ArrayList::new));
 
 		List<StoppedOptionItem> stoppedItems = new ArrayList<>();
 		for (BranchOptionItemListing option : stoppedOptions) {
@@ -176,7 +174,8 @@ public class SoldOutWorkspaceService {
 		stoppedProducts.sort(Comparator.comparing(StoppedProduct::name, VIETNAMESE));
 		stoppedVariants.sort(Comparator.comparing(StoppedVariant::productName, VIETNAMESE)
 			.thenComparing(StoppedVariant::variantName, VIETNAMESE));
-		stoppedItems.sort(Comparator.comparing(StoppedOptionItem::name, VIETNAMESE));
+		stoppedItems.sort(Comparator.comparing(StoppedOptionItem::name, VIETNAMESE)
+			.thenComparing(StoppedOptionItem::optionGroupName, VIETNAMESE));
 		derived.sort(Comparator.comparing(SoldOutService.AffectedProduct::name, VIETNAMESE));
 		return new Workspace(stoppedProducts, stoppedVariants, stoppedItems, derived);
 	}
@@ -228,10 +227,7 @@ public class SoldOutWorkspaceService {
 		return count;
 	}
 
-	private static boolean liveVariant(Product product, UUID variantId) {
-		return product.getVariants()
-			.stream()
-			.anyMatch(variant -> variant.getId().equals(variantId) && variant.getStatus() != VariantStatus.ARCHIVED);
+	private record StoppedSize(Product product, ProductVariant variant, SoldOutState state) {
 	}
 
 	private static Stop stop(SoldOutState state, Map<UUID, String> names) {

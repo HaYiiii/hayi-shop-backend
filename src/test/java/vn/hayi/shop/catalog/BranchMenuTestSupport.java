@@ -272,10 +272,17 @@ abstract class BranchMenuTestSupport {
 
 	MockHttpServletResponse postSoldOutAction(Session staff, String action, String target, String reason)
 			throws Exception {
+		return postSoldOutAction(staff, action, target, reason, null);
+	}
+
+	/** With {@code until} for {@code SOLD_OUT_UNTIL} / {@code EXTEND} ({@code null}: not sent). */
+	MockHttpServletResponse postSoldOutAction(Session staff, String action, String target, String reason,
+			java.time.Instant until) throws Exception {
 		String why = (reason != null) ? ", \"reason\": \"" + reason + "\"" : "";
+		String end = (until != null) ? ", \"until\": \"" + until + "\"" : "";
 		return this.auth.perform(post("/api/backoffice/v1/branches/" + this.branch + "/sold-out/actions")
 			.contentType(MediaType.APPLICATION_JSON)
-			.content("{\"action\": \"" + action + "\", \"target\": " + target + why + "}"), staff, true);
+			.content("{\"action\": \"" + action + "\", \"target\": " + target + why + end + "}"), staff, true);
 	}
 
 	private static String actionFor(String state) {

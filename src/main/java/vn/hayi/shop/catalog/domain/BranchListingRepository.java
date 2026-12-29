@@ -14,6 +14,8 @@ public interface BranchListingRepository extends Repository<BranchProductListing
 
 	Optional<BranchProductListing> findByBranchIdAndProductId(UUID branchId, UUID productId);
 
+	Optional<BranchProductListing> findById(UUID id);
+
 	List<BranchProductListing> findByBranchIdAndProductIdIn(UUID branchId, Collection<UUID> productIds);
 
 	/** The listings of a Branch in any state but {@code state}, for its menu (Decision AH1). */
