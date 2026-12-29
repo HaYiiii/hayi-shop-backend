@@ -58,9 +58,10 @@ class RefundProcessingTest {
 		Payment payment = paid(100_000, 100_000);
 		Refund refund = processing(payment, 40_000);
 
-		refund.fail(LATER);
+		refund.fail("Sai số tài khoản", LATER);
 
 		assertThat(refund.getStatus()).isEqualTo(RefundStatus.FAILED);
+		assertThat(refund.getFailReason()).isEqualTo("Sai số tài khoản");
 		assertThat(refund.getStatus().isOpen()).isFalse();
 		assertThat(refund.getCompletedAt()).isNull();
 		assertThat(payment.getRefundedAmount()).isZero();
@@ -110,12 +111,51 @@ class RefundProcessingTest {
 	@Test
 	void aCancelledPaymentHoldingMoneyIsRefundedOnceAllIsGivenBack() {
 		Payment payment = paid(100_000, 100_000);
-		// Decision G6 (BE #187) cancels the Payment and leaves the money in it until the Refund is done.
-		ReflectionTestUtils.setField(payment, "settlementStatus", SettlementStatus.CANCELLED);
+		// Decision G6 cancels the Payment and leaves the money in it until the Refund is done.
+		assertThat(payment.cancelForOrder(NOW)).isTrue();
 
 		processing(payment, 100_000).complete(payment, null, EVIDENCE, LATER);
 
 		assertThat(payment.getSettlementStatus()).isEqualTo(SettlementStatus.REFUNDED);
+	}
+
+	@Test
+	void aCancelledPaymentThatKeepsPartOfTheMoneyStaysCancelled() {
+		Payment payment = paid(100_000, 100_000);
+		payment.cancelForOrder(NOW);
+
+		processing(payment, 60_000).complete(payment, null, EVIDENCE, LATER);
+
+		// Decision BK8: not PARTIALLY_REFUNDED, so it does not come back to the review queue; the 40 000 kept shows.
+		assertThat(payment.getSettlementStatus()).isEqualTo(SettlementStatus.CANCELLED);
+		assertThat(payment.getPaidAmount() - payment.getRefundedAmount()).isEqualTo(40_000);
+	}
+
+	@Test
+	void cancellingTwiceChangesNothing() {
+		Payment payment = paid(100_000, 100_000);
+		payment.cancelForOrder(NOW);
+
+		assertThat(payment.cancelForOrder(LATER)).isFalse();
+		assertThat(payment.getUpdatedAt()).isEqualTo(NOW);
+	}
+
+	@Test
+	void aRefundTheSystemAskedForIsNotRejected() {
+		Refund system = Refund.request(paid(100_000, 100_000), 0, "HYRF0000TEST", 100_000, RefundMethod.CASH,
+				"ORDER_CANCELLED", null, null, NOW);
+
+		assertTransition(() -> system.reject(LATER));
+		assertThat(system.getStatus()).isEqualTo(RefundStatus.REQUESTED);
+	}
+
+	@Test
+	void aRefundStaffAskedForIsRejected() {
+		Refund staff = in(paid(100_000, 100_000), RefundStatus.REQUESTED);
+
+		staff.reject(LATER);
+
+		assertThat(staff.getStatus()).isEqualTo(RefundStatus.CANCELLED);
 	}
 
 	@ParameterizedTest
@@ -134,7 +174,7 @@ class RefundProcessingTest {
 		Refund refund = in(payment, status);
 
 		assertTransition(() -> refund.complete(payment, null, EVIDENCE, LATER));
-		assertTransition(() -> refund.fail(LATER));
+		assertTransition(() -> refund.fail("Thôi", LATER));
 		assertThat(refund.getStatus()).isEqualTo(status);
 		assertThat(payment.getRefundedAmount()).isZero();
 	}

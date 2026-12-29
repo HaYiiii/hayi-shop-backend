@@ -28,6 +28,7 @@ import vn.hayi.shop.payment.domain.PaymentHoldRepository;
 import vn.hayi.shop.payment.domain.PaymentTransactionRepository;
 import vn.hayi.shop.payment.domain.Refund;
 import vn.hayi.shop.payment.domain.RefundRepository;
+import vn.hayi.shop.payment.domain.RefundStatus;
 import vn.hayi.shop.payment.domain.ReviewLabel;
 import vn.hayi.shop.payment.domain.TransactionStatus;
 import vn.hayi.shop.platform.persistence.UuidBinary;
@@ -41,6 +42,9 @@ import vn.hayi.shop.storage.api.StoredObjects;
  */
 @Service
 class PaymentReviewService implements PaymentReviews {
+
+	/** Neither cancelled nor refunded: money is still collected, so the collection labels apply (BH1, BK10). */
+	private static final String OPEN_FOR_COLLECTION = "p.settlement_status NOT IN ('CANCELLED', 'REFUNDED')";
 
 	/** The SQL of each label; the queue shows a Payment when one holds. Must match {@link ReviewLabel#of}. */
 	private static final Map<ReviewLabel, String> LABEL_SQL = new LinkedHashMap<>();
@@ -58,15 +62,22 @@ class PaymentReviewService implements PaymentReviews {
 				+ " AND t.status = 'SUCCEEDED'))");
 		LABEL_SQL.put(ReviewLabel.STAFF_HOLD, "EXISTS (SELECT 1 FROM pay_payment_hold h WHERE h.payment_id = p.id"
 				+ " AND h.released_at IS NULL AND h.held_until > :now)");
+		// a cancelled or refunded Payment collects nothing more: only its refund labels hold (Decision BK10)
+		LABEL_SQL.replaceAll((label, sql) -> "(" + OPEN_FOR_COLLECTION + " AND " + sql + ")");
+		LABEL_SQL.put(ReviewLabel.REFUND_REQUESTED, "EXISTS (SELECT 1 FROM pay_refund r WHERE r.payment_id = p.id"
+				+ " AND r.status = 'REQUESTED' AND r.requested_by_user_id IS NULL)");
+		LABEL_SQL.put(ReviewLabel.REFUND_APPROVAL_REQUIRED, "EXISTS (SELECT 1 FROM pay_refund r"
+				+ " WHERE r.payment_id = p.id AND r.status = 'REQUESTED' AND r.requested_by_user_id IS NOT NULL)");
+		LABEL_SQL.put(ReviewLabel.REFUND_PROCESSING, "EXISTS (SELECT 1 FROM pay_refund r WHERE r.payment_id = p.id"
+				+ " AND r.status IN ('APPROVED', 'PROCESSING'))");
 	}
 
-	/** Out of the queue until S8 brings the refund labels (Decision BH1). */
-	private static final String IN_SCOPE = "p.branch_id = :branchId AND p.settlement_status NOT IN ('CANCELLED', 'REFUNDED')";
+	private static final String IN_SCOPE = "p.branch_id = :branchId";
 
 	/**
 	 * Where the queue finds the Payments that can carry a label, each read through its own key (BE #175), so it does
-	 * not scan the Branch's settled history. Every label must be reachable from one source: a new label (the refund
-	 * labels of S8, BE #188) adds its source here. The labels are then checked on these candidates only.
+	 * not scan the Branch's settled history. Every label must be reachable from one source: a new label adds its
+	 * source here. The labels are then checked on these candidates only.
 	 */
 	private static final List<String> CANDIDATE_SOURCES = List.of(
 			// PARTIALLY_PAID, REVIEW_REQUIRED, OVERPAYMENT, PAYMENT_EXPIRING, UNDERPAYMENT (review_open, ERD 09)
@@ -74,7 +85,9 @@ class PaymentReviewService implements PaymentReviews {
 			// PENDING_VERIFICATION
 			"SELECT t.payment_id FROM pay_payment_transaction t WHERE t.status = 'CUSTOMER_REPORTED'",
 			// STAFF_HOLD
-			"SELECT h.payment_id FROM pay_payment_hold h WHERE h.released_at IS NULL AND h.held_until > :now");
+			"SELECT h.payment_id FROM pay_payment_hold h WHERE h.released_at IS NULL AND h.held_until > :now",
+			// REFUND_REQUESTED, REFUND_APPROVAL_REQUIRED, REFUND_PROCESSING (ix_pay_refund__open, ERD 09, BE #188)
+			"SELECT r.payment_id FROM pay_refund r WHERE r.status IN ('REQUESTED', 'APPROVED', 'PROCESSING')");
 
 	private static final String CANDIDATES = "JOIN (" + String.join(" UNION ", CANDIDATE_SOURCES)
 			+ ") candidate ON candidate.id = p.id";
@@ -134,7 +147,13 @@ class PaymentReviewService implements PaymentReviews {
 				  EXISTS (SELECT 1 FROM pay_payment_transaction t WHERE t.payment_id = p.id
 				    AND t.status = 'SUCCEEDED') AS has_verified,
 				  EXISTS (SELECT 1 FROM pay_payment_hold h WHERE h.payment_id = p.id AND h.released_at IS NULL
-				    AND h.held_until > :now) AS has_hold
+				    AND h.held_until > :now) AS has_hold,
+				  EXISTS (SELECT 1 FROM pay_refund r WHERE r.payment_id = p.id AND r.status = 'REQUESTED'
+				    AND r.requested_by_user_id IS NULL) AS has_system_refund,
+				  EXISTS (SELECT 1 FROM pay_refund r WHERE r.payment_id = p.id AND r.status = 'REQUESTED'
+				    AND r.requested_by_user_id IS NOT NULL) AS has_staff_refund,
+				  EXISTS (SELECT 1 FROM pay_refund r WHERE r.payment_id = p.id
+				    AND r.status IN ('APPROVED', 'PROCESSING')) AS has_refund_in_progress
 				FROM pay_payment p %s
 				WHERE %s
 				ORDER BY p.payment_due_at IS NULL, p.payment_due_at, p.created_at, p.id
@@ -157,14 +176,18 @@ class PaymentReviewService implements PaymentReviews {
 		List<PaymentTransaction> attempts = this.transactions.findByPaymentIdOrderByCreatedAtAscIdAsc(paymentId);
 		List<PaymentHold> active = this.holds
 			.findByPaymentIdAndReleasedAtIsNullAndHeldUntilAfterOrderByCreatedAtAscIdAsc(paymentId, now);
+		List<Refund> refunds = this.refunds.findByPaymentIdOrderByCreatedAtAscIdAsc(paymentId);
+		ReviewLabel.OpenRefunds openRefunds = new ReviewLabel.OpenRefunds(
+				refunds.stream().anyMatch(r -> r.getStatus() == RefundStatus.REQUESTED && r.isSystemRequested()),
+				refunds.stream().anyMatch(r -> r.getStatus() == RefundStatus.REQUESTED && !r.isSystemRequested()),
+				refunds.stream()
+					.anyMatch(r -> r.getStatus() == RefundStatus.APPROVED || r.getStatus() == RefundStatus.PROCESSING));
 		ReviewLabel.Facts facts = new ReviewLabel.Facts(payment.getSettlementStatus().name(),
 				payment.getWorkflowState(), payment.getPayableAmount(), payment.getRequiredPrepaymentAmount(),
 				payment.getPaidAmount() - payment.getRefundedAmount(), payment.getPaymentDueAt(),
 				attempts.stream().anyMatch(t -> t.getStatus() == TransactionStatus.CUSTOMER_REPORTED),
 				attempts.stream().anyMatch(t -> t.getStatus() == TransactionStatus.SUCCEEDED),
-				!active.isEmpty());
-		boolean outOfQueue = "CANCELLED".equals(facts.settlementStatus()) || "REFUNDED".equals(facts.settlementStatus());
-		List<Refund> refunds = this.refunds.findByPaymentIdOrderByCreatedAtAscIdAsc(paymentId);
+				!active.isEmpty(), openRefunds);
 		long open = refunds.stream().filter(r -> r.getStatus().isOpen()).mapToLong(Refund::getAmount).sum();
 		return new StaffPayment(payment.getId(), payment.getOrderId(), payment.getBranchId(),
 				payment.getPaymentMethod().name(), payment.getPrepaymentRequirement(), payment.getPayableAmount(),
@@ -172,7 +195,7 @@ class PaymentReviewService implements PaymentReviews {
 				facts.verifiedNetPaid(), payment.getOutstandingAmount(), payment.refundableAmount(open),
 				facts.settlementStatus(),
 				payment.getWorkflowState(), payment.getPaymentDueAt(),
-				outOfQueue ? List.of() : names(ReviewLabel.of(facts, now, this.expiringWindow)),
+				names(ReviewLabel.of(facts, now, this.expiringWindow)),
 				attempts.stream()
 					.map(t -> new StaffTransaction(t.getId(), t.getTransactionCode(), t.getMethod().name(),
 							t.getAmount(), t.getStatus().name(), t.getCustomerReportedAt(), t.getVerifiedAt(),
@@ -187,7 +210,8 @@ class PaymentReviewService implements PaymentReviews {
 					.map(r -> new StaffRefund(r.getId(), r.getRefundCode(), r.getAmount(), r.getStatus().name(),
 							r.getMethod().name(), r.getReasonCode(), r.getReasonText(), r.getProviderReference(),
 							r.getRequestedByUserId(), r.getApprovedByUserId(), r.getCreatedAt(), r.getApprovedAt(),
-							r.getCompletedAt()))
+							r.getProcessingStartedAt(), r.getCompletedAt(), r.getFailReason(),
+							r.getEvidenceObjectId() != null))
 					.toList(),
 				payment.getVersion());
 	}
@@ -207,6 +231,24 @@ class PaymentReviewService implements PaymentReviews {
 			.map(link -> new EvidenceLink(link.url(), link.expiresAt()))
 			.orElseThrow(() -> new DomainException(PaymentErrorCode.PAYMENT_EVIDENCE_NOT_FOUND,
 					"The evidence of transaction " + transactionId + " is no longer usable"));
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public EvidenceLink refundEvidence(UUID branchId, UUID paymentId, UUID refundId) {
+		atBranch(branchId, paymentId);
+		Refund refund = this.refunds.findByIdAndPaymentId(refundId, paymentId)
+			.orElseThrow(() -> new DomainException(PaymentErrorCode.REFUND_NOT_FOUND,
+					"No Refund " + refundId + " on Payment " + paymentId));
+		// Only complete() links evidence (BK7); BH8's code covers "none" and "no longer usable" alike.
+		if (refund.getEvidenceObjectId() == null) {
+			throw new DomainException(PaymentErrorCode.PAYMENT_EVIDENCE_NOT_FOUND,
+					"Refund " + refundId + " has no evidence");
+		}
+		return this.storedObjects.downloadLink(refund.getEvidenceObjectId())
+			.map(link -> new EvidenceLink(link.url(), link.expiresAt()))
+			.orElseThrow(() -> new DomainException(PaymentErrorCode.PAYMENT_EVIDENCE_NOT_FOUND,
+					"The evidence of Refund " + refundId + " is no longer usable"));
 	}
 
 	private Payment atBranch(UUID branchId, UUID paymentId) {
@@ -255,7 +297,9 @@ class PaymentReviewService implements PaymentReviews {
 				new ReviewLabel.Facts(rs.getString("settlement_status"), rs.getString("workflow_state"),
 						rs.getLong("payable_amount"), rs.getLong("required_prepayment_amount"),
 						rs.getLong("verified_net_paid_amount"), instant(rs, "payment_due_at"),
-						rs.getBoolean("has_reported"), rs.getBoolean("has_verified"), rs.getBoolean("has_hold")));
+						rs.getBoolean("has_reported"), rs.getBoolean("has_verified"), rs.getBoolean("has_hold"),
+						new ReviewLabel.OpenRefunds(rs.getBoolean("has_system_refund"),
+								rs.getBoolean("has_staff_refund"), rs.getBoolean("has_refund_in_progress"))));
 	}
 
 	private static Instant instant(ResultSet rs, String column) throws SQLException {

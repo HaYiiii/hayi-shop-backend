@@ -2729,7 +2729,7 @@ paths:
       summary: Cancel many Orders
       description: |
         Bulk `cancel` (`ORDER_CANCEL`; after `PREPARING` each Order also needs `ORDER_CANCEL_PRIVILEGED` and a `reason`,
-        as the single command); as `bulk/confirm`. An Order holding verified money fails with `ORDER_CANCEL_REFUND_REQUIRED` (Decision BI13). Requires `X-CSRF-Token`.
+        as the single command); as `bulk/confirm`. An Order holding verified money is cancelled with a system Refund `REQUESTED`, as the single command (Decision G6). Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyRequired'
@@ -2966,7 +2966,7 @@ paths:
         (missing → `422 CANCEL_REASON_REQUIRED`). Once `PREPARING` or `READY` it is exceptional: `ORDER_CANCEL_PRIVILEGED`
         (missing → `403 PERMISSION_DENIED`) and a `reason` (missing → `422 CANCEL_REASON_REQUIRED`). Same consequences as
         T5: the slot is released, a Payment with nothing collected becomes `CANCELLED`, `OrderCancelled` is published.
-        Audited. `COMPLETED` / `CANCELLED` → `409 ORDER_INVALID_TRANSITION`; an Order whose Payment holds verified money → `409 ORDER_CANCEL_REFUND_REQUIRED` until S8 Refunds (Decision BI13). Requires `X-CSRF-Token`.
+        Audited. `COMPLETED` / `CANCELLED` → `409 ORDER_INVALID_TRANSITION`; when its Payment holds verified money, the Payment becomes `CANCELLED` and the system requests a Refund of all of it (`REQUESTED`, `reasonCode = ORDER_CANCELLED`) in the same transaction, for Staff to adjust and approve (Decision G6, BK5). Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IfMatchOptional'
@@ -2995,7 +2995,7 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`ORDER_INVALID_TRANSITION` with `currentStatus`, `ORDER_CANCEL_REFUND_REQUIRED`, `CONCURRENT_MODIFICATION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`ORDER_INVALID_TRANSITION` with `currentStatus`, `CONCURRENT_MODIFICATION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -3294,9 +3294,12 @@ paths:
         Payment, not a Payment state: `PENDING_VERIFICATION` (a `CUSTOMER_REPORTED` transaction), `PARTIALLY_PAID`
         (settlement status), `REVIEW_REQUIRED` (workflow state), `PAYMENT_EXPIRING` (due within
         `hayi.payment.review.expiring-window`, default 5 minutes, with the deposit still missing), `OVERPAYMENT` (verified net paid above payable), `UNDERPAYMENT` (a verified transfer
-        and the deposit still short), `STAFF_HOLD` (an active hold, Decision BJ); refund labels come with S8; cancelled or
-        refunded Payments are not listed. Only Payments with a label (or `label`), by `paymentDueAt` (none last), then
-        creation. Offset paged (README §5).
+        and the deposit still short), `STAFF_HOLD` (an active hold, Decision BJ), `REFUND_REQUESTED` (a `REQUESTED`
+        Refund the system made, G6), `REFUND_APPROVAL_REQUIRED` (a `REQUESTED` Refund Staff made, waiting for
+        `REFUND_APPROVE`), `REFUND_PROCESSING` (an `APPROVED` or `PROCESSING` Refund) (Decision BK3). A cancelled or
+        refunded Payment is listed only while it has an open Refund, and then with its refund labels only (BK10).
+        Only Payments with a label (or `label`), by `paymentDueAt` (none last), then creation. Offset paged
+        (README §5).
         `reportedTransactions[].evidenceUsedElsewhere`: the same evidence is linked to another Payment's transaction.
       parameters:
         - name: label
@@ -3618,7 +3621,9 @@ paths:
             schema: { $ref: '#/components/schemas/RequestRefundRequest' }
       responses:
         '201':
-          description: The new Refund and the Payment with it.
+          description: The new Refund and the Payment with it; the `ETag` is the Payment version (BE #203).
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefundRequested' }
@@ -3653,16 +3658,18 @@ paths:
     patch:
       tags: [Refunds]
       operationId: adjustRefund
-      summary: Staff change the amount of a Refund still asked for
+      summary: Staff change the amount or the method of a Refund still asked for
       description: |
         `REFUND_APPROVE` at the Branch **with a fresh step-up** (API 01-security §7.3: the permission is **S**, missing →
-        `403 STEP_UP_REQUIRED`; API 05 §3.4, Decision G6). Only a `REQUESTED` Refund → else
-        `409 REFUND_INVALID_TRANSITION`. The new `amount` must fit the refundable amount besides the Refund's own share
+        `403 STEP_UP_REQUIRED`; API 05 §3.4, Decisions G6, BK9). Only a `REQUESTED` Refund → else
+        `409 REFUND_INVALID_TRANSITION`. Changes `amount`, `method` or both (at least one → else `400` `amount`
+        `REQUIRED`). The new `amount` must fit the refundable amount besides the Refund's own share
         (`verifiedNetPaidAmount` − the other open refunds) → else `422 REFUND_AMOUNT_EXCEEDS_REFUNDABLE`, e.g. to keep
         part of the money of a cancelled Order. `adjustReason` is required (1–500 after trimming) → else `400`.
-        Audited (`REFUND_ADJUST`, old and new amount); signals `payment.changed`. Requires `X-CSRF-Token`;
-        `Idempotency-Key` optional.
+        Audited (`REFUND_ADJUST`, old and new `amount` / `method`); signals `payment.changed`. Requires `X-CSRF-Token`;
+        `Idempotency-Key` optional; `If-Match` optional on the Payment version (BE #205).
       parameters:
+        - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyOptional'
       requestBody:
@@ -3672,7 +3679,9 @@ paths:
             schema: { $ref: '#/components/schemas/AdjustRefundRequest' }
       responses:
         '200':
-          description: The Refund and the Payment after the change.
+          description: The Refund and the Payment after the change; the `ETag` is the Payment version (BE #205).
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefundResult' }
@@ -3685,10 +3694,11 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`REFUND_INVALID_TRANSITION`, `CONCURRENT_MODIFICATION` (no `If-Match`, Decision O5), `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
         '422':
           description: '`REFUND_AMOUNT_EXCEEDS_REFUNDABLE` with `refundableAmount` and `requestedAmount` (BE #200)'
           content:
@@ -3708,13 +3718,17 @@ paths:
         `403 STEP_UP_REQUIRED`. `REQUESTED` → `APPROVED` with who and when; any other status →
         `409 REFUND_INVALID_TRANSITION`. The requester may approve their own Refund (Decision G7), still with step-up;
         the audit then says `selfApproved: true`. Nothing is paid back yet. Audited (`REFUND_APPROVE`); signals
-        `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional.
+        `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional. Send `If-Match` with the Payment
+        version the approver saw (BE #205): an adjust since then → `412 VERSION_CONFLICT`, nothing approved.
       parameters:
+        - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyOptional'
       responses:
         '200':
-          description: The Refund and the Payment after the change.
+          description: The Refund and the Payment after the change; the `ETag` is the Payment version (BE #205).
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefundResult' }
@@ -3730,10 +3744,11 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`REFUND_INVALID_TRANSITION`, `CONCURRENT_MODIFICATION` (no `If-Match`, Decision O5), `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
   /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/reject:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3746,10 +3761,12 @@ paths:
       description: |
         `REFUND_APPROVE` at the Branch **with a fresh step-up** (API 01-security §7.3, missing →
         `403 STEP_UP_REQUIRED`; API 05 §3.4). `REQUESTED` → `CANCELLED`; its amount is refundable again. Any
-        other status → `409 REFUND_INVALID_TRANSITION`. `reason` is required (1–500 after trimming) → else `400`.
+        other status → `409 REFUND_INVALID_TRANSITION`; so is a Refund the system requested when the Order was
+        cancelled (`reasonCode = ORDER_CANCELLED`, Decision BK5): adjust its amount instead. `reason` is required (1–500 after trimming) → else `400`.
         Audited (`REFUND_REJECT`, with the reason); signals `payment.changed`. Requires `X-CSRF-Token`;
-        `Idempotency-Key` optional.
+        `Idempotency-Key` optional; `If-Match` optional on the Payment version (BE #205).
       parameters:
+        - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyOptional'
       requestBody:
@@ -3759,7 +3776,9 @@ paths:
             schema: { $ref: '#/components/schemas/RejectRefundRequest' }
       responses:
         '200':
-          description: The Refund and the Payment after the change.
+          description: The Refund and the Payment after the change; the `ETag` is the Payment version (BE #205).
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefundResult' }
@@ -3772,10 +3791,11 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`REFUND_INVALID_TRANSITION`, `CONCURRENT_MODIFICATION` (no `If-Match`, Decision O5), `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
   /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/start-processing:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3788,13 +3808,17 @@ paths:
       description: |
         `REFUND_PROCESS` at the Branch (API 05 §3.4, Decision BK7). `APPROVED` → `PROCESSING`; any other status →
         `409 REFUND_INVALID_TRANSITION`. The amount stays promised (open). Audited (`REFUND_START_PROCESSING`);
-        the Payment `version` moves; signals `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional.
+        the Payment `version` moves; signals `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional;
+        `If-Match` optional on the Payment version (BE #205).
       parameters:
+        - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyOptional'
       responses:
         '200':
-          description: The Refund and the Payment after the change.
+          description: The Refund and the Payment after the change; the `ETag` is the Payment version (BE #205).
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefundResult' }
@@ -3806,10 +3830,11 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`REFUND_INVALID_TRANSITION`, `CONCURRENT_MODIFICATION` (no `If-Match`, Decision O5), `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
   /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/complete:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3828,8 +3853,9 @@ paths:
         `evidenceObjectId` `NOT_USABLE`. `providerReference` (≤ 128, trimmed) is required for
         `MANUAL_BANK_TRANSFER` (`REQUIRED`), optional for `CASH`. Audited (`REFUND_COMPLETE`); writes
         `RefundCompleted`; the Payment `version` moves; signals `payment.changed`. Requires `X-CSRF-Token` and
-        `Idempotency-Key`.
+        `Idempotency-Key`; `If-Match` optional on the Payment version (BE #205).
       parameters:
+        - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyRequired'
       requestBody:
@@ -3839,7 +3865,9 @@ paths:
             schema: { $ref: '#/components/schemas/CompleteRefundRequest' }
       responses:
         '200':
-          description: The Refund and the Payment after the change.
+          description: The Refund and the Payment after the change; the `ETag` is the Payment version (BE #205).
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefundResult' }
@@ -3852,10 +3880,11 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`REFUND_INVALID_TRANSITION`, `CONCURRENT_MODIFICATION` (no `If-Match`, Decision O5), `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
   /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/fail:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3869,8 +3898,10 @@ paths:
         `REFUND_PROCESS` at the Branch (API 05 §3.4, Decision BK7). `PROCESSING` → `FAILED`, final; its amount is
         refundable again (a new Refund may be requested). Any other status → `409 REFUND_INVALID_TRANSITION`.
         `reason` is required (1–500 after trimming) → else `400`. Audited (`REFUND_FAIL`, with the reason); the
-        Payment `version` moves; signals `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional.
+        Payment `version` moves; signals `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional;
+        `If-Match` optional on the Payment version (BE #205).
       parameters:
+        - $ref: '#/components/parameters/IfMatchOptional'
         - $ref: '#/components/parameters/CsrfHeader'
         - $ref: '#/components/parameters/IdempotencyKeyOptional'
       requestBody:
@@ -3880,7 +3911,9 @@ paths:
             schema: { $ref: '#/components/schemas/FailRefundRequest' }
       responses:
         '200':
-          description: The Refund and the Payment after the change.
+          description: The Refund and the Payment after the change; the `ETag` is the Payment version (BE #205).
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefundResult' }
@@ -3893,7 +3926,36 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
-          description: '`REFUND_INVALID_TRANSITION`, `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          description: '`REFUND_INVALID_TRANSITION`, `CONCURRENT_MODIFICATION` (no `If-Match`, Decision O5), `IDEMPOTENCY_KEY_REUSED` or `IDEMPOTENCY_IN_PROGRESS`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+  /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/evidence:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/PaymentIdPath'
+      - $ref: '#/components/parameters/RefundIdPath'
+    get:
+      tags: [Refunds]
+      operationId: getRefundEvidence
+      summary: A short-lived link to the evidence of a completed Refund
+      description: |
+        `PAYMENT_VIEW` at the Branch (API 05 §3.4, Decision BH8, BE #203). A signed `GET` of the private
+        `REFUND_EVIDENCE` object linked when the Refund was completed (BK7), valid 5 minutes; ask again for a new one.
+        Payment of another Branch or unknown → `404 PAYMENT_NOT_FOUND`; Refund not of this Payment →
+        `404 REFUND_NOT_FOUND`; no evidence (not `COMPLETED`), or it is no longer usable →
+        `404 PAYMENT_EVIDENCE_NOT_FOUND`. `Cache-Control: no-store`.
+      responses:
+        '200':
+          description: The link.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DownloadLink' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`PAYMENT_NOT_FOUND`, `REFUND_NOT_FOUND` or `PAYMENT_EVIDENCE_NOT_FOUND`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -4154,8 +4216,8 @@ components:
     PaymentReviewLabel:
       type: string
       enum: [PENDING_VERIFICATION, PARTIALLY_PAID, REVIEW_REQUIRED, PAYMENT_EXPIRING, OVERPAYMENT, UNDERPAYMENT,
-        STAFF_HOLD]
-      description: Staff Ops §16.6; refund labels come with S8.
+        STAFF_HOLD, REFUND_REQUESTED, REFUND_APPROVAL_REQUIRED, REFUND_PROCESSING]
+      description: Staff Ops §16.6, Decision BH, BK3.
     PaymentReviewItem:
       type: object
       required: [paymentId, orderId, orderCode, labels, method, requiredPrepaymentAmount, verifiedNetPaidAmount,
@@ -4329,10 +4391,16 @@ components:
         payment: { $ref: '#/components/schemas/BranchPayment' }
     AdjustRefundRequest:
       type: object
-      required: [amount, adjustReason]
+      required: [adjustReason]
+      description: At least one of `amount` and `method` (Decision BK9); neither → `400` `amount` `REQUIRED`.
       properties:
-        amount: { type: integer, format: int64, minimum: 1, description: 'VND; ≤ verifiedNetPaidAmount − the other open refunds.' }
-        adjustReason: { type: string, minLength: 1, maxLength: 500, description: Why the amount changes; trimmed. }
+        amount: { type: [integer, 'null'], format: int64, minimum: 1, description: 'VND; ≤ verifiedNetPaidAmount − the other open refunds. Omitted / null → unchanged.' }
+        method:
+          oneOf:
+            - $ref: '#/components/schemas/RefundMethod'
+            - type: 'null'
+          description: How the money goes back (BK2). Omitted / null → unchanged.
+        adjustReason: { type: string, minLength: 1, maxLength: 500, description: Why the Refund changes; trimmed. }
     RejectRefundRequest:
       type: object
       required: [reason]
@@ -4359,7 +4427,8 @@ components:
       type: object
       description: A Refund as Staff see it (API 05 §3.4, ERD 09 `pay_refund`).
       required: [refundId, refundCode, amount, status, method, reasonCode, reasonText, providerReference,
-        requestedByUserId, approvedByUserId, createdAt, approvedAt, completedAt]
+        requestedByUserId, approvedByUserId, createdAt, approvedAt, processingStartedAt, completedAt, failReason,
+        hasEvidence]
       properties:
         refundId: { type: string, format: uuid }
         refundCode: { type: string }
@@ -4373,7 +4442,10 @@ components:
         approvedByUserId: { type: [string, 'null'], format: uuid }
         createdAt: { type: string, format: date-time }
         approvedAt: { type: [string, 'null'], format: date-time }
+        processingStartedAt: { type: [string, 'null'], format: date-time, description: 'When start-processing ran (BK7, BE #203).' }
         completedAt: { type: [string, 'null'], format: date-time }
+        failReason: { type: [string, 'null'], description: 'Why paying back failed; only when `FAILED` (BE #203).' }
+        hasEvidence: { type: boolean, description: 'Evidence is linked (a `COMPLETED` Refund); open it with `getRefundEvidence` (BE #203).' }
     DownloadLink:
       type: object
       description: API 06 §2.

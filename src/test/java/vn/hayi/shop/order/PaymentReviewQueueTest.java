@@ -108,6 +108,58 @@ class PaymentReviewQueueTest extends CustomerOrderTestSupport {
 	}
 
 	@Test
+	void openRefundsKeepCancelledAndRefundedPaymentsListedUntilTheyComplete() throws Exception {
+		String cancelled = placeOrder(this.customer, this.branch, 1);
+		set(cancelled, "settlement_status = 'CANCELLED', workflow_state = 'REVIEW_REQUIRED', paid_amount = 30000");
+		UUID systemRefund = refund(cancelled, "REQUESTED", null);
+		String asked = placeOrder(this.customer, this.branch, 1);
+		set(asked, "settlement_status = 'PAID', paid_amount = payable_amount");
+		refund(asked, "REQUESTED", UuidV7.generate());
+		String refunded = placeOrder(this.customer, this.branch, 1);
+		set(refunded, "settlement_status = 'REFUNDED', paid_amount = 30000, refunded_amount = 30000");
+		refund(refunded, "PROCESSING", UuidV7.generate());
+		String approved = placeOrder(this.customer, this.branch, 1);
+		set(approved, "settlement_status = 'PAID', paid_amount = payable_amount");
+		refund(approved, "APPROVED", UuidV7.generate());
+		String settled = placeOrder(this.customer, this.branch, 1);
+		set(settled, "settlement_status = 'CANCELLED', paid_amount = 30000, refunded_amount = 10000");
+		refund(settled, "COMPLETED", null);
+		refund(settled, "FAILED", UuidV7.generate());
+
+		String body = queue(null, 0, 50).getContentAsString();
+
+		assertThat(JsonPath.<List<String>>read(body, "$.items[*].orderId")).containsExactly(cancelled, asked, refunded,
+				approved);
+		assertThat(JsonPath.<List<String>>read(body, "$.items[0].labels")).as("no collection label (BK10)")
+			.containsExactly("REFUND_REQUESTED");
+		assertThat(JsonPath.<List<String>>read(body, "$.items[1].labels")).containsExactly("REFUND_APPROVAL_REQUIRED");
+		assertThat(JsonPath.<List<String>>read(body, "$.items[2].labels")).containsExactly("REFUND_PROCESSING");
+		assertThat(JsonPath.<List<String>>read(body, "$.items[3].labels")).containsExactly("REFUND_PROCESSING");
+		assertThat(JsonPath.<List<String>>read(queue("REFUND_REQUESTED", 0, 50).getContentAsString(),
+				"$.items[*].orderId")).containsExactly(cancelled);
+		assertThat(JsonPath.<List<String>>read(queue("REFUND_APPROVAL_REQUIRED", 0, 50).getContentAsString(),
+				"$.items[*].orderId")).containsExactly(asked);
+		assertThat(JsonPath.<List<String>>read(queue("REFUND_PROCESSING", 0, 50).getContentAsString(),
+				"$.items[*].orderId")).containsExactly(refunded, approved);
+		assertThat(JsonPath.<List<String>>read(queue("REVIEW_REQUIRED", 0, 50).getContentAsString(), "$.items"))
+			.as("a cancelled Payment is not back for collection").isEmpty();
+		String view = perform(this.manager, get(paymentPath(this.branch, paymentOf(cancelled)))).getContentAsString();
+		assertThat(JsonPath.<List<String>>read(view, "$.labels")).containsExactly("REFUND_REQUESTED");
+
+		this.jdbc.sql("UPDATE pay_refund SET status = 'COMPLETED', completed_at = NOW(6) WHERE id = ?")
+			.param(UuidBinary.toBytes(systemRefund))
+			.update();
+		set(cancelled, "settlement_status = 'REFUNDED', refunded_amount = 30000");
+
+		String after = queue(null, 0, 50).getContentAsString();
+		assertThat(JsonPath.<List<String>>read(after, "$.items[*].orderId")).containsExactly(asked, refunded, approved);
+		assertThat(JsonPath.<Integer>read(after, "$.page.totalItems")).isEqualTo(3);
+		String settledView = perform(this.manager, get(paymentPath(this.branch, paymentOf(cancelled))))
+			.getContentAsString();
+		assertThat(JsonPath.<List<String>>read(settledView, "$.labels")).isEmpty();
+	}
+
+	@Test
 	void aPageCostsTheSameQueriesWhateverItsSize() throws Exception {
 		for (int i = 0; i < 4; i++) {
 			String orderId = placeOrder(this.customer, this.branch, 1);
@@ -277,6 +329,14 @@ class PaymentReviewQueueTest extends CustomerOrderTestSupport {
 				  'PARTIAL_PREPAYMENT_REQUIRED', 50000, 20000, 'CANCELLED', 'REVIEW_REQUIRED', NOW(6), NOW(6)
 				FROM n
 				""").param(UuidBinary.toBytes(this.branch)).update();
+		// and each of them carries a Refund long completed (BE #188): closed refunds are history too
+		this.jdbc.sql("""
+				INSERT INTO pay_refund (id, payment_id, refund_code, amount, status, method, reason_code,
+				  completed_at, created_at, updated_at)
+				SELECT UUID_TO_BIN(UUID()), p.id, CONCAT('HYRF', LEFT(REPLACE(UUID(), '-', ''), 20)), 10000, 'COMPLETED',
+				  'CASH', 'ORDER_CANCELLED', NOW(6), NOW(6), NOW(6)
+				FROM pay_payment p WHERE p.branch_id = ? AND p.settlement_status = 'CANCELLED'
+				""").param(UuidBinary.toBytes(this.branch)).update();
 		UUID review = payment(UuidV7.generate(), "UNPAID", "REVIEW_REQUIRED");
 
 		long[] rowsRead = new long[1];
@@ -288,7 +348,8 @@ class PaymentReviewQueueTest extends CustomerOrderTestSupport {
 		});
 
 		assertThat(page.items()).extracting(PaymentReviews.ReviewItem::paymentId).containsExactly(review);
-		assertThat(rowsRead[0]).as("rows read for 4001 Payments of the Branch: 3000 settled, 1000 cancelled unpaid QR")
+		assertThat(rowsRead[0])
+			.as("rows read for 4001 Payments of the Branch: 3000 settled, 1000 cancelled unpaid QR with a completed Refund")
 			.isLessThan(1000);
 	}
 
@@ -376,6 +437,22 @@ class PaymentReviewQueueTest extends CustomerOrderTestSupport {
 				""").params(UuidBinary.toBytes(id), "HYPAY" + id.toString().substring(28).toUpperCase(), status,
 				(evidence != null) ? UuidBinary.toBytes(evidence) : null,
 				"CUSTOMER_REPORTED".equals(status) ? now : null, now.plus(Duration.ofMinutes(30)), now, now, orderId)
+			.update();
+		return id;
+	}
+
+	/** A Refund of 10 000 ₫ of the Order's Payment; {@code requestedBy} {@code null} is {@code SYSTEM} (G6). */
+	private UUID refund(String orderId, String status, UUID requestedBy) {
+		UUID id = UuidV7.generate();
+		Instant now = Instant.now();
+		this.jdbc.sql("""
+				INSERT INTO pay_refund (id, payment_id, refund_code, amount, status, method, reason_code,
+				  requested_by_user_id, created_at, updated_at)
+				SELECT ?, p.id, ?, 10000, ?, 'CASH', ?, ?, ?, ?
+				FROM pay_payment p WHERE p.order_id = UUID_TO_BIN(?)
+				""").params(UuidBinary.toBytes(id), "HYRF" + id.toString().substring(24).toUpperCase(), status,
+				(requestedBy != null) ? "CUSTOMER_REQUEST" : "ORDER_CANCELLED",
+				(requestedBy != null) ? UuidBinary.toBytes(requestedBy) : null, now, now, orderId)
 			.update();
 		return id;
 	}

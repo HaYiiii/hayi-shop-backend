@@ -23,6 +23,7 @@ import vn.hayi.shop.payment.api.PaymentSettlements;
 import vn.hayi.shop.payment.api.PaymentReviews.EvidenceLink;
 import vn.hayi.shop.payment.api.PaymentReviews.ReviewItem;
 import vn.hayi.shop.payment.api.PaymentReviews.StaffPayment;
+import vn.hayi.shop.shared.concurrency.ExpectedVersion;
 
 /**
  * The Payment Review screens of a Branch (API 05 §3.1–§3.2, BE #161): Payment gives the Payments, Order adds what the
@@ -94,6 +95,11 @@ public class BranchPaymentReviews {
 		return this.reviews.evidence(branchId, paymentId, transactionId);
 	}
 
+	/** The evidence of a completed Refund (BE #203); the caller has checked {@code PAYMENT_VIEW}. */
+	public EvidenceLink refundEvidence(UUID branchId, UUID paymentId, UUID refundId) {
+		return this.reviews.refundEvidence(branchId, paymentId, refundId);
+	}
+
 	/** The Payment after a Staff command, and whether its Order may now be confirmed (Payment §9.12, Decision C). */
 	public record Settled(BranchPayment payment, boolean orderEligibleForConfirmation) {
 	}
@@ -153,48 +159,48 @@ public class BranchPaymentReviews {
 	/** API 05 §3.4, Decision G7; the caller has checked {@code REFUND_APPROVE} and step-up. */
 	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public RefundResult approveRefund(UUID branchId, UUID paymentId, UUID refundId,
-			PaymentSettlements.Actor actor) {
-		this.refunds.approve(branchId, paymentId, refundId, actor);
+			ExpectedVersion expected, PaymentSettlements.Actor actor) {
+		this.refunds.approve(branchId, paymentId, refundId, expected, actor);
 		return new RefundResult(refundId, payment(branchId, paymentId));
 	}
 
 	/** API 05 §3.4; the caller has checked {@code REFUND_APPROVE}. */
 	@Transactional(isolation = Isolation.READ_COMMITTED)
-	public RefundResult adjustRefund(UUID branchId, UUID paymentId, UUID refundId, long amount, String reason,
-			PaymentSettlements.Actor actor) {
-		this.refunds.adjust(branchId, paymentId, refundId, amount, reason, actor);
+	public RefundResult adjustRefund(UUID branchId, UUID paymentId, UUID refundId, Long amount, String method,
+			String reason, ExpectedVersion expected, PaymentSettlements.Actor actor) {
+		this.refunds.adjust(branchId, paymentId, refundId, amount, method, reason, expected, actor);
 		return new RefundResult(refundId, payment(branchId, paymentId));
 	}
 
 	/** API 05 §3.4; the caller has checked {@code REFUND_APPROVE}. */
 	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public RefundResult rejectRefund(UUID branchId, UUID paymentId, UUID refundId, String reason,
-			PaymentSettlements.Actor actor) {
-		this.refunds.reject(branchId, paymentId, refundId, reason, actor);
+			ExpectedVersion expected, PaymentSettlements.Actor actor) {
+		this.refunds.reject(branchId, paymentId, refundId, reason, expected, actor);
 		return new RefundResult(refundId, payment(branchId, paymentId));
 	}
 
 	/** API 05 §3.4, Decision BK7; the caller has checked {@code REFUND_PROCESS}. */
 	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public RefundResult startRefundProcessing(UUID branchId, UUID paymentId, UUID refundId,
-			PaymentSettlements.Actor actor) {
-		this.refunds.startProcessing(branchId, paymentId, refundId, actor);
+			ExpectedVersion expected, PaymentSettlements.Actor actor) {
+		this.refunds.startProcessing(branchId, paymentId, refundId, expected, actor);
 		return new RefundResult(refundId, payment(branchId, paymentId));
 	}
 
 	/** API 05 §3.4, Decisions BK6–BK7; the caller has checked {@code REFUND_PROCESS}. */
 	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public RefundResult completeRefund(UUID branchId, UUID paymentId, UUID refundId,
-			PaymentRefunds.Completion input, PaymentSettlements.Actor actor) {
-		this.refunds.complete(branchId, paymentId, refundId, input, actor);
+			PaymentRefunds.Completion input, ExpectedVersion expected, PaymentSettlements.Actor actor) {
+		this.refunds.complete(branchId, paymentId, refundId, input, expected, actor);
 		return new RefundResult(refundId, payment(branchId, paymentId));
 	}
 
 	/** API 05 §3.4, Decision BK7; the caller has checked {@code REFUND_PROCESS}. */
 	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public RefundResult failRefund(UUID branchId, UUID paymentId, UUID refundId, String reason,
-			PaymentSettlements.Actor actor) {
-		this.refunds.fail(branchId, paymentId, refundId, reason, actor);
+			ExpectedVersion expected, PaymentSettlements.Actor actor) {
+		this.refunds.fail(branchId, paymentId, refundId, reason, expected, actor);
 		return new RefundResult(refundId, payment(branchId, paymentId));
 	}
 

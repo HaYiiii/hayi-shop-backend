@@ -77,7 +77,6 @@ public class CancelOrderService {
 		Instant now = this.clock.instant();
 		String from = order.getStatus().name();
 		order.cancelByCustomer(reasonCode, reasonText, userId, now);
-		refuseWhenMoneyHeld(this.payments, orderId);
 		// Lock order: Order row (above), then slot row, then claim row; Create Order takes slot then claim and only
 		// inserts its Order, so the two never wait on each other in a cycle.
 		this.orders.saveAndFlush(order);
@@ -104,7 +103,8 @@ public class CancelOrderService {
 
 	/**
 	 * Payment asked for the Order to be cancelled (Payment §9.8, Decision BJ1–BJ2): Order decides. Only before
-	 * preparation starts, never while the Payment holds verified money (BI13), and only if, decided again under the
+	 * preparation starts, never while the Payment holds verified money (BJ3: such an Order stays for Staff, who may
+	 * cancel it with an automatic Refund, G6), and only if, decided again under the
 	 * Payment lock, the review is still expired without an active hold (BJ3, BJ4); then, as any cancel, the slot is
 	 * released, the Payment cancelled, and {@code OrderCancelled} written, with {@code cancelledBy = JOB}.
 	 */
@@ -150,18 +150,6 @@ public class CancelOrderService {
 			.withOldValue(Map.of("status", from))
 			.withNewValue(Map.of("status", "CANCELLED", "reasonCode", reasonCode)));
 		return JobCancel.CANCELLED;
-	}
-
-	/**
-	 * Decision BI13 (until S8 Refunds, G6): an Order whose Payment holds verified money is not cancelled, on any path.
-	 * Checked after the transition itself is allowed, so a cancel that is refused for its own reason keeps that code.
-	 * @throws DomainException {@code ORDER_CANCEL_REFUND_REQUIRED}
-	 */
-	static void refuseWhenMoneyHeld(PaymentObligations payments, UUID orderId) {
-		if (payments.holdsVerifiedMoney(orderId)) {
-			throw new DomainException(OrderErrorCode.ORDER_CANCEL_REFUND_REQUIRED,
-					"Order " + orderId + " holds verified money; it needs a Refund (S8) before it can be cancelled");
-		}
 	}
 
 	/** The {@code OrderCancelled} outbox payload (AGGREGATE-MAP §5): explicit fields, never the entity. */

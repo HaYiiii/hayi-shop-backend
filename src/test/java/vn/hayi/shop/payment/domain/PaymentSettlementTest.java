@@ -92,11 +92,21 @@ class PaymentSettlementTest {
 	@Test
 	void aCancelledPaymentTakesNoMoney() {
 		Payment payment = qr(50_000);
-		payment.cancelUncollected(NOW);
+		payment.cancelForOrder(NOW);
 
 		assertThatThrownBy(() -> payment.received(10_000, false, NOW)).isInstanceOf(DomainException.class)
 			.extracting(ex -> ((DomainException) ex).code())
 			.isEqualTo(PaymentErrorCode.PAYMENT_TRANSACTION_INVALID_STATE);
+	}
+
+	@Test
+	void cancellingTheOrderOfAFullyRefundedPaymentKeepsItRefunded() {
+		Payment payment = qr(50_000);
+		payment.received(50_000, false, NOW);
+		payment.refundCompleted(50_000, NOW);
+
+		assertThat(payment.cancelForOrder(NOW)).as("nothing is left to give back (BK6, BK8)").isFalse();
+		assertThat(payment.getSettlementStatus()).isEqualTo(SettlementStatus.REFUNDED);
 	}
 
 	@Test
