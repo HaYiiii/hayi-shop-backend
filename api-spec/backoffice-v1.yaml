@@ -5418,7 +5418,7 @@ components:
         until:
           type: [string, 'null']
           format: date-time
-          description: 'Required with `SOLD_OUT_UNTIL` and `EXTEND`, after now; not allowed with the others.'
+          description: 'Required with `SOLD_OUT_UNTIL` and `EXTEND`, after now and not after 9999-12-31T23:59:59.999999Z; not allowed with the others.'
     SoldOutAffectedProduct:
       type: object
       required: [productId, name, cause]
