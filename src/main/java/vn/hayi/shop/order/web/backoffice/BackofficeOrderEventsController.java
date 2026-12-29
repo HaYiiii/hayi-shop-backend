@@ -1,5 +1,6 @@
 package vn.hayi.shop.order.web.backoffice;
 
+import java.util.List;
 import java.util.UUID;
 
 import org.springframework.http.MediaType;
@@ -12,6 +13,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import vn.hayi.shop.platform.realtime.RealtimeHub;
 import vn.hayi.shop.platform.realtime.RealtimeHub.Channel;
+import vn.hayi.shop.platform.security.AuthenticatedSession;
 import vn.hayi.shop.platform.security.Permission;
 import vn.hayi.shop.platform.security.RequiresPermission;
 
@@ -34,7 +36,10 @@ class BackofficeOrderEventsController {
 	@RequiresPermission(Permission.ORDER_VIEW)
 	public ResponseEntity<SseEmitter> getBranchEvents(@PathVariable UUID branchId,
 			@RequestHeader(name = "Last-Event-ID", required = false) String lastEventId) {
-		return RealtimeHub.streaming(this.hub.subscribe(Channel.branch(branchId), lastEventId));
+		// The Branch's events and the signed-in user's own signals (notification.created, API 15 §4, BE #226)
+		UUID userId = AuthenticatedSession.require().userId();
+		return RealtimeHub.streaming(
+				this.hub.subscribe(List.of(Channel.branch(branchId), Channel.staffUser(userId)), lastEventId));
 	}
 
 }

@@ -2,13 +2,19 @@ package vn.hayi.shop.platform.realtime;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -36,6 +42,15 @@ public class RealtimeHub {
 			return new Channel("customer", customerId);
 		}
 
+		/** One Staff user's own signals, carried by each Branch stream that user opens (BE #226). */
+		public static Channel staffUser(UUID userId) {
+			return new Channel("staff-user", userId);
+		}
+
+	}
+
+	/** An event as buffered: {@code seq} orders events across channels in publish order. */
+	private record Buffered(long seq, Event event) {
 	}
 
 	/** @param id the outbox event id; resumes follow the publish order, not the id order */
@@ -44,32 +59,45 @@ public class RealtimeHub {
 
 	private final Map<Channel, Set<SseEmitter>> emitters = new ConcurrentHashMap<>();
 
-	private final Map<Channel, Deque<Event>> recent = new ConcurrentHashMap<>();
+	private final Map<Channel, Deque<Buffered>> recent = new ConcurrentHashMap<>();
+
+	private final AtomicLong sequence = new AtomicLong();
 
 	/**
 	 * Opens a stream; first replays the buffered events after {@code lastEventId}, if any.
 	 * @param lastEventId the {@code Last-Event-ID} header, or {@code null}
 	 */
 	public SseEmitter subscribe(Channel channel, String lastEventId) {
+		return subscribe(List.of(channel), lastEventId);
+	}
+
+	/**
+	 * Opens one stream that carries the events of several channels (a Branch and the signed-in Staff user, BE #226);
+	 * a resume replays what they missed in publish order.
+	 */
+	public SseEmitter subscribe(List<Channel> channels, String lastEventId) {
 		SseEmitter emitter = new SseEmitter(0L);
-		Set<SseEmitter> listeners = this.emitters.computeIfAbsent(channel, key -> new CopyOnWriteArraySet<>());
-		listeners.add(emitter);
-		emitter.onCompletion(() -> listeners.remove(emitter));
-		emitter.onTimeout(() -> listeners.remove(emitter));
-		emitter.onError(ex -> listeners.remove(emitter));
+		List<Set<SseEmitter>> sets = channels.stream()
+			.map(channel -> this.emitters.computeIfAbsent(channel, key -> new CopyOnWriteArraySet<>()))
+			.toList();
+		Runnable leave = () -> sets.forEach(listeners -> listeners.remove(emitter));
+		sets.forEach(listeners -> listeners.add(emitter));
+		emitter.onCompletion(leave);
+		emitter.onTimeout(leave);
+		emitter.onError(ex -> leave.run());
 		// A first line at once commits the response: the headers and these bytes reach the client (and any proxy) now,
 		// not at the first event or heartbeat (BE #153: nothing arrived for 40 s and a proxy gave up).
 		try {
 			emitter.send(SseEmitter.event().comment("connected").reconnectTime(3000));
 		}
 		catch (IOException | IllegalStateException ex) {
-			listeners.remove(emitter);
+			leave.run();
 			return emitter;
 		}
 		if (lastEventId != null && !lastEventId.isBlank()) {
 			// By position in publish order, not by id: a retried event can be published after newer ones (review of
 			// PR #148). An id no longer buffered gets a "reset": the client reloads its list.
-			List<Event> buffered = buffered(channel);
+			List<Event> buffered = buffered(channels);
 			int last = -1;
 			for (int i = 0; i < buffered.size(); i++) {
 				if (buffered.get(i).id().equals(lastEventId)) {
@@ -80,7 +108,7 @@ public class RealtimeHub {
 					: List.of(new Event(lastEventId, "reset", java.util.Map.of()));
 			for (Event event : missed) {
 				if (!send(emitter, event)) {
-					listeners.remove(emitter);
+					leave.run();
 					break;
 				}
 			}
@@ -102,9 +130,9 @@ public class RealtimeHub {
 
 	/** Sends to every open stream of the channel and keeps it for resumes. */
 	public void publish(Channel channel, Event event) {
-		Deque<Event> buffer = this.recent.computeIfAbsent(channel, key -> new ArrayDeque<>());
+		Deque<Buffered> buffer = this.recent.computeIfAbsent(channel, key -> new ArrayDeque<>());
 		synchronized (buffer) {
-			buffer.addLast(event);
+			buffer.addLast(new Buffered(this.sequence.incrementAndGet(), event));
 			while (buffer.size() > BUFFER) {
 				buffer.removeFirst();
 			}
@@ -119,14 +147,23 @@ public class RealtimeHub {
 
 	/** A comment line every 25 s keeps proxies from closing idle streams (API 15 §4). */
 	public void heartbeat() {
-		this.emitters.values().forEach(listeners -> listeners.forEach(emitter -> {
+		// once per stream, also when it listens to several channels
+		Set<SseEmitter> dead = new HashSet<>();
+		openStreams().forEach(emitter -> {
 			try {
 				emitter.send(SseEmitter.event().comment("heartbeat"));
 			}
 			catch (IOException | IllegalStateException ex) {
-				listeners.remove(emitter);
+				dead.add(emitter);
 			}
-		}));
+		});
+		this.emitters.values().forEach(listeners -> listeners.removeAll(dead));
+	}
+
+	private Set<SseEmitter> openStreams() {
+		Set<SseEmitter> all = Collections.newSetFromMap(new IdentityHashMap<>());
+		this.emitters.values().forEach(all::addAll);
+		return all;
 	}
 
 	/**
@@ -135,20 +172,17 @@ public class RealtimeHub {
 	 * @return how many streams were closed
 	 */
 	public int closeAll() {
-		int closed = 0;
-		for (Set<SseEmitter> listeners : this.emitters.values()) {
-			for (SseEmitter emitter : listeners) {
-				listeners.remove(emitter);
-				try {
-					emitter.complete();
-				}
-				catch (IllegalStateException ex) {
-					// already completed
-				}
-				closed++;
+		Set<SseEmitter> open = openStreams();
+		this.emitters.values().forEach(listeners -> listeners.removeAll(open));
+		for (SseEmitter emitter : open) {
+			try {
+				emitter.complete();
+			}
+			catch (IllegalStateException ex) {
+				// already completed
 			}
 		}
-		return closed;
+		return open.size();
 	}
 
 	/** Open streams of a channel, for tests and metrics. */
@@ -156,11 +190,15 @@ public class RealtimeHub {
 		return this.emitters.getOrDefault(channel, Set.of()).size();
 	}
 
-	private List<Event> buffered(Channel channel) {
-		Deque<Event> buffer = this.recent.getOrDefault(channel, new ArrayDeque<>());
-		synchronized (buffer) {
-			return List.copyOf(buffer);
+	private List<Event> buffered(List<Channel> channels) {
+		List<Buffered> all = new ArrayList<>();
+		for (Channel channel : channels) {
+			Deque<Buffered> buffer = this.recent.getOrDefault(channel, new ArrayDeque<>());
+			synchronized (buffer) {
+				all.addAll(buffer);
+			}
 		}
+		return all.stream().sorted(Comparator.comparingLong(Buffered::seq)).map(Buffered::event).toList();
 	}
 
 	private static boolean send(SseEmitter emitter, Event event) {

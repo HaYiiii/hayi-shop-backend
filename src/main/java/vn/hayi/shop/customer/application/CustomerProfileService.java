@@ -52,6 +52,12 @@ class CustomerProfileService implements CustomerProfiles {
 	}
 
 	@Override
+	@Transactional(readOnly = true)
+	public Optional<UUID> userIdOf(UUID customerId) {
+		return this.profiles.findById(customerId).map(profile -> profile.getUserId());
+	}
+
+	@Override
 	@Transactional
 	public Summary rename(UUID userId, String displayName, long expectedVersion) {
 		CustomerProfile profile = this.profiles.findByUserId(userId)

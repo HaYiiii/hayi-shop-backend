@@ -16,6 +16,8 @@ info:
 servers:
   - url: /api/backoffice/v1
 tags:
+  - name: Notifications
+    description: The signed-in Staff user's Notification Center (API 15 §1, Notification §14.7)
   - name: Auth
     description: Backoffice login, MFA, step-up, session, CSRF and the caller's access (API 01-security §5–6, §8, Decision K, L, M)
   - name: Branches
@@ -3070,6 +3072,94 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /notifications:
+    get:
+      tags: [Notifications]
+      operationId: listMyStaffNotifications
+      summary: The signed-in Staff user's notifications, newest first
+      description: |
+        API 15 §1: only the caller's own notifications as Staff (whose they are comes from the session; no permission
+        needed). Newest `createdAt` first, keyset-paged (API README §5): pass `page.nextCursor` back as `cursor`;
+        `null` = no more. A cursor this endpoint did not give → `400`. Without `state`: `UNREAD` and `READ`.
+      parameters:
+        - $ref: '#/components/parameters/NotificationStateQuery'
+        - $ref: '#/components/parameters/NotificationCursor'
+        - $ref: '#/components/parameters/NotificationLimit'
+      responses:
+        '200':
+          description: One page.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationPage' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /notifications/unread-count:
+    get:
+      tags: [Notifications]
+      operationId: getMyStaffUnreadNotificationCount
+      summary: The badge, how many of the caller's notifications are UNREAD
+      responses:
+        '200':
+          description: The count.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UnreadCount' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /notifications/read-all:
+    post:
+      tags: [Notifications]
+      operationId: readAllMyStaffNotifications
+      summary: Mark every UNREAD notification of the caller READ
+      description: Archived ones stay `ARCHIVED`. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204': { description: Done; nothing was UNREAD is fine too. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /notifications/{notificationId}/read:
+    parameters:
+      - $ref: '#/components/parameters/NotificationId'
+    post:
+      tags: [Notifications]
+      operationId: readMyStaffNotification
+      summary: Mark one of the caller's notifications READ
+      description: |
+        `UNREAD` → `READ`; `READ` and `ARCHIVED` stay as they are (repeating is safe). Another user's notification
+        (including the same person's Customer ones), or an unknown id → `404 NOTIFICATION_NOT_FOUND`. Requires
+        `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: The notification now.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Notification' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotificationNotFound' }
+  /notifications/{notificationId}/archive:
+    parameters:
+      - $ref: '#/components/parameters/NotificationId'
+    post:
+      tags: [Notifications]
+      operationId: archiveMyStaffNotification
+      summary: Archive one of the caller's notifications
+      description: |
+        → `ARCHIVED` from any state (repeating is safe); it leaves the default list. Another user's notification, or
+        an unknown id → `404 NOTIFICATION_NOT_FOUND`. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: The notification now.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Notification' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotificationNotFound' }
   /branches/{branchId}/events:
     parameters:
       - $ref: '#/components/parameters/BranchId'
@@ -3082,9 +3172,12 @@ paths:
         (BE #140)". Events of this Branch only: `order.changed` `{orderId, status, version}`, `checklist.changed`
         `{orderId, status, version}` and `soldout.changed` `{targetType, targetId, productId, state, heldState,
         version}` (API 08 §3; `version` of the Product listing or of the option's Branch row, 0 when it has none).
-        Each carries the state at relay time. Small signals: reload over REST. `id` is the outbox event id; send it back as
-        `Last-Event-ID` to get the recent events missed (the last 100 of the Branch). A comment line every 25 s keeps
-        the stream open. Implemented by hand (SSE), not through the generated interface.
+        Each carries the state at relay time. Small signals: reload over REST. The stream also carries
+        `notification.created` `{notificationId, type}` for the signed-in Staff user only, whatever its Branch (a
+        per-user signal, API 15 §4, BE #226). `id` is the outbox event id, or the notification id for
+        `notification.created`; send it back as `Last-Event-ID` to get the recent events missed (the last 100 of the
+        Branch and of the user). A comment line every 25 s keeps the stream open. Implemented by hand (SSE), not
+        through the generated interface.
       parameters:
         - name: Last-Event-ID
           in: header
@@ -4157,6 +4250,31 @@ components:
       required: false
       description: Value of the `hy_b_csrf` cookie (the Backoffice one, Decision AP1); missing or wrong → `403 CSRF_INVALID`.
       schema: { type: string, maxLength: 512 }
+    NotificationId:
+      name: notificationId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    NotificationStateQuery:
+      name: state
+      in: query
+      required: false
+      description: Only notifications in these states, e.g. `state=UNREAD`; default `UNREAD,READ`.
+      style: form
+      explode: false
+      schema:
+        type: array
+        items: { $ref: '#/components/schemas/NotificationState' }
+    NotificationCursor:
+      name: cursor
+      in: query
+      required: false
+      schema: { type: string, maxLength: 256 }
+    NotificationLimit:
+      name: limit
+      in: query
+      required: false
+      schema: { type: integer, format: int32, minimum: 1, maximum: 50, default: 20 }
     IfMatch:
       name: If-Match
       in: header
@@ -4264,6 +4382,40 @@ components:
       description: '`"v{version}"` of the resource (API README §8).'
       schema: { type: string }
   schemas:
+    NotificationState:
+      type: string
+      enum: [UNREAD, READ, ARCHIVED]
+      description: The recipient's own state (Notification §14.7), apart from delivery.
+    Notification:
+      type: object
+      description: |
+        One notification of the signed-in user (API 15 §1). `title` and `body` are stored as rendered when it was
+        created (§14.8). `deepLink` grants nothing: the page it opens calls the API, which checks again (§14.7).
+      required: [notificationId, type, priorityClass, title, body, deepLink, state, createdAt]
+      properties:
+        notificationId: { type: string, format: uuid }
+        type: { type: string, maxLength: 64, description: 'e.g. ORDER_READY' }
+        priorityClass:
+          type: string
+          enum: [SECURITY_CRITICAL, FINANCIAL_CRITICAL, ACTIVE_ORDER_CRITICAL, STANDARD, MARKETING]
+        title: { type: string, maxLength: 255 }
+        body: { type: string, maxLength: 2000 }
+        deepLink: { type: [string, 'null'], maxLength: 500 }
+        state: { $ref: '#/components/schemas/NotificationState' }
+        createdAt: { type: string, format: date-time }
+    NotificationPage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Notification' }
+        page: { $ref: './components/common.yaml#/components/schemas/CursorPage' }
+    UnreadCount:
+      type: object
+      required: [count]
+      properties:
+        count: { type: integer, format: int64, minimum: 0 }
     Problem:
       $ref: './components/common.yaml#/components/schemas/Problem'
     # The checkout shapes of an order on behalf are the Customer ones (API 04 §3.5 (g)): one definition, in
@@ -6388,6 +6540,11 @@ components:
       description: |
         `AUTH_REQUIRED`, `AUTH_TOKEN_EXPIRED`, `AUTH_SESSION_REVOKED`, `AUTH_INVALID_CREDENTIALS`, `MFA_CODE_INVALID`,
         `MFA_CHALLENGE_LOCKED`
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotificationNotFound:
+      description: '`NOTIFICATION_NOT_FOUND`: unknown, or not the caller''s (API 15 §5)'
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
