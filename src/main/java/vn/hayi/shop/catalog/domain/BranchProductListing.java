@@ -155,6 +155,56 @@ public class BranchProductListing implements Persistable<UUID> {
 		return diff;
 	}
 
+	/** The Product's sold-out side here (Decision F, AD5). */
+	public SoldOutState soldOutState() {
+		return new SoldOutState(this.availabilityState, this.heldState, this.soldOutUntil, this.stateReason,
+				this.stockShortageSince, this.stateChangedAt, this.stateChangedByUserId);
+	}
+
+	/**
+	 * A Sold-out workspace action on the Product here (API 08 §3, Decision AD5). Returns the state before; equal to
+	 * {@link #soldOutState()} when nothing changed.
+	 */
+	public SoldOutState mark(SoldOutAction action, String reason, UUID actorUserId, Instant now) {
+		SoldOutState before = soldOutState();
+		SoldOutState next = before.after(action, reason, actorUserId, now);
+		if (next != before) {
+			this.availabilityState = next.state();
+			this.heldState = next.heldState();
+			this.soldOutUntil = next.soldOutUntil();
+			this.stateReason = next.reason();
+			this.stateChangedAt = next.changedAt();
+			this.stateChangedByUserId = next.changedByUserId();
+			this.updatedAt = now;
+		}
+		return before;
+	}
+
+	/**
+	 * A Sold-out workspace action on one size here; a size without an override gets one (Branch price {@code null}).
+	 * Returns the state before; equal to the size's state after when nothing changed.
+	 * @param variantId a non-archived Variant of this Product, checked by the caller
+	 */
+	public SoldOutState markVariant(UUID variantId, SoldOutAction action, String reason, UUID actorUserId,
+			Instant now) {
+		int index = indexOf(variantId);
+		BranchVariantListing current = (index >= 0) ? this.variants.get(index)
+				: BranchVariantListing.inherited(variantId, now);
+		SoldOutState before = current.soldOutState();
+		SoldOutState next = before.after(action, reason, actorUserId, now);
+		if (next != before) {
+			BranchVariantListing updated = current.with(next, now);
+			if (index >= 0) {
+				this.variants.set(index, updated);
+			}
+			else {
+				this.variants.add(updated);
+			}
+			this.updatedAt = now;
+		}
+		return before;
+	}
+
 	/** The override of this Variant, if it has one. */
 	public Optional<BranchVariantListing> variant(UUID variantId) {
 		int index = indexOf(variantId);

@@ -34,6 +34,8 @@ tags:
     description: The brand-level option library — Size, Đường, Đá, Topping… (Catalog §5.4, API 08 §1.5, Decision AB)
   - name: BranchListings
     description: What a Branch sells and at which Branch price (Catalog §5.5–5.6, API 08 §2, Decision W2, W3, AD)
+  - name: SoldOut
+    description: The Sold-out workspace of a Branch (Staff Ops §16.7, API 08 §3, Decision F, AD5, AH3)
   - name: Uploads
     description: Image uploads straight to object storage via a pre-signed URL (File Storage §18.5, API 06 §1, Decision G8, AF)
   - name: Staff
@@ -2066,6 +2068,43 @@ paths:
         '412': { $ref: '#/components/responses/VersionConflict' }
         '422': { $ref: '#/components/responses/ListingRuleViolated' }
         '428': { $ref: '#/components/responses/PreconditionRequired' }
+  /branches/{branchId}/sold-out/actions:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+    post:
+      tags: [SoldOut]
+      operationId: applySoldOutAction
+      summary: Mark a Product, size or option sold out, paused or back on sale at this Branch
+      description: |
+        `SOLD_OUT_MANAGE` at that Branch (BARISTA included, Decision G4). `SOLD_OUT_NOW` → `SOLD_OUT`, `PAUSE` →
+        `PAUSED`, `REOPEN_NOW` → `AVAILABLE`; each clears `soldOutUntil`, `REOPEN_NOW` clears the reason and never
+        the stock-shortage signal. A Product or size off sale (`NOT_AVAILABLE`) keeps the new state in `heldState`
+        (Decision AD5). Target: a non-archived Product listed here; a non-archived Variant of `productId` (required for
+        `VARIANT`), whose Product is listed here; a non-archived option item of a non-archived group. Anything else →
+        `422 SOLD_OUT_TARGET_INVALID`. Unknown Branch → `404 BRANCH_NOT_FOUND`, `CLOSED` →
+        `409 BRANCH_INVALID_TRANSITION`; a concurrent change → `409 CONCURRENT_MODIFICATION`. A change is audited
+        (`SOLD_OUT_ACTION`) and signalled as `soldout.changed` on the Branch stream; nothing changed → nothing
+        written. `affectedProducts` lists the Products on the menu that the action made unsellable indirectly (API 08
+        §3, AH3). Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SoldOutActionInput' }
+      responses:
+        '200':
+          description: The new state of the target and the Products affected indirectly.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SoldOutActionResult' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/SoldOutConflict' }
+        '422': { $ref: '#/components/responses/SoldOutTargetInvalid' }
   /staff:
     post:
       tags: [Staff]
@@ -3014,8 +3053,10 @@ paths:
       summary: The Server-Sent Events stream of a Branch
       description: |
         `ORDER_VIEW`, checked when the stream opens (API 15 §4, Decision G9); rules in API 15 §4 "Quy tắc realtime
-        (BE #140)". Events of this Branch only: `order.changed` `{orderId, status, version}` and `checklist.changed`
-        `{orderId, status, version}`. Small signals: reload over REST. `id` is the outbox event id; send it back as
+        (BE #140)". Events of this Branch only: `order.changed` `{orderId, status, version}`, `checklist.changed`
+        `{orderId, status, version}` and `soldout.changed` `{targetType, targetId, productId, state, heldState,
+        version}` (API 08 §3; `version` of the Product listing or of the option's Branch row, 0 when it has none).
+        Each carries the state at relay time. Small signals: reload over REST. `id` is the outbox event id; send it back as
         `Last-Event-ID` to get the recent events missed (the last 100 of the Branch). A comment line every 25 s keeps
         the stream open. Implemented by hand (SSE), not through the generated interface.
       parameters:
@@ -5328,6 +5369,52 @@ components:
         extraPrice: { type: [integer, 'null'], format: int64 }
         availabilityState: { $ref: '#/components/schemas/AvailabilityState' }
         version: { type: integer, format: int64 }
+    SoldOutTargetType:
+      type: string
+      enum: [PRODUCT, VARIANT, OPTION_ITEM]
+      description: Decision F.
+    SoldOutTarget:
+      type: object
+      required: [type, id]
+      properties:
+        type: { $ref: '#/components/schemas/SoldOutTargetType' }
+        id: { type: string, format: uuid, description: 'The Product, Variant or option item.' }
+        productId: { type: [string, 'null'], format: uuid, description: 'The Product of a `VARIANT` (required then).' }
+    SoldOutActionInput:
+      type: object
+      required: [action, target]
+      properties:
+        action:
+          type: string
+          enum: [SOLD_OUT_NOW, PAUSE, REOPEN_NOW]
+          description: '`SOLD_OUT_UNTIL` and `EXTEND` come with BE #217.'
+        target: { $ref: '#/components/schemas/SoldOutTarget' }
+        reason: { type: [string, 'null'], maxLength: 255 }
+    SoldOutAffectedProduct:
+      type: object
+      required: [productId, name, cause]
+      properties:
+        productId: { type: string, format: uuid }
+        name: { type: string }
+        cause:
+          type: string
+          enum: [ALL_VARIANTS_UNAVAILABLE, REQUIRED_OPTION_GROUP_UNSATISFIABLE]
+    SoldOutActionResult:
+      type: object
+      required: [target, state, heldState, reason, stockShortage, changedAt, changedByUserId, affectedProducts]
+      properties:
+        target: { $ref: '#/components/schemas/SoldOutTarget' }
+        state: { $ref: '#/components/schemas/AvailabilityState' }
+        heldState:
+          type: [string, 'null']
+          description: '`SOLD_OUT` or `PAUSED` held while off sale (Decision AD5); `null` otherwise.'
+        reason: { type: [string, 'null'] }
+        stockShortage: { type: boolean, description: An Inventory stock-shortage signal is set (never cleared here). }
+        changedAt: { type: [string, 'null'], format: date-time }
+        changedByUserId: { type: [string, 'null'], format: uuid }
+        affectedProducts:
+          type: array
+          items: { $ref: '#/components/schemas/SoldOutAffectedProduct' }
     BranchOptionItemListingList:
       type: object
       required: [items]
@@ -6259,6 +6346,16 @@ components:
           schema: { $ref: '#/components/schemas/Problem' }
     ListingRuleViolated:
       description: '`CATALOG_PRICE_NEGATIVE` with `errors[]` (Decision AD4)'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    SoldOutConflict:
+      description: '`BRANCH_INVALID_TRANSITION` (a `CLOSED` Branch) or `CONCURRENT_MODIFICATION`'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    SoldOutTargetInvalid:
+      description: '`SOLD_OUT_TARGET_INVALID` (API 08 §3)'
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }

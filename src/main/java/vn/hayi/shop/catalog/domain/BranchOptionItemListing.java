@@ -39,6 +39,16 @@ public class BranchOptionItemListing implements Persistable<BranchOptionItemList
 	@Enumerated(EnumType.STRING)
 	private AvailabilityState availabilityState;
 
+	private Instant soldOutUntil;
+
+	private String stateReason;
+
+	private Instant stockShortageSince;
+
+	private Instant stateChangedAt;
+
+	private UUID stateChangedByUserId;
+
 	private Instant updatedAt;
 
 	@Version
@@ -77,6 +87,30 @@ public class BranchOptionItemListing implements Persistable<BranchOptionItemList
 			this.updatedAt = now;
 		}
 		return diff;
+	}
+
+	/** The option's sold-out side here, for every Product that offers it (Decision F). */
+	public SoldOutState soldOutState() {
+		return new SoldOutState(this.availabilityState, null, this.soldOutUntil, this.stateReason,
+				this.stockShortageSince, this.stateChangedAt, this.stateChangedByUserId);
+	}
+
+	/**
+	 * A Sold-out workspace action on the option here (API 08 §3). Returns the state before; equal to
+	 * {@link #soldOutState()} when nothing changed.
+	 */
+	public SoldOutState mark(SoldOutAction action, String reason, UUID actorUserId, Instant now) {
+		SoldOutState before = soldOutState();
+		SoldOutState next = before.after(action, reason, actorUserId, now);
+		if (next != before) {
+			this.availabilityState = next.state();
+			this.soldOutUntil = next.soldOutUntil();
+			this.stateReason = next.reason();
+			this.stateChangedAt = next.changedAt();
+			this.stateChangedByUserId = next.changedByUserId();
+			this.updatedAt = now;
+		}
+		return before;
 	}
 
 	@Override
