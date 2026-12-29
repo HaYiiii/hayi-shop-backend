@@ -9,6 +9,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import vn.hayi.shop.payment.domain.ReviewLabel.Facts;
+import vn.hayi.shop.payment.domain.ReviewLabel.OpenRefunds;
 
 /** The Payment Review labels (Staff Ops §16.6, API 05 §3.1, Decision BH): a projection, never stored. */
 class ReviewLabelTest {
@@ -86,6 +87,40 @@ class ReviewLabelTest {
 		assertThat(labels(noDeposit)).isEmpty();
 	}
 
+	@Test
+	void aSystemRefundWaitsForStaffAndAStaffRefundForApproval() {
+		assertThat(labels(refunds(QUIET, new OpenRefunds(true, false, false))))
+			.containsExactly(ReviewLabel.REFUND_REQUESTED);
+		assertThat(labels(refunds(QUIET, new OpenRefunds(false, true, false))))
+			.containsExactly(ReviewLabel.REFUND_APPROVAL_REQUIRED);
+	}
+
+	@Test
+	void anApprovedOrProcessingRefundIsInProgress() {
+		assertThat(labels(refunds(QUIET, new OpenRefunds(false, false, true))))
+			.containsExactly(ReviewLabel.REFUND_PROCESSING);
+	}
+
+	@Test
+	void refundLabelsSitBesideTheCollectionLabels() {
+		Facts over = new Facts("PAID", "NONE", 140_000, 50_000, 150_000, null, false, true);
+
+		assertThat(labels(refunds(over, new OpenRefunds(false, true, false))))
+			.containsExactly(ReviewLabel.OVERPAYMENT, ReviewLabel.REFUND_APPROVAL_REQUIRED);
+	}
+
+	@Test
+	void aCancelledOrRefundedPaymentCarriesOnlyItsRefundLabels() {
+		Facts cancelled = new Facts("CANCELLED", "REVIEW_REQUIRED", 140_000, 50_000, 30_000, null, true, true, true);
+		Facts refunded = new Facts("REFUNDED", "NONE", 140_000, 50_000, 0, null, false, true);
+
+		assertThat(labels(cancelled)).as("nothing is collected on a cancelled Payment (BK10)").isEmpty();
+		assertThat(labels(refunds(cancelled, new OpenRefunds(true, false, false))))
+			.containsExactly(ReviewLabel.REFUND_REQUESTED);
+		assertThat(labels(refunds(refunded, new OpenRefunds(false, false, true))))
+			.containsExactly(ReviewLabel.REFUND_PROCESSING);
+	}
+
 	private static Set<ReviewLabel> labels(Facts facts) {
 		return ReviewLabel.of(facts, NOW, WINDOW);
 	}
@@ -93,6 +128,12 @@ class ReviewLabelTest {
 	private static Facts reported(Facts facts) {
 		return new Facts(facts.settlementStatus(), facts.workflowState(), facts.payable(), facts.requiredPrepayment(),
 				facts.verifiedNetPaid(), facts.paymentDueAt(), true, facts.hasVerifiedTransfer());
+	}
+
+	private static Facts refunds(Facts facts, OpenRefunds open) {
+		return new Facts(facts.settlementStatus(), facts.workflowState(), facts.payable(), facts.requiredPrepayment(),
+				facts.verifiedNetPaid(), facts.paymentDueAt(), facts.hasReportedTransfer(), facts.hasVerifiedTransfer(),
+				facts.hasActiveHold(), open);
 	}
 
 	private static Facts due(Facts facts, Duration in) {

@@ -100,6 +100,16 @@ class PaymentSettlementTest {
 	}
 
 	@Test
+	void cancellingTheOrderOfAFullyRefundedPaymentKeepsItRefunded() {
+		Payment payment = qr(50_000);
+		payment.received(50_000, false, NOW);
+		payment.refundCompleted(50_000, NOW);
+
+		assertThat(payment.cancelForOrder(NOW)).as("nothing is left to give back (BK6, BK8)").isFalse();
+		assertThat(payment.getSettlementStatus()).isEqualTo(SettlementStatus.REFUNDED);
+	}
+
+	@Test
 	void noDepositIsAlwaysSatisfied() {
 		Payment payment = Payment.open(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
 				PaymentMethod.PAY_AT_STORE, PrepaymentRequirement.NOT_REQUIRED, 0, null, 140_000, NOW);
