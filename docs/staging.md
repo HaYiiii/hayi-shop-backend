@@ -1,8 +1,9 @@
 # Staging: cấu hình backend (BE #195)
 
 Image `ghcr.io/hayiiii/hayi-shop-backend:<sha>` chạy với `SPRING_PROFILES_ACTIVE=staging`. Profile này
-(`src/main/resources/application-staging.yaml`) đọc **mọi** giá trị từ biến môi trường. Biến bắt buộc mà thiếu thì app
-dừng ngay lúc khởi động, không có giá trị mặc định ngầm. Deploy (Compose, Caddy, bucket, backup) là BE #196.
+(`src/main/resources/application-staging.yaml`) đọc **mọi** giá trị từ biến môi trường. Biến bắt buộc mà thiếu, hoặc có
+đặt nhưng để trống, thì app dừng ngay lúc khởi động và log tên biến (`hayi.required-settings`); không có giá trị mặc
+định ngầm. Deploy (Compose, Caddy, bucket, backup) là BE #196.
 
 Không bao giờ commit giá trị thật. Ví dụ dưới đây chỉ để hiểu định dạng.
 
@@ -18,7 +19,7 @@ Không bao giờ commit giá trị thật. Ví dụ dưới đây chỉ để hi
 | `HAYI_SECURITY_SIGNING_KEY` | có | Khóa ES256 private dạng JWK JSON, có `kid`, chỉ dùng cho staging | *(secret)* `{"kty":"EC","crv":"P-256","kid":"stg-1",...}` |
 | `HAYI_SECURITY_MFA_ENCRYPTION_KEY` | có | AES-256 (đúng 32 byte, base64) mã hóa secret TOTP (Decision L3); đổi khóa làm mất TOTP đã enroll | *(secret)* `openssl rand -base64 32` |
 | `HAYI_RATE_LIMIT_TRUSTED_PROXIES` | có | IP/CIDR các hop đứng trước API, cách nhau dấu phẩy: reverse proxy và web server proxy `/api/*` (Decision W9, AU3) | `172.18.0.0/16` |
-| `HAYI_STORAGE_ENDPOINT` | có | Endpoint S3-compatible | `http://seaweedfs:8333` |
+| `HAYI_STORAGE_ENDPOINT` | có | Endpoint S3-compatible, URL **public** (HTTPS). Backend gọi API S3 qua nó, và URL upload ký sẵn (presigned `PUT`) mà trình duyệt dùng cũng trỏ vào nó, nên **cả backend lẫn trình duyệt** phải tới được. Không dùng tên nội bộ của Docker (`http://seaweedfs:8333`): trình duyệt không phân giải được và upload sẽ hỏng | `https://s3.staging.hayi.vn` |
 | `HAYI_STORAGE_REGION` | không | Region S3 (mặc định `us-east-1`) | `us-east-1` |
 | `HAYI_STORAGE_ACCESS_KEY` | có | Access key S3 | *(secret)* |
 | `HAYI_STORAGE_SECRET_KEY` | có | Secret key S3 | *(secret)* |

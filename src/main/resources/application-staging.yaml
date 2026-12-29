@@ -25,6 +25,21 @@ management:
           show-components: never           # UP / DOWN only, nothing for outsiders to read
 
 hayi:
+  # A variable set but empty resolves to "" and would pass; RequiredSettings stops the start instead (BE #195 review).
+  required-settings:
+    - spring.datasource.url
+    - spring.datasource.username
+    - spring.datasource.password
+    - hayi.security.issuer
+    - hayi.security.signing-key
+    - hayi.security.mfa-encryption-key
+    - hayi.rate-limit.public.trusted-proxies
+    - hayi.storage.endpoint
+    - hayi.storage.access-key
+    - hayi.storage.secret-key
+    - hayi.storage.public-bucket
+    - hayi.storage.private-bucket
+    - hayi.storage.public-base-url
   security:
     issuer: ${HAYI_SECURITY_ISSUER}                    # e.g. https://api.staging.hayi.vn
     signing-key: ${HAYI_SECURITY_SIGNING_KEY}          # ES256 private JWK (JSON); a staging-only key
@@ -35,7 +50,7 @@ hayi:
     public:
       trusted-proxies: ${HAYI_RATE_LIMIT_TRUSTED_PROXIES}   # every hop: reverse proxy + web servers (AU3)
   storage:
-    endpoint: ${HAYI_STORAGE_ENDPOINT}
+    endpoint: ${HAYI_STORAGE_ENDPOINT}     # reached by the backend AND by browsers (presigned upload URLs)
     region: ${HAYI_STORAGE_REGION:us-east-1}
     access-key: ${HAYI_STORAGE_ACCESS_KEY}
     secret-key: ${HAYI_STORAGE_SECRET_KEY}
