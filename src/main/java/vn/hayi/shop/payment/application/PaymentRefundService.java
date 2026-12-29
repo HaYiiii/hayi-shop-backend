@@ -33,6 +33,7 @@ import vn.hayi.shop.payment.domain.RefundStatus;
 import vn.hayi.shop.payment.domain.TransactionStatus;
 import vn.hayi.shop.platform.outbox.OutboxWriter;
 import vn.hayi.shop.shared.actor.ActorContext;
+import vn.hayi.shop.shared.concurrency.ExpectedVersion;
 import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.shared.error.RuleViolationsException;
@@ -128,9 +129,9 @@ class PaymentRefundService implements PaymentRefunds {
 
 	@Override
 	@Transactional
-	public void approve(UUID branchId, UUID paymentId, UUID refundId, Actor actor) {
+	public void approve(UUID branchId, UUID paymentId, UUID refundId, ExpectedVersion expected, Actor actor) {
 		Instant now = this.clock.instant();
-		Payment payment = lock(branchId, paymentId);
+		Payment payment = lock(branchId, paymentId, expected);
 		Refund refund = refund(paymentId, refundId);
 		String from = refund.getStatus().name();
 		refund.approve(actor.userId(), now);
@@ -148,14 +149,14 @@ class PaymentRefundService implements PaymentRefunds {
 	@Override
 	@Transactional
 	public void adjust(UUID branchId, UUID paymentId, UUID refundId, Long amount, String method, String adjustReason,
-			Actor actor) {
+			ExpectedVersion expected, Actor actor) {
 		Instant now = this.clock.instant();
 		if (amount == null && method == null) {
 			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED,
 					List.of(new Violation("amount", "REQUIRED")));
 		}
 		String reason = requiredReason("adjustReason", adjustReason);
-		Payment payment = lock(branchId, paymentId);
+		Payment payment = lock(branchId, paymentId, expected);
 		Refund refund = refund(paymentId, refundId);
 		Map<String, Object> before = new LinkedHashMap<>();
 		before.put("refundId", refundId);
@@ -174,10 +175,11 @@ class PaymentRefundService implements PaymentRefunds {
 
 	@Override
 	@Transactional
-	public void reject(UUID branchId, UUID paymentId, UUID refundId, String reason, Actor actor) {
+	public void reject(UUID branchId, UUID paymentId, UUID refundId, String reason, ExpectedVersion expected,
+			Actor actor) {
 		Instant now = this.clock.instant();
 		String why = requiredReason("reason", reason);
-		Payment payment = lock(branchId, paymentId);
+		Payment payment = lock(branchId, paymentId, expected);
 		Refund refund = refund(paymentId, refundId);
 		String from = refund.getStatus().name();
 		refund.reject(now);
@@ -189,9 +191,10 @@ class PaymentRefundService implements PaymentRefunds {
 
 	@Override
 	@Transactional
-	public void startProcessing(UUID branchId, UUID paymentId, UUID refundId, Actor actor) {
+	public void startProcessing(UUID branchId, UUID paymentId, UUID refundId, ExpectedVersion expected,
+			Actor actor) {
 		Instant now = this.clock.instant();
-		Payment payment = lock(branchId, paymentId);
+		Payment payment = lock(branchId, paymentId, expected);
 		Refund refund = refund(paymentId, refundId);
 		String from = refund.getStatus().name();
 		refund.startProcessing(now);
@@ -203,14 +206,15 @@ class PaymentRefundService implements PaymentRefunds {
 
 	@Override
 	@Transactional
-	public void complete(UUID branchId, UUID paymentId, UUID refundId, Completion input, Actor actor) {
+	public void complete(UUID branchId, UUID paymentId, UUID refundId, Completion input,
+			ExpectedVersion expected, Actor actor) {
 		Instant now = this.clock.instant();
 		String reference = trimmed(input.providerReference());
 		if (reference != null && reference.length() > Refund.PROVIDER_REFERENCE_MAX) {
 			throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED,
 					List.of(new Violation("providerReference", "TOO_LONG")));
 		}
-		Payment payment = lock(branchId, paymentId);
+		Payment payment = lock(branchId, paymentId, expected);
 		Refund refund = refund(paymentId, refundId);
 		// A Refund past PROCESSING answers 409 from complete(), not a complaint about its (already linked) evidence.
 		if (refund.getStatus() == RefundStatus.PROCESSING) {
@@ -248,10 +252,11 @@ class PaymentRefundService implements PaymentRefunds {
 
 	@Override
 	@Transactional
-	public void fail(UUID branchId, UUID paymentId, UUID refundId, String reason, Actor actor) {
+	public void fail(UUID branchId, UUID paymentId, UUID refundId, String reason, ExpectedVersion expected,
+			Actor actor) {
 		Instant now = this.clock.instant();
 		String why = requiredReason("reason", reason);
-		Payment payment = lock(branchId, paymentId);
+		Payment payment = lock(branchId, paymentId, expected);
 		Refund refund = refund(paymentId, refundId);
 		String from = refund.getStatus().name();
 		refund.fail(now);
@@ -279,6 +284,18 @@ class PaymentRefundService implements PaymentRefunds {
 	private Payment lock(UUID branchId, UUID paymentId) {
 		return this.payments.lockByIdAndBranchId(paymentId, branchId)
 			.orElseThrow(() -> new DomainException(PaymentErrorCode.PAYMENT_NOT_FOUND, "No Payment " + paymentId));
+	}
+
+	/**
+	 * The Payment locked, then checked against {@code If-Match} (BE #205, O5): a stale version answers
+	 * {@code VERSION_CONFLICT} before anything changes.
+	 */
+	private Payment lock(UUID branchId, UUID paymentId, ExpectedVersion expected) {
+		Payment payment = lock(branchId, paymentId);
+		if (expected != null) {
+			expected.verify(payment.getVersion());
+		}
+		return payment;
 	}
 
 	private Refund refund(UUID paymentId, UUID refundId) {
