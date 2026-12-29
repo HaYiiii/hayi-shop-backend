@@ -115,8 +115,9 @@ public class PublicMenuService {
 				: this.products.findByIdInAndStatus(byProduct.keySet(), ProductStatus.ACTIVE);
 		Map<UUID, OptionGroup> groups = groupsOf(found);
 		Map<UUID, AvailabilityState> optionStates = new HashMap<>();
+		// as they hold for a pickup at evaluatedAt: a timed SOLD_OUT ends at soldOutUntil (Decision BN1)
 		this.optionListings.findByIdBranchId(branchId)
-			.forEach(option -> optionStates.put(option.getOptionItemId(), option.getAvailabilityState()));
+			.forEach(option -> optionStates.put(option.getOptionItemId(), option.availabilityAt(evaluatedAt)));
 		Map<UUID, String> imageUrls = this.images.urls(found.stream()
 			.map(PublicMenuService::primaryImage)
 			.flatMap(Optional::stream)

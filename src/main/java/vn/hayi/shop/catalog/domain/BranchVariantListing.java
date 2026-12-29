@@ -28,6 +28,11 @@ public record BranchVariantListing(UUID variantId, Long price, @Enumerated(EnumT
 				stateChanged ? actorUserId : this.stateChangedByUserId, now);
 	}
 
+	/** The state for a pickup at {@code pickupAt} (Decision BN1, {@link AvailabilityState#forPickupAt}). */
+	public AvailabilityState availabilityAt(Instant pickupAt) {
+		return this.availabilityState.forPickupAt(this.soldOutUntil, pickupAt);
+	}
+
 	public SoldOutState soldOutState() {
 		return new SoldOutState(this.availabilityState, this.heldState, this.soldOutUntil, this.stateReason,
 				this.stockShortageSince, this.stateChangedAt, this.stateChangedByUserId);

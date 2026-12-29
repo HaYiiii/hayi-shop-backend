@@ -2104,7 +2104,9 @@ paths:
         `until` of a target sold out until a time (else `422 SOLD_OUT_TARGET_INVALID`), keeping the reason unless one
         is sent. `until` not after now → `422 SOLD_OUT_UNTIL_IN_PAST`; `until` missing on those two or sent with
         another action → `400`. The reopen job (every minute) ends a due stop: on sale → `AVAILABLE`, off sale → no
-        longer held. A Product or size off sale (`NOT_AVAILABLE`) keeps the new state in `heldState`
+        longer held. For customers a `SOLD_OUT` with `soldOutUntil` blocks only pickups before `soldOutUntil`;
+        `SOLD_OUT` without end and `PAUSED` block every pickup (Decision BN1). A Product or size off sale
+        (`NOT_AVAILABLE`) keeps the new state in `heldState`
         (Decision AD5). Target: a non-archived Product listed here; a non-archived Variant of `productId` (required for
         `VARIANT`), whose Product is listed here; a non-archived option item of a non-archived group. Anything else →
         `422 SOLD_OUT_TARGET_INVALID`. Unknown Branch → `404 BRANCH_NOT_FOUND`, `CLOSED` →

@@ -286,6 +286,11 @@ public class BranchProductListing implements Persistable<UUID> {
 		return this.availabilityState;
 	}
 
+	/** The state for a pickup at {@code pickupAt} (Decision BN1, {@link AvailabilityState#forPickupAt}). */
+	public AvailabilityState availabilityAt(Instant pickupAt) {
+		return this.availabilityState.forPickupAt(this.soldOutUntil, pickupAt);
+	}
+
 	public long getVersion() {
 		return this.version;
 	}

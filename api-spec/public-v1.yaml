@@ -38,7 +38,7 @@ paths:
         - name: at
           in: query
           required: false
-          description: When the order would be fulfilled; malformed → `400`.
+          description: When the order would be fulfilled (default now); availability is evaluated for it, a sold-out with an end time only blocks a time before that end (Decision BN1); malformed → `400`.
           schema: { type: string, format: date-time }
       responses:
         '429': { $ref: '#/components/responses/RateLimited' }
@@ -124,7 +124,7 @@ paths:
         - name: at
           in: query
           required: false
-          description: When the order would be fulfilled; malformed → `400`.
+          description: When the order would be fulfilled (default now); availability is evaluated for it, a sold-out with an end time only blocks a time before that end (Decision BN1); malformed → `400`.
           schema: { type: string, format: date-time }
       responses:
         '429': { $ref: '#/components/responses/RateLimited' }
@@ -326,7 +326,7 @@ components:
       type: object
       required: [lines]
       properties:
-        at: { type: [string, 'null'], format: date-time, description: 'Fulfilment time for the selling hours (AK4).' }
+        at: { type: [string, 'null'], format: date-time, description: 'Fulfilment time for the selling hours (AK4) and for a sold-out with an end time, which blocks only a time before that end (Decision BN1).' }
         lines:
           type: array
           minItems: 1
