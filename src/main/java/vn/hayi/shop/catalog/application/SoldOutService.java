@@ -26,6 +26,7 @@ import vn.hayi.shop.catalog.domain.BranchOptionItemListing;
 import vn.hayi.shop.catalog.domain.BranchOptionItemListingRepository;
 import vn.hayi.shop.catalog.domain.BranchProductListing;
 import vn.hayi.shop.catalog.domain.BranchSellability;
+import vn.hayi.shop.catalog.domain.BranchVariantListing;
 import vn.hayi.shop.catalog.domain.CatalogErrorCode;
 import vn.hayi.shop.catalog.domain.OptionGroup;
 import vn.hayi.shop.catalog.domain.OptionGroupRepository;
@@ -157,7 +158,8 @@ public class SoldOutService {
 		Instant now = this.clock.instant();
 		SoldOutState before = listing.markVariant(variantId, action, command.reason(), client.actor().actorUserId(),
 				now);
-		SoldOutState after = listing.variant(variantId).orElseThrow().soldOutState();
+		// no override and nothing to change (a reopen of an inherited size): nothing was created
+		SoldOutState after = listing.variant(variantId).map(BranchVariantListing::soldOutState).orElse(before);
 		if (!after.equals(before)) {
 			listing = this.listings.saveAndFlush(listing);
 			changed(client, action, branchId, "VARIANT", variantId, product.getId(), "BRANCH_PRODUCT_LISTING",
@@ -270,8 +272,7 @@ public class SoldOutService {
 		payload.put("targetType", targetType);
 		payload.put("targetId", targetId);
 		payload.put("productId", productId);
-		payload.put("state", after.state().name());
-		payload.put("heldState", (after.heldState() != null) ? after.heldState().name() : null);
+		// the state goes out as it is at relay time (SoldOutRealtime, API 15 §4)
 		this.outbox.append(SOLD_OUT_CHANGED, "catalog", entityType, entityId, payload);
 	}
 

@@ -12,7 +12,7 @@ public record SoldOutState(AvailabilityState state, AvailabilityState heldState,
 		Instant stockShortageSince, Instant changedAt, UUID changedByUserId) {
 
 	/** No row at the Branch yet: on sale, as inherited. */
-	static final SoldOutState INHERITED = new SoldOutState(AvailabilityState.AVAILABLE, null, null, null, null, null,
+	public static final SoldOutState INHERITED = new SoldOutState(AvailabilityState.AVAILABLE, null, null, null, null, null,
 			null);
 
 	/**

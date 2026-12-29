@@ -121,6 +121,23 @@ class SoldOutActionTest extends BranchMenuTestSupport {
 	}
 
 	@Test
+	void reopeningASizeWithoutAnOverrideWritesNothing() throws Exception {
+		Product latte = listedProduct(30000, 40000);
+		long version = listingVersion(latte);
+
+		String body = soldOutAction(staff("BARISTA"), "REOPEN_NOW", variant(latte, latte.variants().get(1)), null);
+
+		assertThat(JsonPath.<String>read(body, "$.state")).isEqualTo("AVAILABLE");
+		assertThat(listingVersion(latte)).isEqualTo(version);
+		assertThat(this.jdbc.sql("SELECT COUNT(*) FROM cat_branch_variant_listing WHERE listing_id = UUID_TO_BIN(?)")
+			.param(listingId(latte))
+			.query(Long.class)
+			.single()).as("no override created").isZero();
+		assertThat(audits(listingId(latte), "SOLD_OUT_ACTION")).isZero();
+		assertThat(events(listingId(latte))).isZero();
+	}
+
+	@Test
 	void theSameActionAgainWritesNothing() throws Exception {
 		Session barista = staff("BARISTA");
 		Product latte = listedProduct(30000);
@@ -137,17 +154,22 @@ class SoldOutActionTest extends BranchMenuTestSupport {
 	}
 
 	@Test
-	void theChangeIsSignalledOnTheBranchStream() throws Exception {
+	void theChangeIsSignalledOnTheBranchStreamWithTheStateAtRelayTime() throws Exception {
+		Session barista = staff("BARISTA");
 		Product latte = listedProduct(30000);
-		soldOutAction(staff("BARISTA"), "SOLD_OUT_NOW", product(latte), null);
+		soldOutAction(barista, "SOLD_OUT_NOW", product(latte), null);
 		String eventId = this.jdbc.sql("SELECT BIN_TO_UUID(id) FROM evt_outbox_event WHERE aggregate_id = UUID_TO_BIN(?)"
 				+ " AND event_type = 'SoldOutChanged'").param(listingId(latte)).query(String.class).single();
+		soldOutAction(barista, "PAUSE", product(latte), null);
+		long version = listingVersion(latte);
 
 		this.relay.deliver(UUID.fromString(eventId));
 
 		verify(this.hub).publish(eq(RealtimeHub.Channel.branch(UUID.fromString(this.branch))),
 				argThat(event -> event.id().equals(eventId) && event.name().equals("soldout.changed")
-						&& event.data().toString().contains(latte.id()) && event.data().toString().contains("SOLD_OUT")));
+						&& event.data().toString().contains(latte.id())
+						&& event.data().toString().contains("state=PAUSED")
+						&& event.data().toString().contains("version=" + version)));
 	}
 
 	// --- off sale, stock shortage (AD5, F) ----------------------------------------------------------------------

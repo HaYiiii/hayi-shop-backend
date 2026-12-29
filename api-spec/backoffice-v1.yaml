@@ -3053,8 +3053,10 @@ paths:
       summary: The Server-Sent Events stream of a Branch
       description: |
         `ORDER_VIEW`, checked when the stream opens (API 15 §4, Decision G9); rules in API 15 §4 "Quy tắc realtime
-        (BE #140)". Events of this Branch only: `order.changed` `{orderId, status, version}` and `checklist.changed`
-        `{orderId, status, version}`. Small signals: reload over REST. `id` is the outbox event id; send it back as
+        (BE #140)". Events of this Branch only: `order.changed` `{orderId, status, version}`, `checklist.changed`
+        `{orderId, status, version}` and `soldout.changed` `{targetType, targetId, productId, state, heldState,
+        version}` (API 08 §3; `version` of the Product listing or of the option's Branch row, 0 when it has none).
+        Each carries the state at relay time. Small signals: reload over REST. `id` is the outbox event id; send it back as
         `Last-Event-ID` to get the recent events missed (the last 100 of the Branch). A comment line every 25 s keeps
         the stream open. Implemented by hand (SSE), not through the generated interface.
       parameters:
@@ -5376,7 +5378,7 @@ components:
       required: [type, id]
       properties:
         type: { $ref: '#/components/schemas/SoldOutTargetType' }
-        id: { type: string, format: uuid, description: The Product, Variant or option item. }
+        id: { type: string, format: uuid, description: 'The Product, Variant or option item.' }
         productId: { type: [string, 'null'], format: uuid, description: 'The Product of a `VARIANT` (required then).' }
     SoldOutActionInput:
       type: object
