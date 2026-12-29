@@ -5,4 +5,5 @@ ARG READY=1
 RUN mkdir -p /www/actuator/health && echo ok > /www/index.html \
 	&& if [ "$READY" = 1 ]; then echo '{"status":"UP"}' > /www/actuator/health/readiness; fi
 ENV PORT=8080
-CMD ["sh", "-c", "exec httpd -f -p \"$PORT\" -h /www"]
+# The log line stands for personal data in a real backend log: the test checks it never reaches deploy.sh's output.
+CMD ["sh", "-c", "echo stand-in-secret-log-line; exec httpd -f -p \"$PORT\" -h /www"]

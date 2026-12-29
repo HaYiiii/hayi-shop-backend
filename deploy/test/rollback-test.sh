@@ -94,10 +94,19 @@ expect 0 "upgrade" -- --backend "$good_b"
 [ "$(tag_in_env HAYI_FRONTEND_TAG)" = "$good_a" ] || fail "frontend tag changed"
 [ "$(running backend)" = "$good_b" ] || fail "backend not on $good_b"
 
-echo "== 3. a broken backend is rolled back"
-expect 1 "broken deploy" -- --backend "$broken"
+echo "== 3. a broken backend is rolled back; its log stays in a file, not in the output"
+code=0
+"$here/../deploy.sh" --backend "$broken" >"$work/broken.out" 2>&1 || code=$?
+cat "$work/broken.out" >&2
+[ "$code" = 1 ] || fail "broken deploy exited $code, not 1"
 [ "$(tag_in_env HAYI_BACKEND_TAG)" = "$good_b" ] || fail ".env not back on $good_b"
 [ "$(running backend)" = "$good_b" ] || fail "backend not running $good_b after the rollback"
+grep -q 'kept on the server' "$work/broken.out" || fail "no path of the failed backend log printed"
+saved=("$work"/.deploy-failed-backend-*.log)
+[ -f "${saved[0]}" ] || fail "failed backend log not saved"
+[ "$(stat -c %a "${saved[0]}" 2>/dev/null || stat -f %Lp "${saved[0]}")" = 600 ] || fail "failed backend log not mode 600"
+grep -q 'stand-in-secret-log-line' "${saved[0]}" || fail "failed backend log does not hold the backend's output"
+grep -q 'stand-in-secret-log-line' "$work/broken.out" && fail "backend log lines printed to the output"
 
 echo "== 4. a tag with no image changes nothing"
 before="$("$work/dc.sh" ps -q backend)"
@@ -128,21 +137,34 @@ has_image "$good_e" || fail "previous good image pruned"
 ! has_image "$good_a" || fail "$good_a not pruned"
 ! has_image "$good_b" || fail "$good_b not pruned"
 
+# Starts a deploy of the broken backend and kills it while `up --wait` waits for that backend: .env already holds
+# the new tag, no rollback has started.
+deploy_broken_and_kill() {
+	"$here/../deploy.sh" --backend "$broken" >"$work/killed.log" 2>&1 &
+	local victim=$!
+	for _ in $(seq 1 120); do
+		[ "$(tag_in_env HAYI_BACKEND_TAG)" = "$broken" ] && grep -q 'Waiting' "$work/killed.log" && break
+		sleep 0.5
+	done
+	kill -9 "$victim" 2>/dev/null || true
+	wait "$victim" 2>/dev/null || true
+	sleep 3 # its curl / compose children may still be finishing
+	rm -rf "$work/.deploy-lock" # a lock whose pid is gone is taken over anyway; keep the test independent of pid reuse
+	[ "$(tag_in_env HAYI_BACKEND_TAG)" = "$broken" ] || fail "test setup: .env should hold the broken tag after the kill"
+}
+
 echo "== 8. a run killed halfway: the next rollback still goes to the last good pair"
-"$here/../deploy.sh" --backend "$broken" >"$work/killed.log" 2>&1 &
-victim=$!
-for _ in $(seq 1 120); do
-	# killed while `up --wait` waits for the broken backend, i.e. after .env got the new tag, before any rollback
-	[ "$(tag_in_env HAYI_BACKEND_TAG)" = "$broken" ] && grep -q 'Waiting' "$work/killed.log" && break
-	sleep 0.5
-done
-kill -9 "$victim" 2>/dev/null || true
-wait "$victim" 2>/dev/null || true
-sleep 3 # its curl / compose children may still be finishing
-[ "$(tag_in_env HAYI_BACKEND_TAG)" = "$broken" ] || fail "test setup: .env should hold the broken tag after the kill"
+deploy_broken_and_kill
 expect 1 "deploy after a killed run" -- --backend "$broken"
 [ "$(tag_in_env HAYI_BACKEND_TAG)" = "$good_f" ] || fail ".env not back on the last good $good_f"
 [ "$(running backend)" = "$good_f" ] || fail "backend not on the last good $good_f"
+
+echo "== 8b. the very first automatic deploy killed halfway: rollback goes to what .env ran before it"
+rm -f "$work/.deploy-last-good"
+deploy_broken_and_kill
+expect 1 "deploy after a killed first run" -- --backend "$broken"
+[ "$(tag_in_env HAYI_BACKEND_TAG)" = "$good_f" ] || fail ".env not back on $good_f after a killed first run"
+[ "$(running backend)" = "$good_f" ] || fail "backend not on $good_f after a killed first run"
 
 echo "== 9. a busy lock changes nothing"
 sleep 60 &

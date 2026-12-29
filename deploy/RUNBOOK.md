@@ -176,10 +176,13 @@ chạy đã chết được lấy lại tự động).
 2. `deploy/backup.sh` (dump MySQL vào `~/backup`, như cron đêm; lỗi → dừng, không đổi gì). Stack phải đang chạy, nên
    lần khởi động đầu tiên vẫn làm tay theo mục 1;
 3. `up -d --wait`, rồi smoke check từ trong mạng compose: backend readiness, customer-web và backoffice-web trả 2xx.
-   Qua → ghi cặp tag vào `deploy/.deploy-last-good`, reload Caddy (nếu `Caddyfile` đổi), xoá image cũ, chỉ giữ cặp
-   đang chạy và cặp tốt trước đó;
+   Qua → ghi cặp tag vào `deploy/.deploy-last-good`, tạo lại container Caddy nếu `Caddyfile` đổi (file mount đơn lẻ:
+   `git merge` thay file mới nên `caddy reload` vẫn đọc bản cũ), xoá image cũ, chỉ giữ cặp đang chạy và cặp tốt trước đó;
 4. lỗi → quay về cặp trong `deploy/.deploy-last-good` (cặp **cuối cùng đã qua smoke check**, không phải cái đang ghi
-   trong `.env`, nên một lần chạy bị ngắt giữa chừng không làm hỏng đích rollback), `up` lại, smoke check lại.
+   trong `.env`, nên một lần chạy bị ngắt giữa chừng không làm hỏng đích rollback; lần deploy tự động đầu tiên ghi
+   cặp đang chạy vào file này trước khi đổi `.env`), `up` lại, smoke check lại. Log backend của bản lỗi **chỉ nằm trên
+   máy** (`deploy/.deploy-failed-backend-<thời điểm>.log`, mode 600, giữ 30 ngày): log của Actions là public, còn log
+   backend có thể chứa số điện thoại và mã OTP.
    Mã thoát: `0` xong; `1` đã rollback; `2` rollback cũng lỗi (vào máy xem ngay: `deploy/dc.sh ps`,
    `deploy/dc.sh logs backend`); `64` tham số sai hoặc `.env` thiếu dòng tag; `75` đang có deploy khác. `64`/`75`
    không đổi gì;

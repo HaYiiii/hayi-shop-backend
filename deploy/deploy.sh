@@ -130,10 +130,20 @@ up() {
 	"$dc" up -d --wait --wait-timeout "$wait_timeout" && smoke
 }
 
-# Caddy reads its mounted Caddyfile only at start: `up -d` alone does not pick up a changed one.
-reload_caddy() {
-	if [ -n "$("$dc" ps -q caddy 2>/dev/null || true)" ]; then
-		"$dc" exec -T caddy caddy reload --config /etc/caddy/Caddyfile || log "caddy reload failed (old Caddyfile kept)"
+# deploy/Caddyfile is bind-mounted as a single file. `git merge` replaces the file (a new inode), and the running
+# container keeps seeing the old one, so `caddy reload` would read the old config. Only recreating the container
+# mounts the new file; that drops open connections for a moment, so it happens only when the file's checksum
+# differs from the one recorded at the last recreate.
+refresh_caddy() {
+	local caddyfile="$here/Caddyfile" seen="$state_dir/.deploy-caddyfile.cksum" now
+	[ -f "$caddyfile" ] && [ -n "$("$dc" ps -q caddy 2>/dev/null || true)" ] || return 0
+	now="$(cksum < "$caddyfile")"
+	[ -f "$seen" ] && [ "$(cat "$seen")" = "$now" ] && return 0
+	if "$dc" up -d --no-deps --force-recreate caddy; then
+		printf '%s\n' "$now" > "$seen"
+		log "caddy recreated with the current Caddyfile"
+	else
+		log "caddy recreate failed: run deploy/dc.sh up -d --force-recreate caddy"
 	fi
 }
 
@@ -155,6 +165,10 @@ prune() {
 log "backend  $env_backend -> $new_backend (last good $good_backend)"
 log "frontend $env_frontend -> $new_frontend (last good $good_frontend)"
 
+# No record yet (first automatic deploy): record what .env runs now before .env changes, so a run killed after this
+# point still rolls back to it, never to the new tag it was writing.
+[ -f "$last_good" ] || record_good "$good_backend" "$good_frontend"
+
 use_tags "$new_backend" "$new_frontend"
 # Pull first: a tag with no image (CI not green yet, wrong sha) fails here, before anything is restarted.
 if ! "$dc" pull backend customer-web backoffice-web; then
@@ -170,14 +184,19 @@ fi
 
 if up; then
 	record_good "$new_backend" "$new_frontend"
-	reload_caddy
+	refresh_caddy
 	prune "$new_backend" "$new_frontend" "$good_backend" "$good_frontend"
 	log "deployed: backend $new_backend, frontend $new_frontend"
 	exit 0
 fi
 
 log "new version failed; rolling back to the last good backend $good_backend, frontend $good_frontend"
-"$dc" logs --tail 80 backend || true
+# The backend log stays on the server: the workflow streams this output into a public Actions log, and the log can
+# hold personal data (phone numbers, OTP codes from the dev OTP sender). Only its path is printed.
+backend_log="$state_dir/.deploy-failed-backend-$(date -u +%Y%m%dT%H%M%SZ).log"
+(umask 077 && "$dc" logs --no-color --tail 200 backend > "$backend_log" 2>&1) || true
+log "backend log of the failed version kept on the server: $backend_log (not printed here)"
+find "$state_dir" -maxdepth 1 -name '.deploy-failed-backend-*.log' -mtime +30 -delete 2>/dev/null || true
 use_tags "$good_backend" "$good_frontend"
 if up; then
 	record_good "$good_backend" "$good_frontend"
