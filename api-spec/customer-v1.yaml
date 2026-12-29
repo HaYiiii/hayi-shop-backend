@@ -1059,7 +1059,7 @@ components:
       name: at
       in: query
       required: false
-      description: The planned pickup time (ISO instant, default now), for the selling hours; malformed → `400`.
+      description: The planned pickup time (ISO instant, default now), for the selling hours and for a sold-out with an end time, which blocks only a time before that end (Decision BN1); malformed → `400`.
       schema: { type: string, format: date-time }
     IfMatchOptional:
       name: If-Match

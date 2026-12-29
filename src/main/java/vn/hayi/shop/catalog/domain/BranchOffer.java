@@ -1,5 +1,6 @@
 package vn.hayi.shop.catalog.domain;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -31,14 +32,16 @@ public record BranchOffer(BranchSellability sellability, AvailabilityState listi
 	 */
 	public static Optional<BranchOffer> of(Product product, BranchProductListing listing, Map<UUID, OptionGroup> groups,
 			Map<UUID, BranchOptionItemListing> optionListings, LocalDateTime at) {
+		// Every stored state is read as it holds for this pickup (Decision BN1): a timed SOLD_OUT ends at soldOutUntil.
+		Instant pickupAt = BranchSellability.pickupInstant(at);
 		Map<UUID, AvailabilityState> optionStates = optionListings.values()
 			.stream()
 			.collect(Collectors.toMap(BranchOptionItemListing::getOptionItemId,
-					BranchOptionItemListing::getAvailabilityState));
+					option -> option.availabilityAt(pickupAt)));
 		return BranchSellability.of(product, listing, groups, optionStates, at)
-			.map(sellability -> new BranchOffer(sellability, listing.getAvailabilityState(),
-					variants(product, listing, sellability.availability()), groups(product, groups, optionListings),
-					unsatisfied(product, groups, optionStates)));
+			.map(sellability -> new BranchOffer(sellability, listing.availabilityAt(pickupAt),
+					variants(product, listing, sellability.availability(), pickupAt),
+					groups(product, groups, optionListings, pickupAt), unsatisfied(product, groups, optionStates)));
 	}
 
 	/**
@@ -130,7 +133,7 @@ public record BranchOffer(BranchSellability sellability, AvailabilityState listi
 	 * derived (AH3, e.g. a required option group with nothing left).
 	 */
 	private static List<OfferedVariant> variants(Product product, BranchProductListing listing,
-			AvailabilityState productState) {
+			AvailabilityState productState, Instant pickupAt) {
 		boolean productStopped = EnumSet
 			.of(AvailabilityState.SOLD_OUT, AvailabilityState.PAUSED, AvailabilityState.OUTSIDE_SELLING_HOURS)
 			.contains(productState);
@@ -140,7 +143,7 @@ public record BranchOffer(BranchSellability sellability, AvailabilityState listi
 			.sorted(Comparator.comparingInt(ProductVariant::getSortOrder))
 			.map(variant -> {
 				Optional<BranchVariantListing> override = listing.variant(variant.getId());
-				AvailabilityState state = override.map(BranchVariantListing::availabilityState)
+				AvailabilityState state = override.map(size -> size.availabilityAt(pickupAt))
 					.orElse(AvailabilityState.AVAILABLE);
 				Long price = override.map(BranchVariantListing::price).orElse(null);
 				return new OfferedVariant(variant.getId(), variant.getName(),
@@ -153,7 +156,7 @@ public record BranchOffer(BranchSellability sellability, AvailabilityState listi
 
 	/** {@code ACTIVE} groups in attach order with their visible {@code ACTIVE} items (AI3). */
 	private static List<OfferedGroup> groups(Product product, Map<UUID, OptionGroup> groups,
-			Map<UUID, BranchOptionItemListing> optionListings) {
+			Map<UUID, BranchOptionItemListing> optionListings, Instant pickupAt) {
 		Map<UUID, ProductOptionItemOverride> overrides = product.getOptionItemOverrides()
 			.stream()
 			.collect(Collectors.toMap(ProductOptionItemOverride::optionItemId, Function.identity()));
@@ -172,7 +175,7 @@ public record BranchOffer(BranchSellability sellability, AvailabilityState listi
 						.map(ProductOptionItemOverride::isHidden)
 						.orElse(false))
 					.sorted(Comparator.comparingInt(OptionItem::getSortOrder))
-					.map(item -> item(item, overrides.get(item.getId()), optionListings.get(item.getId())))
+					.map(item -> item(item, overrides.get(item.getId()), optionListings.get(item.getId()), pickupAt))
 					.toList();
 				return new OfferedGroup(group.getId(), group.getName(), group.getSelectionType().name(),
 						config.effectiveMin(group), config.effectiveMax(group), items);
@@ -183,12 +186,12 @@ public record BranchOffer(BranchSellability sellability, AvailabilityState listi
 
 	/** Price: Branch → Product override → library, the first layer that sets one (AI3, Catalog §5.5). */
 	private static OfferedItem item(OptionItem item, ProductOptionItemOverride override,
-			BranchOptionItemListing branch) {
+			BranchOptionItemListing branch, Instant pickupAt) {
 		Long branchPrice = (branch != null) ? branch.getExtraPrice() : null;
 		Long productPrice = (override != null) ? override.extraPriceOverride() : null;
 		long price = (branchPrice != null) ? branchPrice
 				: (productPrice != null) ? productPrice : item.getDefaultExtraPrice();
-		AvailabilityState state = (branch != null) ? branch.getAvailabilityState() : AvailabilityState.AVAILABLE;
+		AvailabilityState state = (branch != null) ? branch.availabilityAt(pickupAt) : AvailabilityState.AVAILABLE;
 		return new OfferedItem(item.getId(), item.getName(), price, item.isDefaultSelected(),
 				(state == AvailabilityState.NOT_AVAILABLE) ? AvailabilityState.SOLD_OUT : state);
 	}

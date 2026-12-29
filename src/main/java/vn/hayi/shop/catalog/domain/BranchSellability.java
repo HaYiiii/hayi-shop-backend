@@ -1,5 +1,6 @@
 package vn.hayi.shop.catalog.domain;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.EnumSet;
 import java.util.List;
@@ -8,6 +9,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+
+import vn.hayi.shop.shared.time.BranchTime;
 
 /**
  * Whether and how a Product is offered at one Branch, as customers see it (Catalog §5.6, Decision F, AH1–AH3). Pure:
@@ -30,7 +33,8 @@ public record BranchSellability(AvailabilityState availability, long fromPrice, 
 	 */
 	public static Optional<BranchSellability> of(Product product, BranchProductListing listing,
 			Map<UUID, OptionGroup> groups, Map<UUID, AvailabilityState> optionStates, LocalDateTime at) {
-		List<Offered> offered = offered(product, listing);
+		Instant pickupAt = pickupInstant(at);
+		List<Offered> offered = offered(product, listing, pickupAt);
 		if (offered.isEmpty()) {
 			return Optional.empty();
 		}
@@ -40,7 +44,8 @@ public record BranchSellability(AvailabilityState availability, long fromPrice, 
 			.min()
 			.orElseThrow();
 		boolean outside = !product.isOnSaleAt(at.toLocalDate(), at.toLocalTime());
-		AvailabilityState state = availability(product, listing, available, groups, optionStates);
+		AvailabilityState state = availability(product, listing.availabilityAt(pickupAt), available, groups,
+				optionStates);
 		return Optional.of(new BranchSellability(
 				(outside && state == AvailabilityState.AVAILABLE) ? AvailabilityState.OUTSIDE_SELLING_HOURS : state,
 				fromPrice, outside));
@@ -63,7 +68,7 @@ public record BranchSellability(AvailabilityState availability, long fromPrice, 
 	 */
 	public static Optional<DerivedCause> derivedCause(Product product, BranchProductListing listing,
 			Map<UUID, OptionGroup> groups, Map<UUID, AvailabilityState> optionStates) {
-		List<Offered> offered = offered(product, listing);
+		List<Offered> offered = offered(product, listing, null);
 		if (offered.isEmpty() || STOPPED.contains(listing.getAvailabilityState())) {
 			return Optional.empty();
 		}
@@ -71,8 +76,16 @@ public record BranchSellability(AvailabilityState availability, long fromPrice, 
 				groups, optionStates);
 	}
 
-	/** The {@code ACTIVE} sizes on offer at the Branch; none when the Product is not on the menu (AH1). */
-	private static List<Offered> offered(Product product, BranchProductListing listing) {
+	/** The Branch-local fulfilment time as an instant, to compare with {@code soldOutUntil} (Decision BN1). */
+	static Instant pickupInstant(LocalDateTime at) {
+		return at.atZone(BranchTime.DEFAULT_ZONE).toInstant();
+	}
+
+	/**
+	 * The {@code ACTIVE} sizes on offer at the Branch, each in its state for a pickup at {@code pickupAt}
+	 * ({@code null}: the stored state); none when the Product is not on the menu (AH1).
+	 */
+	private static List<Offered> offered(Product product, BranchProductListing listing, Instant pickupAt) {
 		if (product.getStatus() != ProductStatus.ACTIVE || listing == null
 				|| listing.getAvailabilityState() == AvailabilityState.NOT_AVAILABLE) {
 			return List.of();
@@ -82,7 +95,7 @@ public record BranchSellability(AvailabilityState availability, long fromPrice, 
 			.filter(variant -> variant.getStatus() == VariantStatus.ACTIVE)
 			.map(variant -> {
 				Optional<BranchVariantListing> override = listing.variant(variant.getId());
-				AvailabilityState state = override.map(BranchVariantListing::availabilityState)
+				AvailabilityState state = override.map(size -> size.availabilityAt(pickupAt))
 					.orElse(AvailabilityState.AVAILABLE);
 				Long price = override.map(BranchVariantListing::price).orElse(null);
 				return new Offered(state, (price != null) ? price : variant.getBasePrice());
@@ -91,10 +104,11 @@ public record BranchSellability(AvailabilityState availability, long fromPrice, 
 			.toList();
 	}
 
-	private static AvailabilityState availability(Product product, BranchProductListing listing,
+	/** @param listingState the Product listing's state for the pickup (BN1) */
+	private static AvailabilityState availability(Product product, AvailabilityState listingState,
 			List<Offered> available, Map<UUID, OptionGroup> groups, Map<UUID, AvailabilityState> optionStates) {
-		if (STOPPED.contains(listing.getAvailabilityState())) {
-			return listing.getAvailabilityState();
+		if (STOPPED.contains(listingState)) {
+			return listingState;
 		}
 		return cause(product, available, groups, optionStates).isPresent() ? AvailabilityState.SOLD_OUT
 				: AvailabilityState.AVAILABLE;

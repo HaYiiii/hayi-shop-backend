@@ -66,27 +66,55 @@ class SoldOutCheckoutTest extends BranchMenuTestSupport {
 	}
 
 	@Test
+	void aCartItemSoldOutUntilATimeBlocksOnlyPickupsBeforeItEnds() throws Exception {
+		pickupEveryDay();
+		Product latte = product(category(null), 45000);
+		list(latte.id());
+		String[] customer = signIn();
+		add(customer, latte);
+		LocalDate tomorrow = LocalDate.ofInstant(this.clock.instant(), BranchTime.DEFAULT_ZONE).plusDays(1);
+		assertThat(JsonPath.<String>read(preview(customer, tomorrow, "09:00"), "$.pricingResult")).isEqualTo("VALID");
+
+		// sold out until tomorrow 09:30 Branch time (Decision BN1, BE #232)
+		soldOutAction(this.admin, "SOLD_OUT_UNTIL", "{\"type\": \"PRODUCT\", \"id\": \"" + latte.id() + "\"}", null,
+				BranchTime.toInstant(tomorrow, LocalTime.of(9, 30), BranchTime.DEFAULT_ZONE));
+
+		String blocked = preview(customer, tomorrow, "09:00");
+		assertThat(JsonPath.<String>read(blocked, "$.pricingResult")).isEqualTo("BLOCKED");
+		assertThat(JsonPath.<List<String>>read(blocked, "$.lines[0].issues[*].code")).contains("PRODUCT_SOLD_OUT");
+		for (String[] pickup : List.of(new String[] { tomorrow.toString(), "09:30" },
+				new String[] { tomorrow.plusDays(1).toString(), "09:00" })) {
+			String passes = preview(customer, LocalDate.parse(pickup[0]), pickup[1]);
+			assertThat(JsonPath.<String>read(passes, "$.pricingResult")).as(String.join(" ", pickup) + ": " + passes)
+				.isEqualTo("VALID");
+		}
+	}
+
+	@Test
 	void aCartItemSoldOutUntilATimeBlocksCheckoutUntilTheJobReopensIt() throws Exception {
 		pickupEveryDay();
 		Product latte = product(category(null), 45000);
 		list(latte.id());
 		String[] customer = signIn();
 		add(customer, latte);
-		assertThat(JsonPath.<String>read(preview(customer), "$.pricingResult")).isEqualTo("VALID");
+		LocalDate tomorrow = LocalDate.ofInstant(this.clock.instant(), BranchTime.DEFAULT_ZONE).plusDays(1);
 
 		soldOutAction(this.admin, "SOLD_OUT_UNTIL", "{\"type\": \"PRODUCT\", \"id\": \"" + latte.id() + "\"}", null,
 				this.clock.instant().plus(Duration.ofMinutes(2)));
 
-		String blocked = preview(customer);
-		assertThat(JsonPath.<String>read(blocked, "$.pricingResult")).isEqualTo("BLOCKED");
-		assertThat(JsonPath.<List<String>>read(blocked, "$.lines[0].issues[*].code")).contains("PRODUCT_SOLD_OUT");
+		// the Cart without a pickup time is checked now, before the end: blocked
+		String blocked = cartNow(customer);
+		assertThat(JsonPath.<List<String>>read(blocked, "$.items[0].issues[*].code")).contains("PRODUCT_SOLD_OUT");
+		assertThat(JsonPath.<String>read(preview(customer, tomorrow, "09:00"), "$.pricingResult"))
+			.as("tomorrow is after the end (BN1)")
+			.isEqualTo("VALID");
 
 		this.clock.advance(Duration.ofMinutes(3)); // short: the sessions' access tokens stay valid
 		this.reopen.run();
 
-		String passes = preview(customer);
-		assertThat(JsonPath.<String>read(passes, "$.pricingResult")).as(passes).isEqualTo("VALID");
-		assertThat(JsonPath.<List<String>>read(passes, "$.lines[0].issues[*].code")).doesNotContain("PRODUCT_SOLD_OUT");
+		String passes = cartNow(customer);
+		assertThat(JsonPath.<List<String>>read(passes, "$.items[0].issues[*].code")).as(passes)
+			.doesNotContain("PRODUCT_SOLD_OUT");
 	}
 
 	// --- helpers ------------------------------------------------------------------------------------------------
@@ -121,13 +149,26 @@ class SoldOutCheckoutTest extends BranchMenuTestSupport {
 		assertThat(added.getStatus()).as(added.getContentAsString()).isEqualTo(200);
 	}
 
-	private String preview(String[] customer) throws Exception {
-		LocalDate day = LocalDate.ofInstant(this.clock.instant(), BranchTime.DEFAULT_ZONE).plusDays(1);
+	/** Checkout preview for a scheduled pickup on {@code day} at {@code slotStart} (Branch time). */
+	private String preview(String[] customer, LocalDate day, String slotStart) throws Exception {
+		return preview(customer, ("{\"fulfillment\": {\"type\": \"PICKUP\", \"timing\": \"SCHEDULED\","
+				+ " \"requestedDate\": \"%s\", \"slotStart\": \"%s\"}}").formatted(day, slotStart));
+	}
+
+	/** The Cart without {@code at}: its items are checked now. */
+	private String cartNow(String[] customer) throws Exception {
+		MockHttpServletResponse cart = perform(customer,
+				org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+					.get("/api/customer/v1/branches/" + this.branch + "/cart"));
+		assertThat(cart.getStatus()).as(cart.getContentAsString()).isEqualTo(200);
+		return cart.getContentAsString();
+	}
+
+	private String preview(String[] customer, String body) throws Exception {
 		MockHttpServletResponse preview = perform(customer,
 				post("/api/customer/v1/branches/" + this.branch + "/checkout/preview")
 					.contentType(MediaType.APPLICATION_JSON)
-					.content(("{\"fulfillment\": {\"type\": \"PICKUP\", \"timing\": \"SCHEDULED\","
-							+ " \"requestedDate\": \"%s\", \"slotStart\": \"09:30\"}}").formatted(day)));
+					.content(body));
 		assertThat(preview.getStatus()).as(preview.getContentAsString()).isEqualTo(200);
 		return preview.getContentAsString();
 	}
