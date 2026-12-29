@@ -3,8 +3,11 @@ package vn.hayi.shop.order.application;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -24,6 +27,7 @@ import vn.hayi.shop.payment.api.PaymentReviews.EvidenceLink;
 import vn.hayi.shop.payment.api.PaymentReviews.ReviewItem;
 import vn.hayi.shop.payment.api.PaymentReviews.StaffPayment;
 import vn.hayi.shop.shared.concurrency.ExpectedVersion;
+import vn.hayi.shop.staff.api.StaffProfiles;
 
 /**
  * The Payment Review screens of a Branch (API 05 §3.1–§3.2, BE #161): Payment gives the Payments, Order adds what the
@@ -44,8 +48,11 @@ public class BranchPaymentReviews {
 
 	private final PaymentRefunds refunds;
 
+	private final StaffProfiles staff;
+
 	BranchPaymentReviews(PaymentReviews reviews, PaymentSettlements settlements, PaymentObligations obligations,
-			PaymentHolds holds, PaymentRefunds refunds, OrderRepository orders) {
+			PaymentHolds holds, PaymentRefunds refunds, OrderRepository orders, StaffProfiles staff) {
+		this.staff = staff;
 		this.holds = holds;
 		this.refunds = refunds;
 		this.reviews = reviews;
@@ -54,8 +61,9 @@ public class BranchPaymentReviews {
 		this.orders = orders;
 	}
 
+	/** @param staffNames names of the Staff who created or approved the row's open Refund, by user id (BE #231) */
 	public record QueueItem(ReviewItem payment, String orderCode, String orderStatus, LocalTime slotStart,
-			LocalDate requestedDate) {
+			LocalDate requestedDate, Map<UUID, String> staffNames) {
 	}
 
 	public record QueuePage(List<QueueItem> items, long totalItems) {
@@ -70,6 +78,17 @@ public class BranchPaymentReviews {
 		Map<UUID, Order> byId = this.orders.findByIdIn(found.items().stream().map(ReviewItem::orderId).toList())
 			.stream()
 			.collect(Collectors.toMap(Order::getId, Function.identity()));
+		// One lookup for the whole page: the queue's query count must not grow with its rows (BE #231).
+		Set<UUID> staffIds = new HashSet<>();
+		found.items().stream().map(ReviewItem::openRefund).filter(Objects::nonNull).forEach(r -> {
+			if (r.requestedByUserId() != null) {
+				staffIds.add(r.requestedByUserId());
+			}
+			if (r.approvedByUserId() != null) {
+				staffIds.add(r.approvedByUserId());
+			}
+		});
+		Map<UUID, String> names = staffIds.isEmpty() ? Map.of() : this.staff.fullNames(staffIds);
 		return new QueuePage(found.items().stream().map(item -> {
 			Order order = byId.get(item.orderId());
 			if (order == null) {
@@ -78,7 +97,7 @@ public class BranchPaymentReviews {
 						"Payment " + item.paymentId() + " has no Order " + item.orderId());
 			}
 			return new QueueItem(item, order.getOrderCode(), order.getStatus().name(), order.getSlotStart(),
-					order.getRequestedDate());
+					order.getRequestedDate(), names);
 		}).toList(), found.totalItems());
 	}
 

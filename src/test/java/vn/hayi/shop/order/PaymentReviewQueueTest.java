@@ -160,10 +160,65 @@ class PaymentReviewQueueTest extends CustomerOrderTestSupport {
 	}
 
 	@Test
+	void eachRowShowsItsOldestOpenRefundWithWhoCreatedAndApprovedIt() throws Exception {
+		Instant t0 = Instant.parse("2026-12-01T03:00:00Z");
+		UUID anna = staffNamed("Nguyễn Thị Anna");
+		UUID binh = staffNamed("Trần Văn Bình");
+		String none = placeOrder(this.customer, this.branch, 1);
+		transaction(none, "CUSTOMER_REPORTED", null);
+		String system = placeOrder(this.customer, this.branch, 1);
+		set(system, "settlement_status = 'CANCELLED', paid_amount = 30000");
+		UUID systemRefund = refund(system, "REQUESTED", null, null, t0);
+		String approved = placeOrder(this.customer, this.branch, 1);
+		set(approved, "settlement_status = 'PAID', paid_amount = payable_amount");
+		UUID approvedRefund = refund(approved, "APPROVED", anna, binh, t0.plusSeconds(60));
+		String several = placeOrder(this.customer, this.branch, 1);
+		set(several, "settlement_status = 'PAID', paid_amount = payable_amount");
+		refund(several, "COMPLETED", anna, binh, t0.minusSeconds(600)); // closed: neither shown nor counted
+		UUID oldestOpen = refund(several, "REQUESTED", anna, null, t0.plusSeconds(120));
+		refund(several, "PROCESSING", binh, anna, t0.plusSeconds(180));
+
+		String body = queue(null, 0, 50).getContentAsString();
+
+		assertThat(JsonPath.<Object>read(body, item(body, none) + ".openRefund")).as("no refund").isNull();
+
+		String s = item(body, system) + ".openRefund";
+		assertThat(JsonPath.<String>read(body, s + ".refundId")).isEqualTo(systemRefund.toString());
+		assertThat(JsonPath.<Integer>read(body, s + ".amount")).isEqualTo(10000);
+		assertThat(JsonPath.<String>read(body, s + ".status")).isEqualTo("REQUESTED");
+		assertThat(JsonPath.<String>read(body, s + ".method")).isEqualTo("CASH");
+		assertThat(JsonPath.<String>read(body, s + ".createdBy.type")).isEqualTo("SYSTEM");
+		assertThat(JsonPath.<Object>read(body, s + ".createdBy.displayName")).as("a SYSTEM refund has no name (G6)")
+			.isNull();
+		assertThat(JsonPath.<String>read(body, s + ".createdAt")).isEqualTo("2026-12-01T03:00:00Z");
+		assertThat(JsonPath.<Object>read(body, s + ".approvedBy")).isNull();
+		assertThat(JsonPath.<Object>read(body, s + ".approvedAt")).isNull();
+		assertThat(JsonPath.<Integer>read(body, s + ".openRefundCount")).isEqualTo(1);
+
+		String a = item(body, approved) + ".openRefund";
+		assertThat(JsonPath.<String>read(body, a + ".refundId")).isEqualTo(approvedRefund.toString());
+		assertThat(JsonPath.<String>read(body, a + ".status")).isEqualTo("APPROVED");
+		assertThat(JsonPath.<String>read(body, a + ".createdBy.type")).isEqualTo("STAFF");
+		assertThat(JsonPath.<String>read(body, a + ".createdBy.displayName")).isEqualTo("Nguyễn Thị Anna");
+		assertThat(JsonPath.<String>read(body, a + ".approvedBy.displayName")).isEqualTo("Trần Văn Bình");
+		assertThat(JsonPath.<String>read(body, a + ".approvedAt")).isEqualTo("2026-12-01T03:11:00Z");
+
+		String m = item(body, several) + ".openRefund";
+		assertThat(JsonPath.<String>read(body, m + ".refundId")).as("the oldest open one").isEqualTo(oldestOpen.toString());
+		assertThat(JsonPath.<Integer>read(body, m + ".openRefundCount")).as("REQUESTED + PROCESSING").isEqualTo(2);
+		assertThat(JsonPath.<Object>read(body, m + ".approvedBy")).isNull();
+	}
+
+	@Test
 	void aPageCostsTheSameQueriesWhateverItsSize() throws Exception {
+		UUID asker = staffNamed("Lê Thu Hà");
+		UUID approver = staffNamed("Phạm Minh");
 		for (int i = 0; i < 4; i++) {
 			String orderId = placeOrder(this.customer, this.branch, 1);
 			transaction(orderId, "CUSTOMER_REPORTED", null);
+			// open refunds with Staff names on every row (BE #231): their names come in one lookup per page
+			refund(orderId, "APPROVED", asker, approver, Instant.now());
+			refund(orderId, "REQUESTED", null, null, Instant.now());
 		}
 
 		queriesFor(2); // warms the session caches
@@ -455,6 +510,47 @@ class PaymentReviewQueueTest extends CustomerOrderTestSupport {
 				(requestedBy != null) ? UuidBinary.toBytes(requestedBy) : null, now, now, orderId)
 			.update();
 		return id;
+	}
+
+	/**
+	 * A Refund of 10 000 ₫ created at {@code createdAt}; {@code requestedBy} {@code null} is {@code SYSTEM} (G6), an
+	 * {@code approvedBy} is approved 10 minutes after creation.
+	 */
+	private UUID refund(String orderId, String status, UUID requestedBy, UUID approvedBy, Instant createdAt) {
+		UUID id = UuidV7.generate();
+		this.jdbc.sql("""
+				INSERT INTO pay_refund (id, payment_id, refund_code, amount, status, method, reason_code,
+				  requested_by_user_id, approved_by_user_id, approved_at, completed_at, created_at, updated_at)
+				SELECT ?, p.id, ?, 10000, ?, 'CASH', ?, ?, ?, ?, ?, ?, ?
+				FROM pay_payment p WHERE p.order_id = UUID_TO_BIN(?)
+				""").params(UuidBinary.toBytes(id), "HYRF" + id.toString().substring(24).toUpperCase(), status,
+				(requestedBy != null) ? "CUSTOMER_REQUEST" : "ORDER_CANCELLED",
+				(requestedBy != null) ? UuidBinary.toBytes(requestedBy) : null,
+				(approvedBy != null) ? UuidBinary.toBytes(approvedBy) : null,
+				(approvedBy != null) ? createdAt.plus(Duration.ofMinutes(10)) : null,
+				"COMPLETED".equals(status) ? createdAt.plus(Duration.ofMinutes(20)) : null, createdAt, createdAt,
+				orderId)
+			.update();
+		return id;
+	}
+
+	/** A Staff profile with this name (only the name matters here); returns its user id. */
+	private UUID staffNamed(String fullName) {
+		UUID userId = UuidV7.generate();
+		Instant now = Instant.now();
+		this.jdbc.sql("""
+				INSERT INTO stf_staff_profile (id, user_id, employee_code, full_name, status, created_at, updated_at)
+				VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?)
+				""").params(UuidBinary.toBytes(UuidV7.generate()), UuidBinary.toBytes(userId),
+				"E" + UUID.randomUUID().toString().substring(0, 8), fullName, now, now).update();
+		return userId;
+	}
+
+	/** JSONPath of the queue row of this Order in {@code body}. */
+	private static String item(String body, String orderId) {
+		int index = JsonPath.<List<String>>read(body, "$.items[*].orderId").indexOf(orderId);
+		assertThat(index).as("row of order " + orderId).isNotNegative();
+		return "$.items[" + index + "]";
 	}
 
 	private UUID evidence(String status) {

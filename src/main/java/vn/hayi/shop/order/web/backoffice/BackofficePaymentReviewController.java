@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -24,7 +25,11 @@ import vn.hayi.shop.platform.web.spec.backoffice.model.CollectPaymentRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PaymentSettledDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.RejectTransactionRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.VerifyTransactionRequestDto;
+import vn.hayi.shop.payment.api.PaymentReviews.OpenRefund;
 import vn.hayi.shop.payment.api.PaymentReviews.ReviewItem;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PaymentReviewOpenRefundDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PaymentReviewRefundApproverDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PaymentReviewRefundCreatorDto;
 import vn.hayi.shop.payment.api.PaymentReviews.StaffPayment;
 import vn.hayi.shop.platform.security.Permission;
 import vn.hayi.shop.platform.security.RequiresPermission;
@@ -202,7 +207,22 @@ class BackofficePaymentReviewController implements PaymentReviewApi {
 							utc(t.reportedAt()), t.hasEvidence(), t.evidenceUsedElsewhere()))
 					.toList(),
 				utc(p.paymentDueAt()), OrderStatusDto.fromValue(item.orderStatus()), item.slotStart().toString(),
-				item.requestedDate());
+				item.requestedDate(), openRefund(p.openRefund(), item.staffNames()));
+	}
+
+	private static PaymentReviewOpenRefundDto openRefund(OpenRefund r, Map<UUID, String> names) {
+		if (r == null) {
+			return null;
+		}
+		boolean system = r.requestedByUserId() == null;
+		PaymentReviewRefundCreatorDto createdBy = new PaymentReviewRefundCreatorDto(
+				system ? PaymentReviewRefundCreatorDto.TypeEnum.SYSTEM : PaymentReviewRefundCreatorDto.TypeEnum.STAFF,
+				system ? null : names.get(r.requestedByUserId()));
+		PaymentReviewRefundApproverDto approvedBy = (r.approvedByUserId() != null)
+				? new PaymentReviewRefundApproverDto(names.get(r.approvedByUserId())) : null;
+		return new PaymentReviewOpenRefundDto(r.refundId(), r.amount(),
+				PaymentReviewOpenRefundDto.StatusEnum.fromValue(r.status()), RefundMethodDto.fromValue(r.method()),
+				createdBy, utc(r.createdAt()), approvedBy, utc(r.approvedAt()), r.openRefundCount());
 	}
 
 	private static List<PaymentReviewLabelDto> labels(List<String> labels) {

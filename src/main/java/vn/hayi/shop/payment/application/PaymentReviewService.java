@@ -159,11 +159,14 @@ class PaymentReviewService implements PaymentReviews {
 				ORDER BY p.payment_due_at IS NULL, p.payment_due_at, p.created_at, p.id
 				LIMIT :limit OFFSET :offset
 				""".formatted(CANDIDATES, where)).params(params).query(PaymentReviewService::row).list();
-		Map<UUID, List<ReportedTransaction>> reported = reported(rows.stream().map(Row::paymentId).toList());
+		List<UUID> paymentIds = rows.stream().map(Row::paymentId).toList();
+		Map<UUID, List<ReportedTransaction>> reported = reported(paymentIds);
+		Map<UUID, OpenRefund> openRefunds = openRefunds(paymentIds);
 		List<ReviewItem> items = rows.stream()
 			.map(row -> new ReviewItem(row.paymentId(), row.orderId(), names(ReviewLabel.of(row.facts(), now, this.expiringWindow)),
 					row.method(), row.facts().requiredPrepayment(), row.facts().verifiedNetPaid(),
-					reported.getOrDefault(row.paymentId(), List.of()), row.facts().paymentDueAt()))
+					reported.getOrDefault(row.paymentId(), List.of()), row.facts().paymentDueAt(),
+					openRefunds.get(row.paymentId())))
 			.toList();
 		return new ReviewPage(items, total);
 	}
@@ -282,6 +285,45 @@ class PaymentReviewService implements PaymentReviews {
 			})
 			.list();
 		return byPayment;
+	}
+
+	/**
+	 * The oldest open Refund of each page row plus the count of open ones, in one query for the whole page (BE #231:
+	 * the queue's query count must not grow with its rows). Uses {@code ix_pay_refund__open}.
+	 */
+	private Map<UUID, PaymentReviews.OpenRefund> openRefunds(List<UUID> paymentIds) {
+		if (paymentIds.isEmpty()) {
+			return Map.of();
+		}
+		Map<UUID, OpenRefund> byPayment = new LinkedHashMap<>();
+		Map<UUID, Integer> counts = new LinkedHashMap<>();
+		this.jdbc.sql("""
+				SELECT r.payment_id, r.id, r.amount, r.status, r.method, r.requested_by_user_id, r.created_at,
+				  r.approved_by_user_id, r.approved_at
+				FROM pay_refund r
+				WHERE r.payment_id IN (:paymentIds) AND r.status IN ('REQUESTED', 'APPROVED', 'PROCESSING')
+				ORDER BY r.created_at, r.id
+				""")
+			.param("paymentIds", paymentIds.stream().map(UuidBinary::toBytes).toList())
+			.query((rs, n) -> {
+				UUID paymentId = UuidBinary.fromBytes(rs.getBytes("payment_id"));
+				counts.merge(paymentId, 1, Integer::sum);
+				byPayment.putIfAbsent(paymentId, new OpenRefund(UuidBinary.fromBytes(rs.getBytes("id")),
+						rs.getLong("amount"), rs.getString("status"), rs.getString("method"),
+						uuidOrNull(rs.getBytes("requested_by_user_id")), instant(rs, "created_at"),
+						uuidOrNull(rs.getBytes("approved_by_user_id")), instant(rs, "approved_at"), 0));
+				return null;
+			})
+			.list();
+		Map<UUID, OpenRefund> result = new LinkedHashMap<>();
+		byPayment.forEach((paymentId, r) -> result.put(paymentId,
+				new OpenRefund(r.refundId(), r.amount(), r.status(), r.method(), r.requestedByUserId(), r.createdAt(),
+						r.approvedByUserId(), r.approvedAt(), counts.get(paymentId))));
+		return result;
+	}
+
+	private static UUID uuidOrNull(byte[] bytes) {
+		return (bytes != null) ? UuidBinary.fromBytes(bytes) : null;
 	}
 
 	private static List<String> names(java.util.Set<ReviewLabel> labels) {
