@@ -39,3 +39,6 @@ out/
 .env
 *.local.yaml
 /deploy/s3.json
+# deploy/deploy.sh state on the server: temp copy of .env, last good tags, lock, logs (BE #197)
+/deploy/.env.*
+/deploy/.deploy-*

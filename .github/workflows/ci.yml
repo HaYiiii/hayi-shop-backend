@@ -89,6 +89,29 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  # BE #197: the staging deploy workflow and its scripts. Lints them, then runs deploy.sh against a stand-in stack:
+  # a good deploy, a broken version rolled back, a tag without an image refused.
+  deploy-scripts:
+    name: Deploy scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: actionlint
+        run: >-
+          docker run --rm -v "$PWD:/repo" -w /repo
+          rhysd/actionlint:1.7.8@sha256:96d4a8c87dbbfb3bdd324f8fdc285fc3df5261e2decc619a4dd7e8ee52bbfd46 -no-color
+
+      - name: shellcheck
+        run: >-
+          docker run --rm -v "$PWD:/repo" -w /repo
+          koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+          deploy/deploy.sh deploy/deploy-detached.sh deploy/check-client-ip.sh deploy/test/rollback-test.sh deploy/dc.sh
+
+      - name: Rollback test on a local compose stack
+        run: deploy/test/rollback-test.sh
+
   openapi:
     name: OpenAPI lint
     runs-on: ubuntu-latest

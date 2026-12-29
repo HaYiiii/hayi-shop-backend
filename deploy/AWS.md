@@ -49,7 +49,7 @@ deploy/dc.sh logs backend | grep "DEV OTP"
 | Application and OS Images | **Ubuntu** → *Ubuntu Server 24.04 LTS*, Architecture **64-bit (x86)** |
 | Instance type | **t3.medium** |
 | Key pair | *Create new key pair* → tên `hayi-shop`, RSA, `.pem` → tải về, giữ kỹ (mất là không SSH được) |
-| Network settings → Edit | *Create security group* `hayi-shop`, đúng ba rule inbound: **SSH** (22) Source **My IP** (chỉ IP của admin, không bao giờ *Anywhere*); **HTTP** (80) Source *Anywhere*; **HTTPS** (443) Source *Anywhere*. Không mở cổng nào khác |
+| Network settings → Edit | *Create security group* `hayi-shop`, đúng ba rule inbound: **SSH** (22) Source **My IP** (chỉ IP của admin, không bao giờ *Anywhere*; deploy tự động mở tạm cho IP của runner, xem mục 5); **HTTP** (80) Source *Anywhere*; **HTTPS** (443) Source *Anywhere*. Không mở cổng nào khác |
 | Configure storage | **30** GiB, **gp3** (root volume) |
 
 → **Launch instance**.
@@ -84,3 +84,49 @@ Nâng cấp, rollback, khôi phục backup, xử lý lỗi: các mục sau của
 - Tiết kiệm credit: `t3.small` (2 GB, ~$19/tháng) cũng chạy được với `HAYI_BACKEND_MEM_LIMIT=900m`, `HAYI_MYSQL_BUFFER_POOL=256M` và swap 4 GB, nhưng sát giới hạn RAM.
 - **Trước khi hết Free plan:** quyết định nâng cấp hay dời đi; lấy backup ra trước. Dừng hẳn: *Terminate* instance,
   *Release* Elastic IP, xóa volume còn lại.
+
+## 5. Cho GitHub Actions mở SSH tạm thời (deploy tự động)
+
+Security group vẫn chỉ mở cổng 22 cho IP của bạn. Mỗi lần deploy, workflow `deploy-staging` tự thêm một rule SSH cho
+**đúng IP của runner** (`/32`, mô tả `hayi-deploy-run-<run id>`), rồi xoá rule đó ở bước cuối, kể cả khi deploy lỗi
+hoặc bị huỷ (quyết định của bạn trên PR #233). Muốn vậy cần một IAM user chỉ được làm đúng hai việc đó trên đúng
+security group `hayi-shop`.
+
+1. EC2 → Security Groups → `hayi-shop`: chép **Security group ID** (`sg-…`) và region (ví dụ `ap-southeast-1`); lấy
+   Account ID ở góc phải trên.
+2. IAM → Policies → *Create policy* → JSON, thay `<region>`, `<account-id>`, `<sg-id>`; tên `hayi-deploy-ssh-rule`:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": ["ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress"],
+         "Resource": "arn:aws:ec2:<region>:<account-id>:security-group/<sg-id>"
+       }
+     ]
+   }
+   ```
+
+   Không thêm quyền nào khác (không `ec2:*`, không `Describe*`): workflow không cần.
+3. IAM → Users → *Create user* `hayi-deploy`, **không** cho vào Console, *Attach policies directly* →
+   `hayi-deploy-ssh-rule`. Mở user → *Security credentials* → *Create access key* → *Application running outside AWS*.
+   Chép Access key ID và Secret access key **một lần** vào GitHub (bảng dưới), không lưu ở đâu khác.
+4. GitHub → repo backend → Settings → Environments → `staging`:
+
+   | Loại | Tên | Giá trị |
+   |---|---|---|
+   | Secret | `STAGING_AWS_ACCESS_KEY_ID` | Access key ID của `hayi-deploy` |
+   | Secret | `STAGING_AWS_SECRET_ACCESS_KEY` | Secret access key |
+   | Variable | `STAGING_AWS_REGION` | region của EC2, ví dụ `ap-southeast-1` |
+   | Variable | `STAGING_SECURITY_GROUP_ID` | `sg-…` của `hayi-shop` |
+
+   Thiếu `STAGING_SECURITY_GROUP_ID` thì workflow bỏ qua bước mở SSH (dùng khi SSH vào được bằng cách khác).
+
+**Kiểm tra sau mỗi lần chạy:** security group chỉ còn rule SSH của bạn. Nếu runner chết giữa chừng, bước xoá không
+chạy được và rule `hayi-deploy-run-<run id>` còn lại: xoá tay trong EC2 → Security Groups → *Edit inbound rules*.
+Bước xoá báo lỗi trong workflow cũng có nghĩa như vậy.
+
+**Xoay khoá:** IAM → `hayi-deploy` → tạo access key mới, cập nhật hai secret, rồi *Deactivate* và xoá key cũ. Lộ key thì
+người có nó chỉ mở/đóng được rule của security group này, nhưng vẫn phải xoá key ngay.
