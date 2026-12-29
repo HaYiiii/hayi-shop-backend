@@ -58,9 +58,10 @@ class RefundProcessingTest {
 		Payment payment = paid(100_000, 100_000);
 		Refund refund = processing(payment, 40_000);
 
-		refund.fail(LATER);
+		refund.fail("Sai số tài khoản", LATER);
 
 		assertThat(refund.getStatus()).isEqualTo(RefundStatus.FAILED);
+		assertThat(refund.getFailReason()).isEqualTo("Sai số tài khoản");
 		assertThat(refund.getStatus().isOpen()).isFalse();
 		assertThat(refund.getCompletedAt()).isNull();
 		assertThat(payment.getRefundedAmount()).isZero();
@@ -173,7 +174,7 @@ class RefundProcessingTest {
 		Refund refund = in(payment, status);
 
 		assertTransition(() -> refund.complete(payment, null, EVIDENCE, LATER));
-		assertTransition(() -> refund.fail(LATER));
+		assertTransition(() -> refund.fail("Thôi", LATER));
 		assertThat(refund.getStatus()).isEqualTo(status);
 		assertThat(payment.getRefundedAmount()).isZero();
 	}

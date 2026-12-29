@@ -59,9 +59,17 @@ public interface PaymentReviews {
 	}
 
 	/** A Refund of the Payment, as Staff see it (API 05 §3.4). */
+	/**
+	 * A Refund as Staff see it (API 05 §3.4, BK4).
+	 * @param processingStartedAt when start-processing ran (BK7); {@code null} before
+	 * @param failReason why paying back failed; only when {@code FAILED}
+	 * @param hasEvidence whether evidence is linked (only on {@code COMPLETED}); open it with
+	 * {@link PaymentReviews#refundEvidence}
+	 */
 	record StaffRefund(UUID refundId, String refundCode, long amount, String status, String method, String reasonCode,
 			String reasonText, String providerReference, UUID requestedByUserId, UUID approvedByUserId,
-			Instant createdAt, Instant approvedAt, Instant completedAt) {
+			Instant createdAt, Instant approvedAt, Instant processingStartedAt, Instant completedAt, String failReason,
+			boolean hasEvidence) {
 	}
 
 	/** An active Staff hold (Decision BJ7). */

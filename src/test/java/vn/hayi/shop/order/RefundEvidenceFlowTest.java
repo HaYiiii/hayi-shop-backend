@@ -100,6 +100,39 @@ class RefundEvidenceFlowTest extends CustomerOrderTestSupport {
 	}
 
 	@Test
+	void aReloadedPaymentKeepsEvidenceProcessingStartAndFailReason() throws Exception {
+		String completed = completed(evidence());
+		String failed = requested(10_000);
+		assertThat(perform(this.managerSteppedUp, post(refund(this.paymentId, failed) + "/approve")).getStatus())
+			.isEqualTo(200);
+		assertThat(perform(this.manager, post(refund(this.paymentId, failed) + "/start-processing")).getStatus())
+			.isEqualTo(200);
+		MockHttpServletResponse failing = perform(this.manager, post(refund(this.paymentId, failed) + "/fail")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"reason\": \"  Sai số tài khoản  \"}"));
+		assertThat(failing.getStatus()).as(failing.getContentAsString()).isEqualTo(200);
+		String waiting = requested(5_000);
+
+		// A fresh read, as the screen after a reload (FE #146).
+		MockHttpServletResponse reloaded = perform(this.manager, get(path(this.paymentId)));
+
+		assertThat(reloaded.getStatus()).as(reloaded.getContentAsString()).isEqualTo(200);
+		String body = reloaded.getContentAsString();
+		String done = "$.refunds[?(@.refundId == '" + completed + "')]";
+		String bad = "$.refunds[?(@.refundId == '" + failed + "')]";
+		String open = "$.refunds[?(@.refundId == '" + waiting + "')]";
+		assertThat(JsonPath.<java.util.List<Boolean>>read(body, done + ".hasEvidence")).containsExactly(true);
+		assertThat(JsonPath.<java.util.List<String>>read(body, done + ".processingStartedAt")).doesNotContainNull();
+		assertThat(JsonPath.<java.util.List<String>>read(body, done + ".failReason")).containsExactly((String) null);
+		assertThat(JsonPath.<java.util.List<String>>read(body, bad + ".failReason")).containsExactly("Sai số tài khoản");
+		assertThat(JsonPath.<java.util.List<Boolean>>read(body, bad + ".hasEvidence")).containsExactly(false);
+		assertThat(JsonPath.<java.util.List<String>>read(body, bad + ".processingStartedAt")).doesNotContainNull();
+		assertThat(JsonPath.<java.util.List<String>>read(body, open + ".processingStartedAt"))
+			.containsExactly((String) null);
+		assertThat(JsonPath.<java.util.List<Boolean>>read(body, open + ".hasEvidence")).containsExactly(false);
+	}
+
+	@Test
 	void aNewRefundAnswersThePaymentVersionAsETag() throws Exception {
 		MockHttpServletResponse requested = request(10_000);
 

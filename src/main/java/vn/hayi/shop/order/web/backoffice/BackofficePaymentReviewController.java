@@ -176,7 +176,8 @@ class BackofficePaymentReviewController implements PaymentReviewApi {
 					.map(r -> new BranchRefundDto(r.refundId(), r.refundCode(), r.amount(),
 							RefundStatusDto.fromValue(r.status()), RefundMethodDto.fromValue(r.method()), r.reasonCode(),
 							r.reasonText(), r.providerReference(), r.requestedByUserId(), r.approvedByUserId(),
-							utc(r.createdAt()), utc(r.approvedAt()), utc(r.completedAt())))
+							utc(r.createdAt()), utc(r.approvedAt()), utc(r.processingStartedAt()), utc(r.completedAt()),
+							r.failReason(), r.hasEvidence()))
 					.toList(),
 				p.version());
 	}

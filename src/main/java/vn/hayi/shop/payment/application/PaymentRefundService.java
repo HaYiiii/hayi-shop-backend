@@ -259,7 +259,7 @@ class PaymentRefundService implements PaymentRefunds {
 		Payment payment = lock(branchId, paymentId, expected);
 		Refund refund = refund(paymentId, refundId);
 		String from = refund.getStatus().name();
-		refund.fail(now);
+		refund.fail(why, now);
 		this.refunds.save(refund);
 		record(payment, "REFUND_FAIL", Map.of("refundId", refundId, "refundStatus", from),
 				Map.of("refundId", refundId, "refundStatus", refund.getStatus().name(), "amount", refund.getAmount()),

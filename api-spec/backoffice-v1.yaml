@@ -4424,7 +4424,8 @@ components:
       type: object
       description: A Refund as Staff see it (API 05 §3.4, ERD 09 `pay_refund`).
       required: [refundId, refundCode, amount, status, method, reasonCode, reasonText, providerReference,
-        requestedByUserId, approvedByUserId, createdAt, approvedAt, completedAt]
+        requestedByUserId, approvedByUserId, createdAt, approvedAt, processingStartedAt, completedAt, failReason,
+        hasEvidence]
       properties:
         refundId: { type: string, format: uuid }
         refundCode: { type: string }
@@ -4438,7 +4439,10 @@ components:
         approvedByUserId: { type: [string, 'null'], format: uuid }
         createdAt: { type: string, format: date-time }
         approvedAt: { type: [string, 'null'], format: date-time }
+        processingStartedAt: { type: [string, 'null'], format: date-time, description: 'When start-processing ran (BK7, BE #203).' }
         completedAt: { type: [string, 'null'], format: date-time }
+        failReason: { type: [string, 'null'], description: 'Why paying back failed; only when `FAILED` (BE #203).' }
+        hasEvidence: { type: boolean, description: 'Evidence is linked (a `COMPLETED` Refund); open it with `getRefundEvidence` (BE #203).' }
     DownloadLink:
       type: object
       description: API 06 §2.

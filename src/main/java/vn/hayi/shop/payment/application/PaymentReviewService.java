@@ -187,7 +187,8 @@ class PaymentReviewService implements PaymentReviews {
 					.map(r -> new StaffRefund(r.getId(), r.getRefundCode(), r.getAmount(), r.getStatus().name(),
 							r.getMethod().name(), r.getReasonCode(), r.getReasonText(), r.getProviderReference(),
 							r.getRequestedByUserId(), r.getApprovedByUserId(), r.getCreatedAt(), r.getApprovedAt(),
-							r.getCompletedAt()))
+							r.getProcessingStartedAt(), r.getCompletedAt(), r.getFailReason(),
+							r.getEvidenceObjectId() != null))
 					.toList(),
 				payment.getVersion());
 	}
