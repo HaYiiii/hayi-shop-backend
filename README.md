@@ -133,7 +133,7 @@ docker compose -f deploy/compose.yaml --env-file deploy/.env up -d --wait
 - Server chạy SeaweedFS cần `s3.json` riêng (`HAYI_SEAWEEDFS_S3_CONFIG`); `docker/seaweedfs/s3.json` chỉ dành cho dev.
 - `HAYI_RATE_LIMIT_TRUSTED_PROXIES` mặc định là subnet của mạng compose (`HAYI_DOCKER_SUBNET`), vì hai web là hop
   proxy duy nhất tới backend (AU3). Có CDN/ingress phía trước thì thêm dải IP của nó.
-- Hiện app chỉ khởi động với profile `local` (OTP ghi log). Môi trường thật cần OTP sender thật trước đã.
+- `compose.yaml` một mình chạy profile `local`; `compose.server.yaml` chạy `staging` ([docs/staging.md](docs/staging.md)). Cả hai ghi OTP ra log: môi trường thật cần OTP sender thật trước đã.
 
 ## Cấu trúc
 

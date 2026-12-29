@@ -1,6 +1,6 @@
 # Deploy HaYi Shop lên AWS (một máy EC2)
 
-Cả 5 service (MySQL, SeaweedFS, backend, customer-web, backoffice-web) chạy trên **một máy EC2 `t3.small`** ở
+Cả 5 service (MySQL, SeaweedFS, backend, customer-web, backoffice-web) chạy trên **một máy EC2 `t3.medium`** (2 vCPU, 4 GB, x86_64) ở
 Singapore, có **Caddy** đứng trước để cấp HTTPS miễn phí (Let's Encrypt). Không cần Vercel, không cần domain trả phí. Phần chung cho mọi máy chủ: [RUNBOOK.md](RUNBOOK.md).
 
 ```text
@@ -15,10 +15,10 @@ Internet ──443──▶ Caddy ──▶ shop.<host>    → customer-web ─�
   bình thường); backend không cần đi qua Caddy để khởi động.
 - Image lấy từ GHCR (public, `linux/amd64`), nên máy phải là **x86_64**, không phải Arm/Graviton.
 
-**Chi phí (ước tính, kiểm tra bằng AWS Pricing Calculator):** `t3.small` + 30 GB gp3 + IPv4 công khai ≈ $25–30/tháng.
-Tài khoản mới có tối đa **$200 credit, Free plan dùng tối đa 6 tháng**; sau đó phải nâng cấp (trả tiền) hoặc dời đi.
+**Chi phí (ước tính, kiểm tra bằng AWS Pricing Calculator):** `t3.medium` (~$38) + 30 GB gp3 (~$3) + IPv4 công khai (~$4) ≈ $45/tháng.
+Tài khoản mới có tối đa **$200 credit** (đủ khoảng 4 tháng ở mức này), **Free plan dùng tối đa 6 tháng**; hết credit hoặc hết hạn thì phải nâng cấp (trả tiền) hoặc dời đi.
 
-**Giới hạn hiện tại:** backend chỉ khởi động với profile `local`: mã OTP đăng nhập của **khách hàng** (qua số điện
+**Giới hạn hiện tại:** backend chạy profile `staging`: mã OTP đăng nhập của **khách hàng** (qua số điện
 thoại) được **ghi vào log** thay vì gửi SMS. Hợp cho demo, staging nội bộ; chưa mở cho khách thật. Xem mã khi thử
 đăng nhập như khách:
 
@@ -35,7 +35,7 @@ deploy/dc.sh logs backend | grep "DEV OTP"
 2. aws.amazon.com → **Create an AWS Account** → chọn **Free plan**.
 3. Đăng nhập lại bằng root → góc phải tên tài khoản → **Security credentials** → **Assign MFA device** (app
    Authenticator).
-4. **Billing and Cost Management → Budgets → Create budget** → *Monthly cost budget*, số tiền $35, email cảnh báo
+4. **Billing and Cost Management → Budgets → Create budget** → *Monthly cost budget*, số tiền $50, email cảnh báo
    của bạn. AWS gửi mail khi chi tiêu (kể cả trừ vào credit) chạm ngưỡng.
 5. Góc phải trên chọn region **Asia Pacific (Singapore) ap-southeast-1**. Mọi bước sau làm trong region này.
 
@@ -47,10 +47,10 @@ deploy/dc.sh logs backend | grep "DEV OTP"
 |---|---|
 | Name | `hayi-shop` |
 | Application and OS Images | **Ubuntu** → *Ubuntu Server 24.04 LTS*, Architecture **64-bit (x86)** |
-| Instance type | **t3.small** |
+| Instance type | **t3.medium** |
 | Key pair | *Create new key pair* → tên `hayi-shop`, RSA, `.pem` → tải về, giữ kỹ (mất là không SSH được) |
-| Network settings → Edit | *Create security group*; rule có sẵn **SSH** đổi Source thành **My IP**; *Add security group rule* **HTTP** (80) Source *Anywhere*; thêm **HTTPS** (443) Source *Anywhere* |
-| Configure storage | **30** GiB, **gp3** |
+| Network settings → Edit | *Create security group* `hayi-shop`, đúng ba rule inbound: **SSH** (22) Source **My IP** (chỉ IP của admin, không bao giờ *Anywhere*); **HTTP** (80) Source *Anywhere*; **HTTPS** (443) Source *Anywhere*. Không mở cổng nào khác |
+| Configure storage | **30** GiB, **gp3** (root volume) |
 
 → **Launch instance**.
 
@@ -81,6 +81,6 @@ Nâng cấp, rollback, khôi phục backup, xử lý lỗi: các mục sau của
 
 - Chép backup về máy bạn: `scp -i ~/Downloads/hayi-shop.pem 'ubuntu@13.250.1.2:backup/*.sql.gz' ./`.
 - SSH không vào được: IP của bạn đổi, sửa rule SSH trong security group về *My IP* mới.
-- Backend bị kill vì thiếu RAM dù đã có swap: nâng lên `t3.medium` (tốn credit gấp đôi).
+- Tiết kiệm credit: `t3.small` (2 GB, ~$19/tháng) cũng chạy được với `HAYI_BACKEND_MEM_LIMIT=900m`, `HAYI_MYSQL_BUFFER_POOL=256M` và swap 4 GB, nhưng sát giới hạn RAM.
 - **Trước khi hết Free plan:** quyết định nâng cấp hay dời đi; lấy backup ra trước. Dừng hẳn: *Terminate* instance,
   *Release* Elastic IP, xóa volume còn lại.

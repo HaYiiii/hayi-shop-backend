@@ -22,7 +22,7 @@ Internet ──443──▶ Caddy ──▶ shop.<host>    → customer-web ─�
 miễn phí: IP `13.250.1.2` → `13-250-1-2.sslip.io`); email Owner; token GitHub `read:packages` **chỉ khi** package
 GHCR để private (hiện đang public).
 
-**Giới hạn hiện tại:** backend chỉ khởi động với profile `local`: mã OTP của **khách hàng** được ghi vào log thay vì
+**Giới hạn hiện tại:** backend chạy profile `staging` ([docs/staging.md](../docs/staging.md)): mã OTP của **khách hàng** được ghi vào log thay vì
 gửi SMS. Hợp cho staging, chưa mở cho khách thật. Xem mã: `deploy/dc.sh logs backend | grep "DEV OTP"`.
 
 ---
@@ -31,10 +31,10 @@ gửi SMS. Hợp cho staging, chưa mở cho khách thật. Xem mã: `deploy/dc.
 
 SSH vào máy (Ubuntu 24.04), rồi:
 
-**Swap** (máy 2 GB RAM cần thêm):
+**Swap** (dự phòng lúc build/pull hoặc khi RAM chạm trần; máy 4 GB vẫn nên có):
 
 ```bash
-sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 ```
 
 **Tường lửa:** trên cloud, dùng security group / firewall của nhà cung cấp (chỉ 22 từ IP của bạn, 80 và 443 từ mọi
@@ -46,7 +46,7 @@ sudo ufw allow 22/tcp && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp && sudo
 
 > Docker tự mở cổng nó publish, đi vòng qua `ufw`; vì vậy `compose.server.yaml` chỉ publish 80/443 của Caddy.
 
-**Docker** (kèm Compose 2.24+, cần cho `!reset`):
+**Docker Engine + plugin Compose** (script chính thức cài `docker-ce` và `docker-compose-plugin`; cần Compose 2.24+ cho `!reset`):
 
 ```bash
 curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker "$USER"
@@ -169,5 +169,5 @@ Sang máy mới: cài theo mục 1 nhưng **chép `deploy/.env` và `deploy/s3.j
 | Trình duyệt báo lỗi chứng chỉ | `deploy/dc.sh logs caddy`. Cổng 80/443 phải mở. Let's Encrypt giới hạn số chứng chỉ cho sslip.io: nếu bị chặn, dùng DuckDNS hoặc domain thật, sửa `HAYI_PUBLIC_HOST`, chạy lại `up` |
 | `502` ngay sau khi `up` | các web chưa sẵn sàng: chờ `deploy/dc.sh ps` báo `healthy` |
 | `backend` không `healthy` | `deploy/dc.sh logs backend`. Thiếu biến trong `.env` thì app dừng và ghi rõ biến nào |
-| Backend bị kill (`Exited (137)`) | thiếu RAM: kiểm tra swap; thử `HAYI_BACKEND_MEM_LIMIT=1100m` trong `.env`, hoặc máy 4 GB |
+| Backend bị kill (`Exited (137)`) | chạm trần RAM của container: `docker stats --no-stream`; tăng `HAYI_BACKEND_MEM_LIMIT` (mặc định `1536m`) trong `.env`. Máy 2 GB: đặt `900m` và `HAYI_MYSQL_BUFFER_POOL=256M`, thêm swap 4 GB |
 | Upload ảnh lỗi | DevTools → Network, xem request tới `storage.<host>`: lỗi CORS hay 403 |

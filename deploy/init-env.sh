@@ -54,10 +54,9 @@ MYSQL_USER=hayi
 MYSQL_PASSWORD=${mysql_password}
 MYSQL_ROOT_PASSWORD=${mysql_root_password}
 
-# Only profile that starts today (OTP codes go to the log). Change once a real OTP sender exists.
-SPRING_PROFILES_ACTIVE=local
+# The backend runs on the staging profile (set in compose.server.yaml, docs/staging.md). JWT issuer defaults to
+# https://admin.<host>; set HAYI_SECURITY_ISSUER to override.
 HAYI_SECURITY_SIGNING_KEY='${signing_key}'
-HAYI_SECURITY_ALLOW_EPHEMERAL_KEY=false
 # Never change it: TOTP secrets enrolled so far are encrypted with it.
 HAYI_SECURITY_MFA_ENCRYPTION_KEY='${mfa_key}'
 

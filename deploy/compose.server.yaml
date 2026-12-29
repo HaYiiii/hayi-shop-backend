@@ -1,5 +1,6 @@
-# One server (a VPS, AWS EC2 t3.small, …) on top of compose.yaml: Caddy in front with automatic HTTPS, buckets
-# created and checked by storage-init, memory caps for 2 GB plus swap, images by immutable commit sha (BE #196).
+# One server (AWS EC2 t3.medium, 4 GB, or any x86_64 VPS) on top of compose.yaml: the backend on the `staging`
+# profile (docs/staging.md), Caddy in front with automatic HTTPS, buckets created and checked by storage-init, memory
+# caps for 4 GB, images by immutable commit sha (BE #196).
 # Runbook: deploy/RUNBOOK.md. Needs Docker Compose 2.24+ (`!reset`).
 #
 #   docker compose -f deploy/compose.yaml -f deploy/compose.server.yaml --env-file deploy/.env up -d --wait
@@ -44,9 +45,9 @@ services:
     entrypoint: ['sh', '/storage-init.sh']
 
   mysql:
-    # performance_schema alone takes a few hundred MB; not worth it on a 2 GB machine.
+    # performance_schema alone takes a few hundred MB; not worth it on a small machine.
     command: ['--default-time-zone=+00:00', '--character-set-server=utf8mb4', '--collation-server=utf8mb4_0900_ai_ci',
-              '--performance-schema=OFF', '--innodb-buffer-pool-size=256M']
+              '--performance-schema=OFF', '--innodb-buffer-pool-size=${HAYI_MYSQL_BUFFER_POOL:-512M}']
 
   seaweedfs:
     ports: !reset []
@@ -54,12 +55,22 @@ services:
   backend:
     image: ghcr.io/hayiiii/hayi-shop-backend:${HAYI_BACKEND_TAG:?set HAYI_BACKEND_TAG to a backend commit sha (deploy/RUNBOOK.md)}
     # The image sizes the heap at 75% of the container limit, so this limit is what keeps the JVM in bounds.
-    mem_limit: ${HAYI_BACKEND_MEM_LIMIT:-900m}
+    mem_limit: ${HAYI_BACKEND_MEM_LIMIT:-1536m}
     depends_on:
       storage-init:
         condition: service_completed_successfully
     environment:
+      # Staging profile (BE #195, docs/staging.md): every value from here, a blank required one stops the start.
+      SPRING_PROFILES_ACTIVE: staging
+      HAYI_DB_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-hayi_shop}
+      HAYI_DB_USERNAME: ${MYSQL_USER:-hayi}
+      HAYI_DB_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD}
+      HAYI_SECURITY_ISSUER: ${HAYI_SECURITY_ISSUER:-https://admin.${HAYI_PUBLIC_HOST}}
+      HAYI_SECURITY_SIGNING_KEY: ${HAYI_SECURITY_SIGNING_KEY:?set HAYI_SECURITY_SIGNING_KEY (deploy/init-env.sh)}
+      # Public URL, used by the backend and by browsers (presigned PUT, Decision AF1); public images are served from
+      # <base>/<bucket>/<key>, the same Caddy host.
       HAYI_STORAGE_ENDPOINT: ${HAYI_STORAGE_ENDPOINT:-https://storage.${HAYI_PUBLIC_HOST}}
+      HAYI_STORAGE_PUBLIC_BASE_URL: ${HAYI_STORAGE_PUBLIC_BASE_URL:-https://storage.${HAYI_PUBLIC_HOST}}
       HAYI_STORAGE_CREATE_BUCKET: 'false'
 
   customer-web:
