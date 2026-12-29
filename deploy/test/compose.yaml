@@ -1,0 +1,19 @@
+# Stand-in stack for deploy/test/rollback-test.sh: the three services deploy/deploy.sh pulls and smoke-checks, with
+# images from a throwaway local registry, tagged like the real ones (commit shas).
+name: hayi-deploy-test
+
+services:
+  backend:
+    image: localhost:${HAYI_TEST_REGISTRY_PORT:-5555}/hayi-deploy-test/app:${HAYI_BACKEND_TAG:?}
+    environment:
+      PORT: '8080'
+
+  customer-web:
+    image: localhost:${HAYI_TEST_REGISTRY_PORT:-5555}/hayi-deploy-test/app:${HAYI_FRONTEND_TAG:?}
+    environment:
+      PORT: '3000'
+
+  backoffice-web:
+    image: localhost:${HAYI_TEST_REGISTRY_PORT:-5555}/hayi-deploy-test/app:${HAYI_FRONTEND_TAG:?}
+    environment:
+      PORT: '8080'

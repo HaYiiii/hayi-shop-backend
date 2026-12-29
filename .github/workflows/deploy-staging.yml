@@ -1,0 +1,139 @@
+# Deploy to staging (BE #197, deploy/RUNBOOK.md §7): over SSH, deploy/deploy.sh pulls the image tags, runs
+# `up -d --wait`, smoke-checks and rolls back to the running tags if anything fails.
+#
+# Triggers:
+# - backend CI green on a push to main: deploys that backend commit, the frontend tag stays as it is;
+# - repository_dispatch `frontend-images-pushed` with client_payload.frontend_tag (sent by the frontend repo's
+#   image job once it has a token for this repo, RUNBOOK §7): deploys that frontend commit;
+# - by hand (Actions → Deploy staging → Run workflow), optionally with tags; an older sha is a manual rollback.
+#
+# Until the user has added the STAGING_SSH_* secrets to the `staging` environment, every run is a dry run: it
+# checks the tags and prints what it would do, and succeeds.
+name: Deploy staging
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  repository_dispatch:
+    types: [frontend-images-pushed]
+  workflow_dispatch:
+    inputs:
+      backend_tag:
+        description: Backend commit sha (40 hex); empty keeps the one running
+        required: false
+        default: ''
+      frontend_tag:
+        description: Frontend commit sha (40 hex); empty keeps the one running
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# One deploy at a time, in order; never cancel one halfway (it could be rolling back).
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to staging
+    # From CI only after a green push to main (not a PR run).
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging
+    env:
+      SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+      SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+      # Variables, not secrets: neither is sensitive.
+      APP_DIR: ${{ vars.STAGING_APP_DIR || 'hayi-shop-backend' }}
+      PUBLIC_HOST: ${{ vars.STAGING_PUBLIC_HOST }}
+    steps:
+      - name: Pick the image tags
+        id: tags
+        env:
+          EVENT: ${{ github.event_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_BACKEND: ${{ inputs.backend_tag }}
+          INPUT_FRONTEND: ${{ inputs.frontend_tag }}
+          DISPATCH_FRONTEND: ${{ github.event.client_payload.frontend_tag }}
+        run: |
+          backend=''
+          frontend=''
+          case "$EVENT" in
+            workflow_run) backend="$RUN_SHA" ;;
+            repository_dispatch) frontend="$DISPATCH_FRONTEND" ;;
+            workflow_dispatch) backend="$INPUT_BACKEND"; frontend="$INPUT_FRONTEND" ;;
+          esac
+          if [ "$EVENT" = repository_dispatch ] && [ -z "$frontend" ]; then
+            echo "::error::repository_dispatch needs client_payload.frontend_tag"
+            exit 1
+          fi
+          args=''
+          for pair in "backend=$backend" "frontend=$frontend"; do
+            name="${pair%%=*}"
+            tag="${pair#*=}"
+            [ -z "$tag" ] && continue
+            if ! [[ "$tag" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::$name tag '$tag' is not a full commit sha"
+              exit 1
+            fi
+            args="$args --$name $tag"
+          done
+          echo "args=$args" >> "$GITHUB_OUTPUT"
+          echo "Deploy arguments:${args:- (none: redeploy the running tags)}"
+
+      - name: Dry run (no staging secrets yet)
+        if: env.SSH_HOST == ''
+        env:
+          ARGS: ${{ steps.tags.outputs.args }}
+        run: |
+          echo "::notice::Dry run: secret STAGING_SSH_HOST is not set in the staging environment (deploy/RUNBOOK.md §7)."
+          echo "Would run on the server: cd $APP_DIR && git fetch origin main && git merge --ff-only FETCH_HEAD && deploy/deploy.sh$ARGS"
+
+      - name: Set up SSH
+        if: env.SSH_HOST != ''
+        env:
+          SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+        run: |
+          for name in SSH_USER SSH_KEY KNOWN_HOSTS; do
+            if [ -z "${!name}" ]; then
+              echo "::error::secret STAGING_$name is missing in the staging environment (deploy/RUNBOOK.md §7)"
+              exit 1
+            fi
+          done
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/staging
+          chmod 600 ~/.ssh/staging
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host staging\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/staging\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  ServerAliveInterval 30\n' \
+            "$SSH_HOST" "$SSH_USER" > ~/.ssh/config
+
+      # Deploy files come from main (fast-forward only: the server checkout has no local commits); the images from the
+      # tags. deploy.sh exits 1 after a successful rollback and 2 when the rollback failed too.
+      - name: Deploy, smoke-check, roll back on failure
+        if: env.SSH_HOST != ''
+        env:
+          ARGS: ${{ steps.tags.outputs.args }}
+        run: |
+          # shellcheck disable=SC2029 # the directory and the tags are meant to expand here, on the runner
+          ssh staging "cd $APP_DIR && git fetch --quiet origin main && git merge --ff-only --quiet FETCH_HEAD && deploy/deploy.sh$ARGS"
+
+      # Planner note (FE #151): the backend must see the runner's address, not the forged X-Forwarded-For nor a proxy.
+      - name: Client IP through Caddy and customer-web
+        if: env.SSH_HOST != '' && env.PUBLIC_HOST != ''
+        run: |
+          marker="hayi-deploy-smoke/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -X POST \
+            "https://shop.$PUBLIC_HOST/api/customer/v1/auth/login" \
+            -A "$marker" -H 'X-Forwarded-For: 203.0.113.7' -H 'Content-Type: application/json' \
+            -d '{"phone": "0300000000", "password": "deploy smoke check, not a password"}')
+          echo "failed login answered $status"
+          # shellcheck disable=SC2029 # $marker expands here; ${SSH_CLIENT} is escaped and expands on the server
+          ssh staging "cd $APP_DIR && deploy/check-client-ip.sh $marker \"\${SSH_CLIENT%% *}\""

@@ -17,6 +17,9 @@ Internet ──443──▶ Caddy ──▶ shop.<host>    → customer-web ─�
 | `storage-init.sh` | chạy mỗi lần `up`: tạo bucket, **chứng minh bucket private từ chối GET ẩn danh** (403) và bucket public đọc được; sai thì backend không khởi động |
 | `backup.sh` / `restore.sh` | dump MySQL mỗi đêm, giữ 7 ngày / khôi phục một bản dump |
 | `Caddyfile` | ba host; `flush_interval -1` để SSE không bị Caddy giữ lại |
+| `deploy.sh` | đổi tag, `pull`, `up --wait`, smoke check, tự rollback về tag cũ nếu lỗi (mục 7) |
+| `check-client-ip.sh` | kiểm tra backend thấy đúng IP client qua Caddy → customer-web (workflow deploy gọi) |
+| `test/rollback-test.sh` | thử `deploy.sh` trên một stack giả (CI job "Deploy scripts") |
 
 **Bạn phải tự chuẩn bị** (cũng ghi ở đầu `env.example`): máy chủ x86_64 mở cổng 22/80/443; host công khai (sslip.io
 miễn phí: IP `13.250.1.2` → `13-250-1-2.sslip.io`); email Owner; token GitHub `read:packages` **chỉ khi** package
@@ -113,6 +116,8 @@ Chỉ chọn commit mà CI đã xanh, không thì image chưa tồn tại.
 
 ## 3. Nâng cấp
 
+Bình thường việc này chạy tự động sau mỗi lần CI `main` xanh (mục 7); các bước tay dưới đây vẫn đúng khi cần.
+
 1. **Backup trước:** `deploy/backup.sh`. Ghi lại hai tag đang chạy: `grep _TAG deploy/.env`.
 2. Cập nhật file deploy: `git pull`.
 3. Sửa `HAYI_BACKEND_TAG` / `HAYI_FRONTEND_TAG` trong `deploy/.env` sang SHA mới (`nano deploy/.env`).
@@ -157,6 +162,49 @@ Sang máy mới: cài theo mục 1 nhưng **chép `deploy/.env` và `deploy/s3.j
 | Dừng cả stack (giữ dữ liệu) | `deploy/dc.sh down` (**không** thêm `-v`: `-v` xóa luôn database và ảnh) |
 | RAM | `free -h`, `docker stats --no-stream` |
 
+## 7. Deploy tự động từ GitHub Actions
+
+Workflow `.github/workflows/deploy-staging.yml` (BE #197) SSH vào máy và chạy `deploy/deploy.sh`, làm đúng mục 3 và
+mục 4 (trường hợp không có migration) một cách tự động:
+
+1. ghi tag mới vào `deploy/.env`, `pull` image (tag chưa có image → dừng ngay, **không** đổi gì);
+2. `deploy/backup.sh` (dump MySQL vào `~/backup`, như cron đêm; lỗi → dừng, không đổi gì). Stack phải đang chạy, nên
+   lần khởi động đầu tiên vẫn làm tay theo mục 1;
+3. `up -d --wait`, rồi smoke check từ trong mạng compose: backend readiness, customer-web và backoffice-web trả 2xx;
+4. lỗi → ghi lại tag cũ, `up` lại, smoke check lại. Exit `1` = đã rollback xong, `2` = rollback cũng lỗi (vào máy xem
+   ngay: `deploy/dc.sh ps`, `deploy/dc.sh logs backend`);
+5. thêm một bước: từ runner gửi một lần đăng nhập sai tới `https://shop.<host>` với `X-Forwarded-For` giả, rồi kiểm tra
+   backend ghi đúng IP của runner (không phải IP giả, không phải IP proxy). Sai → workflow đỏ, **không** rollback
+   (đây là lỗi cấu hình proxy, không phải lỗi phiên bản).
+
+**Khi nào chạy:** CI của backend xanh trên `main` (deploy SHA backend đó, giữ tag frontend); chạy tay ở Actions →
+*Deploy staging* → *Run workflow* (nhập tag, bỏ trống = giữ tag đang chạy; nhập SHA cũ = rollback bằng tay); và
+`repository_dispatch` loại `frontend-images-pushed` với `client_payload.frontend_tag`. Repo frontend chưa gửi sự
+kiện này (cần một token có quyền trên repo backend): cho tới lúc đó, deploy frontend mới bằng cách chạy tay.
+
+Rollback tự động **không** lùi migration: bản mới đã chạy migration thì làm theo mục 4 (khôi phục backup) nếu cần.
+`deploy/` trên máy luôn được cập nhật theo `main` (fast-forward) trước khi chạy, kể cả khi deploy một SHA cũ.
+
+**Bạn phải thêm** (Settings → Environments → `staging`; workflow tự tạo environment ở lần chạy đầu, bạn có thể thêm
+người duyệt sau):
+
+| Loại | Tên | Giá trị |
+|---|---|---|
+| Secret | `STAGING_SSH_HOST` | IP hoặc tên máy chủ |
+| Secret | `STAGING_SSH_USER` | user SSH, ví dụ `ubuntu` (thuộc nhóm `docker`) |
+| Secret | `STAGING_SSH_KEY` | private key **riêng cho deploy** (`ssh-keygen -t ed25519 -f hayi-deploy -N ''`; thêm `hayi-deploy.pub` vào `~/.ssh/authorized_keys` trên máy) |
+| Secret | `STAGING_SSH_KNOWN_HOSTS` | kết quả của `ssh-keyscan -t ed25519 <host>` (kiểm tra fingerprint với máy trước) |
+| Variable | `STAGING_PUBLIC_HOST` | như `HAYI_PUBLIC_HOST`, ví dụ `13-250-1-2.sslip.io`; thiếu thì bỏ qua bước kiểm tra IP |
+| Variable | `STAGING_APP_DIR` | thư mục clone trên máy, tính từ home (mặc định `hayi-shop-backend`) |
+
+Package GHCR đang public nên máy không cần token. Nếu chuyển sang private: `docker login ghcr.io` một lần trên máy
+bằng token `read:packages` (mục 1); workflow không mang token này.
+
+**Chạy thử (dry run):** chưa có `STAGING_SSH_HOST` thì mọi lần chạy chỉ kiểm tra tag và in lệnh sẽ chạy, rồi xanh.
+Sau khi thêm secret: chạy tay một lần không nhập tag (deploy lại đúng tag đang chạy) để thử SSH và smoke check.
+
+**Chạy tay trên máy** (cùng script): `deploy/deploy.sh --backend <sha> --frontend <sha>` (bỏ một tham số = giữ tag đó).
+
 ## Gặp lỗi
 
 | Triệu chứng | Xem / sửa |
@@ -171,3 +219,6 @@ Sang máy mới: cài theo mục 1 nhưng **chép `deploy/.env` và `deploy/s3.j
 | `backend` không `healthy` | `deploy/dc.sh logs backend`. Thiếu biến trong `.env` thì app dừng và ghi rõ biến nào |
 | Backend bị kill (`Exited (137)`) | chạm trần RAM của container: `docker stats --no-stream`; tăng `HAYI_BACKEND_MEM_LIMIT` (mặc định `1536m`) trong `.env`. Máy 2 GB: đặt `900m` và `HAYI_MYSQL_BUFFER_POOL=256M`, thêm swap 4 GB |
 | Upload ảnh lỗi | DevTools → Network, xem request tới `storage.<host>`: lỗi CORS hay 403 |
+| Workflow deploy: `Host key verification failed` | `STAGING_SSH_KNOWN_HOSTS` sai hoặc máy đổi key: chạy lại `ssh-keyscan`, kiểm tra fingerprint |
+| Workflow deploy: `Not possible to fast-forward` | checkout trên máy có commit/sửa cục bộ: `git status` trên máy, trả về `main` |
+| Workflow deploy: `client IP: backend saw …` | Caddy hoặc customer-web không chuyển đúng `X-Forwarded-For`, hoặc `HAYI_RATE_LIMIT_TRUSTED_PROXIES` sai (Decision AU3, W9) |
