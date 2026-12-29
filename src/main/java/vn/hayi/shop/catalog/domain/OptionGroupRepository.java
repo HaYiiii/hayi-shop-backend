@@ -23,6 +23,10 @@ public interface OptionGroupRepository extends Repository<OptionGroup, UUID> {
 	@Query("select g from OptionGroup g join g.items i where i.id = :itemId")
 	Optional<OptionGroup> findByItemId(UUID itemId);
 
+	/** The groups holding these items, archived or not. */
+	@Query("select distinct g from OptionGroup g join g.items i where i.id in :itemIds")
+	List<OptionGroup> findByItemIdIn(Collection<UUID> itemIds);
+
 	List<OptionGroup> findAllByOrderByCodeAsc();
 
 	List<OptionGroup> findByStatusOrderByCodeAsc(OptionStatus status);
