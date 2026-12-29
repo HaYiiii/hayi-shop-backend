@@ -72,8 +72,11 @@ Spring Boot layered jar, user `hayi` không phải root, `TZ=UTC`, cổng `8080`
   `HAYI_SECURITY_MFA_ENCRYPTION_KEY`, `HAYI_STORAGE_*` (xem `application.yaml`). Health:
   `/actuator/health/liveness` và `/actuator/health/readiness`.
 
-Chạy thử local trên MySQL của `compose.yaml` (khóa tạm và profile `local` chỉ cho máy dev, như `bootRun`; chưa có
-OTP sender thật nên ngoài `local` app chưa khởi động được):
+Staging chạy image này với profile `staging`, mọi giá trị từ biến môi trường: xem [docs/staging.md](docs/staging.md)
+(BE #195). Chưa có OTP sender thật: adapter dev (ghi mã ra log) chỉ có ở `local`, `test`, `staging`; profile khác
+không khởi động được cho tới khi có nhà cung cấp SMS.
+
+Chạy thử local trên MySQL của `compose.yaml` (khóa tạm và profile `local` chỉ cho máy dev, như `bootRun`):
 
 ```bash
 docker build -t hayi-shop-backend:local .
