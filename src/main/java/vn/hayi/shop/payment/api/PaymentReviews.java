@@ -30,6 +30,13 @@ public interface PaymentReviews {
 	 */
 	EvidenceLink evidence(UUID branchId, UUID paymentId, UUID transactionId);
 
+	/**
+	 * A short-lived signed URL of the evidence linked when the Refund was completed (API 05 §3.4, BH8, BE #203).
+	 * @throws vn.hayi.shop.shared.error.DomainException {@code PAYMENT_NOT_FOUND}, {@code REFUND_NOT_FOUND},
+	 * {@code PAYMENT_EVIDENCE_NOT_FOUND} when it has none or it is no longer usable
+	 */
+	EvidenceLink refundEvidence(UUID branchId, UUID paymentId, UUID refundId);
+
 	record ReviewPage(List<ReviewItem> items, long totalItems) {
 	}
 

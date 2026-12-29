@@ -208,7 +208,7 @@ class BackofficePaymentReviewController implements PaymentReviewApi {
 		return labels.stream().map(PaymentReviewLabelDto::fromValue).toList();
 	}
 
-	private static OffsetDateTime utc(Instant instant) {
+	static OffsetDateTime utc(Instant instant) {
 		return (instant != null) ? instant.atOffset(ZoneOffset.UTC) : null;
 	}
 

@@ -95,6 +95,11 @@ public class BranchPaymentReviews {
 		return this.reviews.evidence(branchId, paymentId, transactionId);
 	}
 
+	/** The evidence of a completed Refund (BE #203); the caller has checked {@code PAYMENT_VIEW}. */
+	public EvidenceLink refundEvidence(UUID branchId, UUID paymentId, UUID refundId) {
+		return this.reviews.refundEvidence(branchId, paymentId, refundId);
+	}
+
 	/** The Payment after a Staff command, and whether its Order may now be confirmed (Payment §9.12, Decision C). */
 	public record Settled(BranchPayment payment, boolean orderEligibleForConfirmation) {
 	}

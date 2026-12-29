@@ -3618,7 +3618,9 @@ paths:
             schema: { $ref: '#/components/schemas/RequestRefundRequest' }
       responses:
         '201':
-          description: The new Refund and the Payment with it.
+          description: The new Refund and the Payment with it; the `ETag` is the Payment version (BE #203).
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefundRequested' }
@@ -3926,6 +3928,34 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '412': { $ref: '#/components/responses/VersionConflict' }
+  /branches/{branchId}/payments/{paymentId}/refunds/{refundId}/evidence:
+    parameters:
+      - $ref: '#/components/parameters/BranchId'
+      - $ref: '#/components/parameters/PaymentIdPath'
+      - $ref: '#/components/parameters/RefundIdPath'
+    get:
+      tags: [Refunds]
+      operationId: getRefundEvidence
+      summary: A short-lived link to the evidence of a completed Refund
+      description: |
+        `PAYMENT_VIEW` at the Branch (API 05 §3.4, Decision BH8, BE #203). A signed `GET` of the private
+        `REFUND_EVIDENCE` object linked when the Refund was completed (BK7), valid 5 minutes; ask again for a new one.
+        Payment of another Branch or unknown → `404 PAYMENT_NOT_FOUND`; Refund not of this Payment →
+        `404 REFUND_NOT_FOUND`; no evidence (not `COMPLETED`), or it is no longer usable →
+        `404 PAYMENT_EVIDENCE_NOT_FOUND`. `Cache-Control: no-store`.
+      responses:
+        '200':
+          description: The link.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DownloadLink' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`PAYMENT_NOT_FOUND`, `REFUND_NOT_FOUND` or `PAYMENT_EVIDENCE_NOT_FOUND`'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /branches/{branchId}/payments/{paymentId}/transactions/{transactionId}/evidence:
     parameters:
       - $ref: '#/components/parameters/BranchId'
