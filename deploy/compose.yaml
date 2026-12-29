@@ -53,7 +53,7 @@ services:
       seaweedfs:
         condition: service_started
     environment:
-      # Until a real OTP sender exists the app only starts with the `local` profile (README "Container image").
+      # `local` here (dev defaults); compose.server.yaml runs `staging`. No real OTP sender yet in either (README).
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local}
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-hayi_shop}
       SPRING_DATASOURCE_USERNAME: ${MYSQL_USER:-hayi}
