@@ -76,6 +76,11 @@ services:
       HAYI_RATE_LIMIT_TRUSTED_PROXIES: ${HAYI_RATE_LIMIT_TRUSTED_PROXIES:-${HAYI_DOCKER_SUBNET:-172.30.0.0/24}}
       HAYI_BOOTSTRAP_OWNER_EMAIL: ${HAYI_BOOTSTRAP_OWNER_EMAIL:-}
       HAYI_BOOTSTRAP_OWNER_PASSWORD: ${HAYI_BOOTSTRAP_OWNER_PASSWORD:-}
+      # UAT data (BE #198): runbook §1. The QR receiver is the shop's real account, so it lives only in .env.
+      HAYI_STAGING_SEED: ${HAYI_STAGING_SEED:-false}
+      HAYI_SEED_QR_BANK_CODE: ${HAYI_SEED_QR_BANK_CODE:-}
+      HAYI_SEED_QR_ACCOUNT_NO: ${HAYI_SEED_QR_ACCOUNT_NO:-}
+      HAYI_SEED_QR_ACCOUNT_NAME: ${HAYI_SEED_QR_ACCOUNT_NAME:-}
     extra_hosts:
       - 'storage.localhost:host-gateway'
     # The JRE image has neither curl nor wget: ask the readiness probe over bash's /dev/tcp.

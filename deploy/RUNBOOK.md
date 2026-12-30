@@ -93,6 +93,38 @@ deploy/dc.sh logs storage-init
 (Decision K3), rồi đăng ký TOTP (quét QR, lưu mã khôi phục). Xong thì xóa hai dòng `HAYI_BOOTSTRAP_OWNER_*` trong
 `deploy/.env` và chạy lại `deploy/dc.sh up -d --wait`.
 
+**Dữ liệu UAT (chỉ staging, BE #198):** trong `deploy/.env` đặt `HAYI_STAGING_SEED=true` và ba dòng
+`HAYI_SEED_QR_*` (tài khoản nhận chuyển khoản thật của shop; mã ngân hàng theo danh sách VietQR, ví dụ `VCB`), rồi
+`deploy/dc.sh up -d --wait`. Lúc khởi động backend tạo, nếu chưa có:
+
+| Gì | Chi tiết |
+|---|---|
+| Branch `UAT-HCM` | `ACTIVE`, mở 07:00–21:00 mỗi ngày |
+| Nhận tại quầy | slot 15 phút 07:30–20:30, đặt trước tối đa 7 ngày, 20 đơn/slot |
+| Thanh toán | `PAY_AT_STORE` (mặc định) và `MANUAL_QR_TRANSFER` trả trước toàn bộ với người nhận trên; thiếu `HAYI_SEED_QR_*` thì QR tắt (log `WARN`) |
+| Menu | danh mục "Cà phê", 3 món (M/L) đang bán ở Branch đó |
+| Nhân viên | `uat.manager@`, `uat.counter@`, `uat.barista@uat.hayi.vn` (MANAGER / STAFF / BARISTA) |
+
+Chạy lại không tạo trùng; cái gì đã có (sửa tay cũng vậy) thì giữ nguyên. Mật khẩu tạm của nhân viên **không** được
+ghi ra đâu: Owner vào **Nhân viên → Đặt lại mật khẩu** cho từng người (mật khẩu hiện một lần). Seed xong thì đặt lại
+`HAYI_STAGING_SEED=false`. Seed cần Owner đã có (mục trên); chưa có thì backend không khởi động và log nói rõ.
+
+**Kiểm tra staging trước UAT:**
+
+1. Bucket private: log `storage-init` có `anonymous GET 403 as expected` (ở trên).
+2. ShedLock đã migrate và job đang chạy: mỗi job ghi một dòng (tên khóa) vào bảng `shedlock` ở lần chạy đầu.
+
+   ```bash
+   deploy/dc.sh exec mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" hayi_shop -e "SELECT name, locked_at FROM shedlock ORDER BY name"'
+   ```
+
+   Sau ~25 phút phải có đủ: `payment-expiry`, `payment-review-auto-cancel`, `outbox-relay`, `sold-out-reopen`
+   (lần đầu sau 1 phút), `idempotency-cleanup` (5 phút), `orphan-file-cleanup` (10 phút), `storage-deletion-cleanup`
+   (20 phút).
+   `locked_at` mới = job vẫn chạy.
+3. Luồng UAT bằng tay: đặt món (QR) → quét QR, chuyển khoản → báo đã chuyển → admin xác minh → xác nhận đơn →
+   sẵn sàng → hoàn tất.
+
 **Backup mỗi đêm** (`crontab -e`, thêm một dòng; sửa đường dẫn nếu user không phải `ubuntu`):
 
 ```text
