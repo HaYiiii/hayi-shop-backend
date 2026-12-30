@@ -15,7 +15,7 @@ Internet ──443──▶ Caddy ──▶ shop.<host>    → customer-web ─�
 | `dc.sh` | `docker compose` với đúng hai file trên và `deploy/.env`: `deploy/dc.sh ps`, `deploy/dc.sh logs -f backend` |
 | `init-env.sh` | sinh `deploy/.env` + `deploy/s3.json` (mọi secret) một lần cho môi trường mới |
 | `storage-init.sh` | chạy mỗi lần `up`: tạo bucket, **chứng minh bucket private từ chối GET ẩn danh** (403) và bucket public đọc được; sai thì backend không khởi động |
-| `backup.sh` / `restore.sh` | dump MySQL mỗi đêm, giữ 7 ngày / khôi phục một bản dump |
+| `backup.sh` / `restore.sh` | backup MySQL + file SeaweedFS mỗi đêm, giữ 7 ngày / khôi phục cả hai |
 | `Caddyfile` | ba host; `flush_interval -1` để SSE không bị Caddy giữ lại |
 | `deploy.sh` | đổi tag, `pull`, `up --wait`, smoke check, tự rollback về cặp tag tốt cuối cùng nếu lỗi (mục 7) |
 | `deploy-detached.sh` | chạy `deploy.sh` tách khỏi phiên SSH, log vào `~/deploy-logs/` (mục 7) |
@@ -99,8 +99,20 @@ deploy/dc.sh logs storage-init
 0 3 * * * /home/ubuntu/hayi-shop-backend/deploy/backup.sh >> /home/ubuntu/backup/backup.log 2>&1
 ```
 
-Chạy thử ngay một lần: `deploy/backup.sh`, rồi `ls -l ~/backup`. Bản dump nằm trên cùng máy: thỉnh thoảng chép về
-máy bạn (`scp 'ubuntu@<ip>:backup/*.sql.gz' ./`), vì hỏng ổ là mất cả hai.
+Mỗi lần chạy ghi hai file cùng một mốc giờ, giữ 7 ngày (BE #221):
+
+| File | Nội dung |
+|---|---|
+| `hayi-<mốc>.sql.gz` | dump MySQL (shop vẫn chạy trong lúc dump) |
+| `hayi-objects-<mốc>.tar.gz` | toàn bộ dữ liệu SeaweedFS: ảnh minh chứng thanh toán, minh chứng hoàn tiền, ảnh món |
+
+Database được dump trước, file chép sau, nên sau khi khôi phục chỉ có thể dư file (không ai dùng), không bao giờ thiếu
+file cho một dòng trong database. Lúc chép file, SeaweedFS **dừng vài giây** để bản chép nhất quán: upload trong lúc đó
+báo lỗi (khách thử lại), phần còn lại của shop vẫn chạy; xong là SeaweedFS chạy lại, kể cả khi chép lỗi. Ngay sau khi
+chạy lại, vài giây đầu đọc file có thể trả `500`, rồi hết. Backup trước mỗi lần deploy (mục 7) chỉ dump database.
+
+Chạy thử ngay một lần: `deploy/backup.sh`, rồi `ls -l ~/backup`. Bản backup nằm trên cùng máy: thỉnh thoảng chép về
+máy bạn (`scp 'ubuntu@<ip>:backup/hayi-*' ./`), vì hỏng ổ là mất cả hai.
 
 ## 2. Chọn phiên bản
 
@@ -137,6 +149,11 @@ sẽ mất, nên ưu tiên sửa tiến (deploy bản vá) nếu được.
 
 Nếu file deploy cũng đổi: `git log --oneline -- deploy/`, rồi `git checkout <commit> -- deploy/` trước khi `up`.
 
+**Không rollback về image backend dựng trước PR #209** (BE #195, merge `b06004e`): các image đó chưa có profile
+`staging` (`docs/staging.md`), nên backend không khởi động với `SPRING_PROFILES_ACTIVE=staging` của
+`compose.server.yaml`. Rollback tự động (mục 7) chỉ về cặp đã qua smoke check trên máy này, nên không gặp; khi đặt tag
+bằng tay, chỉ chọn commit backend có chứa nó: `git merge-base --is-ancestor b06004e <sha định dùng>` trả 0.
+
 ## 5. Khôi phục một bản backup
 
 ```bash
@@ -147,11 +164,25 @@ ls -l ~/backup
 deploy/restore.sh ~/backup/hayi-2026-12-29T0300Z.sql.gz
 ```
 
-Script hỏi xác nhận (gõ `RESTORE`), dừng backend và hai web, xóa database hiện tại, nạp bản dump, rồi `up` lại.
-Ảnh trong SeaweedFS không nằm trong bản dump MySQL: volume `seaweedfs-data` vẫn giữ nguyên.
+Script tự lấy luôn file `hayi-objects-<cùng mốc>.tar.gz` nằm cạnh bản dump (nếu có) và khôi phục **cả hai cùng lúc**:
+hỏi xác nhận (gõ `RESTORE`), dừng backend và hai web, xóa database hiện tại, nạp bản dump, dừng SeaweedFS, thay toàn
+bộ dữ liệu file bằng bản chép, rồi `up` lại. Mọi file upload sau mốc đó sẽ mất, cũng như mọi dữ liệu database.
 
-Sang máy mới: cài theo mục 1 nhưng **chép `deploy/.env` và `deploy/s3.json` cũ** thay vì chạy `init-env.sh`, chạy
-`up`, rồi `restore.sh`.
+- Chỉ khôi phục database, giữ nguyên file: `deploy/restore.sh <dump> none` (ví dụ bản backup trước deploy, vốn chỉ có
+  database).
+- Dùng một file khác: `deploy/restore.sh <dump> <hayi-objects-....tar.gz>`.
+- Bản dump không có file objects đi kèm (backup trước deploy, hoặc bản cũ trước BE #221): script chỉ khôi phục
+  database và nói rõ file được giữ nguyên.
+
+**Kiểm tra sau khi khôi phục** (vài giây đầu đọc file có thể trả `500`, chờ chút rồi thử lại):
+
+1. Mở admin → Payment Review (hoặc một đơn đã có minh chứng chuyển khoản) → mở ảnh minh chứng. Ảnh mở được
+   nghĩa là signed URL đúng và file đã về, vì cả database lẫn file đều từ cùng một lần backup.
+2. Mở shop: ảnh món hiện bình thường.
+3. `deploy/dc.sh ps`: mọi service `running`.
+
+Sang máy mới: cài theo mục 1 nhưng **chép `deploy/.env` và `deploy/s3.json` cũ** thay vì chạy `init-env.sh` (khóa S3 của
+backend trong `.env` phải khớp `s3.json`), chép cả hai file backup, chạy `up`, rồi `restore.sh`.
 
 ## 6. Vận hành hằng ngày
 
@@ -173,7 +204,8 @@ chạy đã chết được lấy lại tự động).
 
 1. ghi tag mới vào `deploy/.env` (thay cả file một lần, không bao giờ ghi dở), `pull` image (tag chưa có image →
    dừng ngay, **không** đổi gì);
-2. `deploy/backup.sh` (dump MySQL vào `~/backup`, như cron đêm; lỗi → dừng, không đổi gì). Stack phải đang chạy, nên
+2. `deploy/backup.sh` với `HAYI_BACKUP_OBJECTS=0` (chỉ dump MySQL vào `~/backup`: migration không đụng tới file, và
+   SeaweedFS không phải dừng giữa ngày; file có trong backup đêm; lỗi → dừng, không đổi gì). Stack phải đang chạy, nên
    lần khởi động đầu tiên vẫn làm tay theo mục 1;
 3. `up -d --wait`, rồi smoke check từ trong mạng compose: backend readiness, customer-web và backoffice-web trả 2xx.
    Qua → ghi cặp tag vào `deploy/.deploy-last-good`, tạo lại container Caddy nếu `Caddyfile` đổi (file mount đơn lẻ:

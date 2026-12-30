@@ -176,8 +176,9 @@ if ! "$dc" pull backend customer-web backoffice-web; then
 	die 1 "pull failed: nothing was changed, deploy/.env keeps the previous tags"
 fi
 
-# A dump before the new backend can run migrations: the only way back past one (RUNBOOK §4, §5).
-if [ "${HAYI_DEPLOY_BACKUP:-1}" = 1 ] && ! "$backup_cmd"; then
+# A dump before the new backend can run migrations: the only way back past one (RUNBOOK §4, §5). Database only:
+# migrations never touch the uploaded files, and the nightly backup has them without stopping storage now (BE #221).
+if [ "${HAYI_DEPLOY_BACKUP:-1}" = 1 ] && ! HAYI_BACKUP_OBJECTS=0 "$backup_cmd"; then
 	use_tags "$env_backend" "$env_frontend"
 	die 1 "backup failed: nothing was changed, deploy/.env keeps the previous tags"
 fi
