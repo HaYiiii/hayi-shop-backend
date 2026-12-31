@@ -11,6 +11,7 @@ import tools.jackson.databind.json.JsonMapper;
 import vn.hayi.shop.branch.api.BranchDirectory;
 import vn.hayi.shop.customer.api.CustomerProfiles;
 import vn.hayi.shop.notification.application.NotificationWriter.NewNotification;
+import vn.hayi.shop.order.api.OrderStatuses;
 import vn.hayi.shop.platform.outbox.OutboxHandler;
 import vn.hayi.shop.platform.outbox.OutboxMessage;
 import vn.hayi.shop.platform.realtime.RealtimeHub.Channel;
@@ -19,7 +20,9 @@ import vn.hayi.shop.shared.actor.Persona;
 /**
  * The S10 tracer (BE #226): an Order that becomes {@code READY} tells its Customer, once. Reads Order's
  * {@code OrderStatusChanged} from the outbox; any other status is not a meaningful notification (§14.3). The key
- * {@code ORDER_READY|ORDER|<orderId>|<userId>} makes a redelivered event create nothing.
+ * {@code ORDER_READY|ORDER|<orderId>|<userId>} makes a redelivered event create nothing. An Order no longer
+ * {@code READY} when the event is handled (completed, cancelled …) gets nothing: a stale notification is suppressed
+ * (§14.9).
  */
 @Component
 class OrderReadyNotifier implements OutboxHandler {
@@ -35,13 +38,16 @@ class OrderReadyNotifier implements OutboxHandler {
 
 	private final BranchDirectory branches;
 
+	private final OrderStatuses orders;
+
 	private final JsonMapper mapper;
 
 	OrderReadyNotifier(NotificationWriter writer, CustomerProfiles customers, BranchDirectory branches,
-			JsonMapper mapper) {
+			OrderStatuses orders, JsonMapper mapper) {
 		this.writer = writer;
 		this.customers = customers;
 		this.branches = branches;
+		this.orders = orders;
 		this.mapper = mapper;
 	}
 
@@ -62,6 +68,9 @@ class OrderReadyNotifier implements OutboxHandler {
 			return;
 		}
 		UUID orderId = UUID.fromString(payload.path("orderId").asString());
+		if (!this.orders.statusOf(orderId).map("READY"::equals).orElse(false)) {
+			return; // stale: the Order has moved on since (§14.9)
+		}
 		UUID customerId = UUID.fromString(payload.path("customerId").asString());
 		UUID branchId = UUID.fromString(payload.path("branchId").asString());
 		UUID userId = this.customers.userIdOf(customerId).orElse(null);

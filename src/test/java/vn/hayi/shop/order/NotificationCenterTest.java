@@ -78,11 +78,34 @@ class NotificationCenterTest extends CustomerOrderTestSupport {
 		assertThat(events).contains("event:notification.created", notificationId, "\"type\":\"ORDER_READY\"");
 		assertThat(otherStream.getResponse().getContentAsString()).doesNotContain("notification.created");
 
-		// the relay delivers at least once: the same event again creates nothing and signals nothing
-		statusEventIds(orderId).forEach(eventId -> this.relay.deliver(UUID.fromString(eventId)));
+		// the relay delivers at least once: the same event handled again creates nothing and signals nothing
+		this.jdbc.sql("UPDATE evt_outbox_delivery SET status = 'PENDING', next_attempt_at = '2000-01-01'"
+				+ " WHERE handler_name = 'notification.OrderReady' AND event_id IN (SELECT id FROM evt_outbox_event"
+				+ " WHERE aggregate_id = UUID_TO_BIN(?) AND event_type = 'OrderStatusChanged')")
+			.param(orderId)
+			.update();
+		int attempts = statusEventIds(orderId).stream()
+			.mapToInt(eventId -> this.relay.deliver(UUID.fromString(eventId)))
+			.sum();
+		assertThat(attempts).as("the handler really ran again").isPositive();
 		assertThat(notifications(orderId)).isEqualTo(1);
 		assertThat(occurrences(stream.getResponse().getContentAsString(), "event:notification.created")).isEqualTo(1);
 		assertThat(unread(this.customer)).isEqualTo(1);
+	}
+
+	@Test
+	void anOrderAlreadyCompletedWhenItsReadyEventIsHandledNotifiesNoOne() throws Exception {
+		String orderId = placeOrder(this.customer, this.branch, 1);
+		Session manager = staffAt(this.branch, "MANAGER");
+		command(manager, orderId, "confirm", "{}");
+		command(manager, orderId, "start-preparing", "{}");
+		command(manager, orderId, "mark-ready", "{\"override\": true, \"reason\": \"Đã pha xong\"}");
+		command(manager, orderId, "complete", "{}");
+
+		drainStatusEvents(orderId);
+
+		assertThat(notifications(orderId)).as("a stale READY is suppressed (§14.9)").isZero();
+		assertThat(unread(this.customer)).isZero();
 	}
 
 	@Test
@@ -143,6 +166,12 @@ class NotificationCenterTest extends CustomerOrderTestSupport {
 		assertThat(ids(page2)).containsExactly(first);
 		assertThat(JsonPath.<Object>read(page2.getContentAsString(), "$.page.nextCursor")).isNull();
 		assertProblem(perform(staff, get("/api/backoffice/v1/notifications?cursor=bm9wZQ")), 400, "VALIDATION_FAILED");
+		String farFuture = java.util.Base64.getUrlEncoder()
+			.withoutPadding()
+			.encodeToString(("n1|+100000-01-01T00:00:00Z|" + UUID.randomUUID())
+				.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+		assertProblem(perform(staff, get("/api/backoffice/v1/notifications?cursor=" + farFuture)), 400,
+				"VALIDATION_FAILED");
 		assertThat(ids(perform(colleague, get("/api/backoffice/v1/notifications")))).isEmpty();
 
 		assertProblem(staffPost(staff, asCustomer + "/read"), 404, "NOTIFICATION_NOT_FOUND");

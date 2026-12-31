@@ -18,6 +18,11 @@ public final class NotificationCursor {
 
 	private static final String VERSION = "n1";
 
+	/** The range of a MySQL {@code DATETIME}. */
+	private static final Instant EARLIEST = Instant.parse("1000-01-01T00:00:00Z");
+
+	private static final Instant LATEST = Instant.parse("9999-12-31T23:59:59Z");
+
 	private NotificationCursor() {
 	}
 
@@ -42,7 +47,11 @@ public final class NotificationCursor {
 			if (parts.length != 3 || !VERSION.equals(parts[0])) {
 				throw invalid();
 			}
-			return new Position(Instant.parse(parts[1]), UUID.fromString(parts[2]));
+			Instant createdAt = Instant.parse(parts[1]);
+			if (createdAt.isBefore(EARLIEST) || createdAt.isAfter(LATEST)) {
+				throw invalid(); // outside what the DATETIME column holds: never given out
+			}
+			return new Position(createdAt, UUID.fromString(parts[2]));
 		}
 		catch (IllegalArgumentException | DateTimeParseException ex) {
 			throw invalid();
