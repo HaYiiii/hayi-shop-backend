@@ -1289,7 +1289,8 @@ paths:
         - name: page
           in: query
           required: false
-          schema: { type: integer, format: int32, minimum: 0, default: 0 }
+          description: 0-based; at most 10000 (API README §5), larger → `400`.
+          schema: { type: integer, format: int32, minimum: 0, maximum: 10000, default: 0 }
         - name: size
           in: query
           required: false
@@ -1890,7 +1891,8 @@ paths:
         - name: page
           in: query
           required: false
-          schema: { type: integer, format: int32, minimum: 0, default: 0 }
+          description: 0-based; at most 10000 (API README §5), larger → `400`.
+          schema: { type: integer, format: int32, minimum: 0, maximum: 10000, default: 0 }
         - name: size
           in: query
           required: false
@@ -3374,7 +3376,8 @@ paths:
         - name: page
           in: query
           required: false
-          schema: { type: integer, format: int32, minimum: 0, default: 0 }
+          description: 0-based; at most 10000 (API README §5), larger → `400`.
+          schema: { type: integer, format: int32, minimum: 0, maximum: 10000, default: 0 }
         - name: size
           in: query
           required: false
@@ -3476,7 +3479,8 @@ paths:
         - name: page
           in: query
           required: false
-          schema: { type: integer, format: int32, minimum: 0, default: 0 }
+          description: 0-based; at most 10000 (API README §5), larger → `400`.
+          schema: { type: integer, format: int32, minimum: 0, maximum: 10000, default: 0 }
         - name: size
           in: query
           required: false
