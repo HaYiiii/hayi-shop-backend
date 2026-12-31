@@ -134,6 +134,13 @@ if printf 'RESTORE\n' | "$here/../restore.sh" "$dump" "$work/empty.tar.gz" >/dev
 else
 	pass "restore refused an empty .gz"
 fi
+mkdir -p "$work/not-seaweedfs" && echo x > "$work/not-seaweedfs/file.txt"
+tar -czf "$work/other.tar.gz" -C "$work/not-seaweedfs" .
+if printf 'RESTORE\n' | "$here/../restore.sh" "$dump" "$work/other.tar.gz" >/dev/null 2>&1; then
+	fail "restore should refuse a tar that is not SeaweedFS data"
+else
+	pass "restore refused a tar that is not SeaweedFS data"
+fi
 check "row unchanged" untouched "$(sql 'SELECT note FROM evidence_row WHERE id = 1;')"
 check "files unchanged" untouched200 "$(object untouched.txt)"
 

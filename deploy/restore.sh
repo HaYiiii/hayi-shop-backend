@@ -22,10 +22,11 @@ if [ "$objects" = none ] || { [ -z "${2:-}" ] && [ ! -f "$objects" ]; }; then
 fi
 if [ -n "$objects" ]; then
 	# A whole readable tar, checked before anything is replaced: gzip -t would accept any .gz.
-	# GNU tar lists a small non-tar gzip as an empty archive and exits 0, so also require an entry besides "./".
-	not_archive() { echo "$objects is not a readable objects archive: nothing was changed." >&2; exit 1; }
+	# GNU tar lists a small non-tar gzip as an empty archive and exits 0, so the listing must also hold the filer
+	# metadata (filerldb2/) that every SeaweedFS data dir of `server -dir=/data` has, even a fresh one.
+	not_archive() { echo "$objects is not a SeaweedFS objects archive: nothing was changed." >&2; exit 1; }
 	listing="$(tar -tzf "$objects" 2>/dev/null)" || not_archive
-	grep -q '[^./]' <<< "$listing" || not_archive
+	grep -q '^\(\./\)\{0,1\}filerldb2/' <<< "$listing" || not_archive
 	what="the current database with $dump and the current files with $objects"
 else
 	what="the current database with $dump (files stay as they are)"
