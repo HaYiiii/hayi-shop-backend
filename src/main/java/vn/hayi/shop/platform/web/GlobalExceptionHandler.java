@@ -23,6 +23,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationTrustResolver;
 import org.springframework.security.authentication.AuthenticationTrustResolverImpl;
@@ -42,6 +43,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.exc.MismatchedInputException;
 
 import vn.hayi.shop.platform.security.AuthErrors;
 import vn.hayi.shop.shared.error.CommonErrorCode;
@@ -202,6 +205,33 @@ class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 		HttpServletRequest servletRequest = ((ServletWebRequest) request).getRequest();
 		ProblemDetail problem = this.problems.create(CommonErrorCode.VALIDATION_FAILED, servletRequest);
 		problem.setProperty("errors", this.problems.fieldViolations(ex.getBindingResult(), servletRequest));
+		return ResponseEntity.badRequest().headers(headers).body(problem);
+	}
+
+	/**
+	 * A body that parses as JSON but has a value of the wrong type in a field (e.g. {@code 1.9} for integer VND, API
+	 * README §Tiền, BE #247) names that field: {@code errors[]} with its dotted path and {@code INVALID_TYPE}.
+	 * Malformed JSON stays a bare {@code VALIDATION_FAILED}.
+	 */
+	@Override
+	protected ResponseEntity<Object> handleHttpMessageNotReadable(HttpMessageNotReadableException ex,
+			HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+		if (!(ex.getCause() instanceof MismatchedInputException mismatch) || mismatch.getPath().isEmpty()) {
+			return handleExceptionInternal(ex, null, headers, HttpStatus.BAD_REQUEST, request);
+		}
+		StringBuilder field = new StringBuilder();
+		for (JacksonException.Reference reference : mismatch.getPath()) {
+			if (reference.getPropertyName() != null) {
+				field.append(field.isEmpty() ? "" : ".").append(reference.getPropertyName());
+			}
+			else if (reference.getIndex() >= 0) {
+				field.append('[').append(reference.getIndex()).append(']');
+			}
+		}
+		HttpServletRequest servletRequest = ((ServletWebRequest) request).getRequest();
+		ProblemDetail problem = this.problems.create(CommonErrorCode.VALIDATION_FAILED, servletRequest);
+		problem.setProperty("errors", this.problems.fieldViolations(
+				List.of(new InvalidFieldsException.Violation(field.toString(), "INVALID_TYPE")), servletRequest));
 		return ResponseEntity.badRequest().headers(headers).body(problem);
 	}
 

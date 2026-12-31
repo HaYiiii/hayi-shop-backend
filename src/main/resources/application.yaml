@@ -23,6 +23,9 @@ spring:
     locations: classpath:db/migration
   jackson:
     time-zone: UTC
+    deserialization:
+      # an integer field (money is integer VND, API README §Tiền) refuses 1.9 / 1.0 instead of truncating (BE #247)
+      accept-float-as-int: false
   messages:
     fallback-to-system-locale: false   # messages.properties (vi-VN) is the fallback, never the JVM locale
   web:
