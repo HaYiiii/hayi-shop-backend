@@ -1,0 +1,38 @@
+# Stack for deploy/test/backup-test.sh (BE #221): the real MySQL and SeaweedFS images of deploy/compose.yaml, with
+# stand-ins (sleeping containers) for the services deploy/restore.sh stops and starts.
+name: hayi-backup-test
+
+x-stand-in: &stand-in
+  image: curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
+  entrypoint: ['sleep', 'infinity']
+
+services:
+  mysql:
+    image: mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
+    environment:
+      MYSQL_DATABASE: hayi_shop
+      MYSQL_USER: hayi
+      MYSQL_PASSWORD: test-only-password
+      MYSQL_ROOT_PASSWORD: test-only-root-password
+    healthcheck:
+      test: ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 -u"$$MYSQL_USER" -p"$$MYSQL_PASSWORD" --silent']
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    volumes:
+      - mysql-data:/var/lib/mysql
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+    command: ['server', '-dir=/data', '-s3', '-s3.port=8333', '-s3.config=/etc/seaweedfs/s3.json']
+    volumes:
+      - seaweedfs-data:/data
+      - ../../docker/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+
+  backend: *stand-in
+  customer-web: *stand-in
+  backoffice-web: *stand-in
+
+volumes:
+  mysql-data:
+  seaweedfs-data:
