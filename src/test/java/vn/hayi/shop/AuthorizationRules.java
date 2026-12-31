@@ -17,6 +17,7 @@ import vn.hayi.shop.platform.security.Permission;
 import vn.hayi.shop.platform.security.RequiresPermission;
 import vn.hayi.shop.platform.security.RequiresStepUp;
 import vn.hayi.shop.platform.web.spec.backoffice.api.AuthApi;
+import vn.hayi.shop.platform.web.spec.backoffice.api.NotificationsApi;
 
 /** Authorization rules on endpoints (API 01-security §7–8, Decision M5), shared by {@link ArchitectureTest}. */
 public final class AuthorizationRules {
@@ -52,13 +53,15 @@ public final class AuthorizationRules {
 		.allowEmptyShould(true);
 
 	/**
-	 * Every Backoffice endpoint outside {@code /auth} declares the permission it needs (Identity §2.7: API permission
-	 * check). Endpoints are the public methods of the Backoffice controllers.
+	 * Every Backoffice endpoint outside {@code /auth} and the caller's own Notification Center declares the permission
+	 * it needs (Identity §2.7: API permission check). The center is scoped to the session's user and persona and names
+	 * no permission (API 15 §1, BE #226). Endpoints are the public methods of the Backoffice controllers.
 	 */
 	public static final ArchRule backofficeEndpointsDeclarePermission = methods()
 		.that().areDeclaredInClassesThat().resideInAPackage("..web.backoffice..")
 		.and().areDeclaredInClassesThat().areAnnotatedWith(RestController.class)
 		.and().areDeclaredInClassesThat().areNotAssignableTo(AuthApi.class)
+		.and().areDeclaredInClassesThat().areNotAssignableTo(NotificationsApi.class)
 		.and().haveModifier(JavaModifier.PUBLIC)
 		.should().beAnnotatedWith(RequiresPermission.class)
 		.allowEmptyShould(true);
