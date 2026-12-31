@@ -48,8 +48,10 @@ class NotificationCenterTest extends CustomerOrderTestSupport {
 		Session manager = staffAt(this.branch, "MANAGER");
 		command(manager, orderId, "confirm", "{}");
 		command(manager, orderId, "start-preparing", "{}");
-		this.relay.drain();
-		assertThat(notifications(orderId)).as("only READY is worth a notification (§14.3)").isZero();
+		drainStatusEvents(orderId);
+		assertThat(readyNotices(orderId)).as("PREPARING is not worth a notification (§14.3)").isZero();
+		// CONFIRMED has its own notice (BE #227): one notification, one signal before READY
+		assertThat(notifications(orderId)).isEqualTo(1);
 
 		command(manager, orderId, "mark-ready", "{\"override\": true, \"reason\": \"Đã pha xong\"}");
 		drainStatusEvents(orderId);
@@ -57,14 +59,15 @@ class NotificationCenterTest extends CustomerOrderTestSupport {
 		String list = perform(this.customer, get("/api/customer/v1/notifications")).getContentAsString();
 		String code = (String) row("SELECT order_code FROM ord_order WHERE id = UUID_TO_BIN(?)", orderId)
 			.get("order_code");
-		assertThat(JsonPath.<List<Object>>read(list, "$.items")).hasSize(1);
-		assertThat(JsonPath.<Map<String, Object>>read(list, "$.items[0]")).containsEntry("type", "ORDER_READY")
+		assertThat(JsonPath.<List<Object>>read(list, "$.items")).hasSize(2);
+		assertThat(JsonPath.<Map<String, Object>>read(list, "$.items[0]")).as("newest first")
+			.containsEntry("type", "ORDER_READY")
 			.containsEntry("priorityClass", "ACTIVE_ORDER_CRITICAL")
 			.containsEntry("title", "Đơn " + code + " đã sẵn sàng")
 			.containsEntry("body", "Mời bạn đến quầy nhận đồ tại HaYi test.")
 			.containsEntry("deepLink", "/orders/" + orderId)
 			.containsEntry("state", "UNREAD");
-		assertThat(unread(this.customer)).isEqualTo(1);
+		assertThat(unread(this.customer)).isEqualTo(2);
 		String notificationId = JsonPath.read(list, "$.items[0].notificationId");
 		assertThat(row("SELECT COUNT(*) AS n, MIN(d.channel) AS channel, MIN(d.status) AS status,"
 				+ " MIN(n.template_id IS NOT NULL) AS templated FROM ntf_notification n"
@@ -88,9 +91,9 @@ class NotificationCenterTest extends CustomerOrderTestSupport {
 			.mapToInt(eventId -> this.relay.deliver(UUID.fromString(eventId)))
 			.sum();
 		assertThat(attempts).as("the handler really ran again").isPositive();
-		assertThat(notifications(orderId)).isEqualTo(1);
-		assertThat(occurrences(stream.getResponse().getContentAsString(), "event:notification.created")).isEqualTo(1);
-		assertThat(unread(this.customer)).isEqualTo(1);
+		assertThat(readyNotices(orderId)).isEqualTo(1);
+		assertThat(occurrences(stream.getResponse().getContentAsString(), "event:notification.created")).isEqualTo(2);
+		assertThat(unread(this.customer)).isEqualTo(2);
 	}
 
 	@Test
@@ -256,6 +259,11 @@ class NotificationCenterTest extends CustomerOrderTestSupport {
 					.contentType(MediaType.APPLICATION_JSON)
 					.content(body));
 		assertThat(response.getStatus()).as(command + ": " + response.getContentAsString()).isEqualTo(200);
+	}
+
+	private long readyNotices(String orderId) {
+		return count("SELECT COUNT(*) FROM ntf_notification WHERE notification_type = 'ORDER_READY'"
+				+ " AND source_id = UUID_TO_BIN(?)", orderId);
 	}
 
 	private long notifications(String orderId) {
