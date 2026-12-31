@@ -49,6 +49,11 @@ final class AuthorizationInterceptor implements HandlerInterceptor {
 		}
 		for (Permission permission : required.value()) {
 			check(session, permission, branchId, branch);
+			if (required.storeWide()
+					&& !this.evaluator.scopeOf(session.userId(), permission).everyBranch()) {
+				throw new DomainException(CommonErrorCode.PERMISSION_DENIED,
+						"Missing store-wide permission " + permission);
+			}
 		}
 		return true;
 	}

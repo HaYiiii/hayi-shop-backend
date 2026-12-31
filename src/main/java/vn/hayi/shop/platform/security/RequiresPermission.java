@@ -33,4 +33,10 @@ public @interface RequiresPermission {
 	 */
 	boolean anyOf() default false;
 
+	/**
+	 * {@code true}: only a STORE role's grant counts; a Branch role holding the permission is refused with
+	 * {@code 403 PERMISSION_DENIED} (Decision BP2).
+	 */
+	boolean storeWide() default false;
+
 }
