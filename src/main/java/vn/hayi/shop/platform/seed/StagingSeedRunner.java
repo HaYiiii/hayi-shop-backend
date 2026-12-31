@@ -13,17 +13,24 @@ import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Seeds a staging environment for the UAT flow at startup when {@code HAYI_STAGING_SEED=true} (BE #198): a Branch with
  * hours and pickup slots, PAY_AT_STORE and MANUAL_QR_TRANSFER, a small menu and a few staff, after the Owner bootstrap
- * (Decision K1). Idempotent, so it can stay on for a restart; turn it off once seeded. Refused on the {@code prod}
- * profile. A failing step stops the start, like a failed migration.
+ * (Decision K1, which runs at {@link #AFTER_BOOTSTRAP} minus one). Idempotent, so it can stay on for a restart; turn it
+ * off once seeded. Runs only on the {@code staging} and {@code local} profiles. Each step commits whole or not at all,
+ * so a step that fails halfway leaves nothing and the next start does it again; a failing step stops the start, like a
+ * failed migration.
  */
 @Component
-@Order(Ordered.LOWEST_PRECEDENCE)
+@Order(StagingSeedRunner.AFTER_BOOTSTRAP)
 @EnableConfigurationProperties(StagingSeedProperties.class)
 class StagingSeedRunner implements ApplicationRunner {
+
+	/** The Owner bootstrap runs just before (Identity's {@code OwnerBootstrapRunner}). */
+	static final int AFTER_BOOTSTRAP = Ordered.LOWEST_PRECEDENCE - 100;
 
 	private static final Logger LOG = LoggerFactory.getLogger(StagingSeedRunner.class);
 
@@ -33,10 +40,14 @@ class StagingSeedRunner implements ApplicationRunner {
 
 	private final Environment environment;
 
-	StagingSeedRunner(StagingSeedProperties properties, List<StagingSeedStep> steps, Environment environment) {
+	private final TransactionTemplate transaction;
+
+	StagingSeedRunner(StagingSeedProperties properties, List<StagingSeedStep> steps, Environment environment,
+			PlatformTransactionManager transactions) {
 		this.properties = properties;
 		this.steps = steps;
 		this.environment = environment;
+		this.transaction = new TransactionTemplate(transactions);
 	}
 
 	@Override
@@ -44,18 +55,19 @@ class StagingSeedRunner implements ApplicationRunner {
 		if (!this.properties.enabled()) {
 			return;
 		}
-		if (this.environment.acceptsProfiles(Profiles.of("prod"))) {
-			throw new IllegalStateException("The staging seed never runs on the prod profile; unset HAYI_STAGING_SEED");
+		if (!this.environment.acceptsProfiles(Profiles.of("staging | local"))) {
+			throw new IllegalStateException(
+					"The staging seed runs only on the staging and local profiles; unset HAYI_STAGING_SEED");
 		}
 		seed();
 	}
 
-	/** Runs every step in order; for tests and the runner. */
+	/** Runs every step in order, each in its own transaction; for tests and the runner. */
 	void seed() {
 		StagingSeedContext context = new StagingSeedContext(this.properties);
 		this.steps.stream().sorted(Comparator.comparingInt(StagingSeedStep::order)).forEach(step -> {
 			LOG.info("Staging seed: {}", step.getClass().getSimpleName());
-			step.seed(context);
+			this.transaction.executeWithoutResult(status -> step.seed(context));
 		});
 		LOG.info("Staging seed: done");
 	}

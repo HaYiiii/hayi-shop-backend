@@ -12,6 +12,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.env.MockEnvironment;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import vn.hayi.shop.MutableClockConfiguration;
 import vn.hayi.shop.TestcontainersConfiguration;
@@ -40,9 +41,39 @@ class StagingSeedTest {
 	@Autowired
 	JdbcClient jdbc;
 
+	@Autowired
+	List<StagingSeedStep> steps;
+
+	@Autowired
+	StagingSeedProperties properties;
+
+	@Autowired
+	PlatformTransactionManager transactions;
+
 	@Test
-	void seedRunTwiceCreatesTheUatDataOnce() {
+	void aSeedThatFailsHalfwayLeavesNothingAndTheNextRunsCreateTheUatDataOnce() {
 		this.bootstrap.bootstrap("owner.seed@hayi.test", "Seed-Owner-Temp-2026!");
+		// the Branch step fails after creating the Branch (as a failed opening-hours write would)
+		List<StagingSeedStep> failing = this.steps.stream().map(step -> (step.order() != 10) ? step : new StagingSeedStep() {
+
+			@Override
+			public int order() {
+				return 10;
+			}
+
+			@Override
+			public void seed(StagingSeedContext context) {
+				step.seed(context);
+				throw new IllegalStateException("stand-in failure after the Branch was written");
+			}
+
+		}).toList();
+		StagingSeedRunner broken = new StagingSeedRunner(this.properties, failing, new MockEnvironment(),
+				this.transactions);
+		assertThatIllegalStateException().isThrownBy(broken::seed);
+		assertThat(count("SELECT COUNT(*) FROM brn_branch WHERE branch_code = 'UAT-HCM'"))
+			.as("the failed step left nothing behind")
+			.isZero();
 
 		this.runner.seed();
 		this.runner.seed();
@@ -77,12 +108,21 @@ class StagingSeedTest {
 	}
 
 	@Test
-	void seedRefusedOnTheProdProfile() {
-		StagingSeedRunner onProd = new StagingSeedRunner(new StagingSeedProperties(true, null, null, null, null),
-				List.of(), new MockEnvironment().withProperty("spring.profiles.active", "prod"));
-
-		assertThatIllegalStateException().isThrownBy(() -> onProd.run(new DefaultApplicationArguments()))
-			.withMessageContaining("prod");
+	void seedRunsOnlyOnTheStagingAndLocalProfiles() {
+		StagingSeedProperties on = new StagingSeedProperties(true, null, null, null, null);
+		for (String profile : List.of("prod", "default", "test")) {
+			MockEnvironment environment = new MockEnvironment();
+			environment.setActiveProfiles(profile);
+			StagingSeedRunner elsewhere = new StagingSeedRunner(on, List.of(), environment, this.transactions);
+			assertThatIllegalStateException().as(profile)
+				.isThrownBy(() -> elsewhere.run(new DefaultApplicationArguments()))
+				.withMessageContaining("staging and local");
+		}
+		for (String profile : List.of("staging", "local")) {
+			MockEnvironment environment = new MockEnvironment();
+			environment.setActiveProfiles(profile);
+			new StagingSeedRunner(on, List.of(), environment, this.transactions).run(new DefaultApplicationArguments());
+		}
 	}
 
 	private long count(String sql, Object... params) {

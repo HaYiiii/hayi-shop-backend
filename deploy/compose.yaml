@@ -81,6 +81,7 @@ services:
       HAYI_SEED_QR_BANK_CODE: ${HAYI_SEED_QR_BANK_CODE:-}
       HAYI_SEED_QR_ACCOUNT_NO: ${HAYI_SEED_QR_ACCOUNT_NO:-}
       HAYI_SEED_QR_ACCOUNT_NAME: ${HAYI_SEED_QR_ACCOUNT_NAME:-}
+      HAYI_SEED_STAFF_EMAIL_DOMAIN: ${HAYI_SEED_STAFF_EMAIL_DOMAIN:-uat.hayi.vn}
     extra_hosts:
       - 'storage.localhost:host-gateway'
     # The JRE image has neither curl nor wget: ask the readiness probe over bash's /dev/tcp.

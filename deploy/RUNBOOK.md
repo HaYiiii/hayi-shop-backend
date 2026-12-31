@@ -107,7 +107,9 @@ deploy/dc.sh logs storage-init
 
 Chạy lại không tạo trùng; cái gì đã có (sửa tay cũng vậy) thì giữ nguyên. Mật khẩu tạm của nhân viên **không** được
 ghi ra đâu: Owner vào **Nhân viên → Đặt lại mật khẩu** cho từng người (mật khẩu hiện một lần). Seed xong thì đặt lại
-`HAYI_STAGING_SEED=false`. Seed cần Owner đã có (mục trên); chưa có thì backend không khởi động và log nói rõ.
+`HAYI_STAGING_SEED=false`. Seed cần Owner đã có (mục trên); chưa có thì backend không khởi động và log nói rõ. Mỗi
+bước (chi nhánh, nhận hàng, thanh toán, menu, nhân viên) ghi trọn hoặc không ghi gì: lỗi giữa chừng thì sửa nguyên nhân
+(log nói bước nào) rồi khởi động lại, seed làm tiếp từ bước đó.
 
 **Kiểm tra staging trước UAT:**
 

@@ -28,8 +28,9 @@ Không bao giờ commit giá trị thật. Ví dụ dưới đây chỉ để hi
 | `HAYI_STORAGE_PUBLIC_BASE_URL` | có | URL trình duyệt dùng để tải ảnh public | `https://img.staging.hayi.vn` |
 | `HAYI_BOOTSTRAP_OWNER_EMAIL` | lần đầu | Tạo Owner đầu tiên trên DB mới (Decision K1); bỏ đi sau khi đã tạo | `owner@example.com` |
 | `HAYI_BOOTSTRAP_OWNER_PASSWORD` | lần đầu | Mật khẩu tạm của Owner đó, đổi ở lần đăng nhập đầu | *(secret)* |
-| `HAYI_STAGING_SEED` | không | `true`: seed dữ liệu UAT lúc khởi động (BE #198, idempotent; bị từ chối trên profile `prod`) | `false` |
+| `HAYI_STAGING_SEED` | không | `true`: seed dữ liệu UAT lúc khởi động (BE #198, idempotent; chỉ chạy trên profile `staging` và `local`, profile khác thì backend không khởi động) | `false` |
 | `HAYI_SEED_QR_BANK_CODE` / `_ACCOUNT_NO` / `_ACCOUNT_NAME` | không | Người nhận VietQR của Branch seed (mã ngân hàng theo danh sách VietQR, Decision BF5); thiếu thì QR tắt | `VCB` |
+| `HAYI_SEED_STAFF_EMAIL_DOMAIN` | không | Tên miền email đăng nhập của 3 nhân viên seed (mặc định `uat.hayi.vn`) | `uat.hayi.vn` |
 | `HAYI_RATE_LIMIT_PUBLIC_GET` / `_RESOLVE` | không | Giới hạn mỗi IP mỗi phút trên `/api/public/v1` (mặc định 120 / 30) | `120` |
 | `HAYI_PAYMENT_REVIEW_EXPIRING_WINDOW` | không | Label `PAYMENT_EXPIRING` trước hạn bao lâu (mặc định `5m`) | `5m` |
 
