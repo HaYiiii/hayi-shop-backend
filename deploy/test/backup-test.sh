@@ -128,6 +128,12 @@ if printf 'RESTORE\n' | "$here/../restore.sh" "$dump" "$work/broken.tar.gz" >/de
 else
 	pass "restore refused the archive"
 fi
+: | gzip > "$work/empty.tar.gz"
+if printf 'RESTORE\n' | "$here/../restore.sh" "$dump" "$work/empty.tar.gz" >/dev/null 2>&1; then
+	fail "restore should refuse an empty .gz"
+else
+	pass "restore refused an empty .gz"
+fi
 check "row unchanged" untouched "$(sql 'SELECT note FROM evidence_row WHERE id = 1;')"
 check "files unchanged" untouched200 "$(object untouched.txt)"
 
