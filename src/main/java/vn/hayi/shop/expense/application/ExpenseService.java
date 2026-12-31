@@ -23,7 +23,9 @@ import vn.hayi.shop.expense.domain.ExpenseEntryRepository;
 import vn.hayi.shop.expense.domain.ExpenseErrorCode;
 import vn.hayi.shop.expense.domain.ExpenseStatus;
 import vn.hayi.shop.shared.actor.ActorContext;
+import vn.hayi.shop.shared.concurrency.ExpectedVersion;
 import vn.hayi.shop.shared.error.DomainException;
+import vn.hayi.shop.shared.patch.Change;
 
 /** Records and reads the shop's expenses (Expense §16B, API 18 §1); a change is audited in the same transaction. */
 @Service
@@ -53,6 +55,11 @@ public class ExpenseService {
 			String note, UUID receiptObjectId) {
 	}
 
+	/** The fields of an edit; an entry keeps what was not sent. */
+	public record ExpensePatch(Change<LocalDate> paidOn, Change<String> category, Change<Long> amount,
+			Change<UUID> branchId, Change<String> vendorName, Change<String> note, Change<UUID> receiptObjectId) {
+	}
+
 	/** A {@code null} field does not restrict; {@code from} and {@code to} are inclusive. */
 	public record Filter(LocalDate from, LocalDate to, String category, UUID branchId, String status) {
 	}
@@ -71,28 +78,78 @@ public class ExpenseService {
 		if (request.branchId() != null) {
 			this.branches.requireExists(request.branchId());
 		}
-		// No receipt can be uploaded yet, so no id names one (BE #243).
-		if (request.receiptObjectId() != null) {
-			throw new DomainException(ExpenseErrorCode.EXPENSE_RECEIPT_NOT_FOUND,
-					"Unknown receipt " + request.receiptObjectId());
-		}
+		refuseReceipt(request.receiptObjectId());
 		ExpenseEntry entry = this.expenses.saveAndFlush(ExpenseEntry.manual(request.paidOn(),
 				ExpenseCategory.valueOf(request.category()), request.amount(), request.branchId(),
 				request.vendorName(), request.note(), actor.userId(), now));
-		this.audit.record(AuditEntry
-			.of(ActorContext.staff(actor.userId(), null), AuditSource.BACKOFFICE_WEB, "EXPENSE_CREATE",
-					"EXPENSE_ENTRY", entry.getId())
-			.withBranch(entry.getBranchId())
-			.withNewValue(values(entry))
-			.withClient(actor.ipAddress(), actor.userAgent()));
+		record(actor, "EXPENSE_CREATE", entry, null, values(entry), null);
+		return view(entry);
+	}
+
+	/**
+	 * Changes the fields sent of a {@code MANUAL}, {@code ACTIVE} entry (§16B.4). An edit that changes nothing keeps
+	 * the version and is not audited.
+	 */
+	@Transactional
+	public ExpenseView update(UUID expenseId, ExpensePatch patch, ExpectedVersion expected, Actor actor) {
+		ExpenseEntry entry = find(expenseId);
+		expected.verify(entry.getVersion());
+		UUID branchId = patch.branchId().applyTo(entry.getBranchId());
+		if (branchId != null && !branchId.equals(entry.getBranchId())) {
+			this.branches.requireExists(branchId);
+		}
+		refuseReceipt(patch.receiptObjectId().applyTo(entry.getReceiptObjectId()));
+		ExpenseEntry.Diff diff = entry.edit(new ExpenseEntry.Changes(patch.paidOn(),
+				patch.category().map(ExpenseCategory::valueOf), patch.amount(), patch.branchId(), patch.vendorName(),
+				patch.note()), this.clock.instant());
+		if (diff.isEmpty()) {
+			return view(entry);
+		}
+		this.expenses.saveAndFlush(entry);
+		record(actor, "EXPENSE_UPDATE", entry, diff.oldValues(), diff.newValues(), null);
+		return view(entry);
+	}
+
+	/** {@code ACTIVE → VOIDED}, the only way to take an entry out of the totals; nothing is deleted (§16B.4). */
+	@Transactional
+	public ExpenseView voidExpense(UUID expenseId, String reason, ExpectedVersion expected, Actor actor) {
+		ExpenseEntry entry = find(expenseId);
+		expected.verify(entry.getVersion());
+		Map<String, Object> before = Map.of("status", entry.getStatus().name());
+		entry.voidWith(reason, actor.userId(), this.clock.instant());
+		this.expenses.saveAndFlush(entry);
+		record(actor, "EXPENSE_VOID", entry, before, Map.of("status", entry.getStatus().name()),
+				entry.getVoidReason());
 		return view(entry);
 	}
 
 	@Transactional(readOnly = true)
 	public ExpenseView get(UUID expenseId) {
+		return view(find(expenseId));
+	}
+
+	private ExpenseEntry find(UUID expenseId) {
 		return this.expenses.findById(expenseId)
-			.map(ExpenseService::view)
 			.orElseThrow(() -> new DomainException(ExpenseErrorCode.EXPENSE_NOT_FOUND, "No expense " + expenseId));
+	}
+
+	/** No receipt can be uploaded yet, so no id names one (BE #242). */
+	private static void refuseReceipt(UUID receiptObjectId) {
+		if (receiptObjectId != null) {
+			throw new DomainException(ExpenseErrorCode.EXPENSE_RECEIPT_NOT_FOUND, "Unknown receipt " + receiptObjectId);
+		}
+	}
+
+	private void record(Actor actor, String action, ExpenseEntry entry, Map<String, ?> before, Map<String, ?> after,
+			String reason) {
+		this.audit.record(AuditEntry
+			.of(ActorContext.staff(actor.userId(), null), AuditSource.BACKOFFICE_WEB, action, "EXPENSE_ENTRY",
+					entry.getId())
+			.withBranch(entry.getBranchId())
+			.withOldValue(before)
+			.withNewValue(after)
+			.withReason(reason)
+			.withClient(actor.ipAddress(), actor.userAgent()));
 	}
 
 	@Transactional(readOnly = true)
