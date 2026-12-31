@@ -82,6 +82,8 @@ class RolePermissionSeedTest {
 			AUDIT_VIEW                      ✓ ✓ — — —
 			SECURITY_EVENT_VIEW             ✓ ✓ — — —
 			JOB_OPERATE                     ✓ ✓ — — —
+			EXPENSE_VIEW                    ✓ ✓ — — —
+			EXPENSE_MANAGE                  ✓ ✓ — — —
 			""";
 
 	private static final List<String> ROLES = List.of("OWNER", "ADMIN", "MANAGER", "STAFF", "BARISTA");
@@ -109,7 +111,7 @@ class RolePermissionSeedTest {
 	void permissionCatalogHasExactlyTheMatrixPermissions() {
 		Set<String> catalog = new TreeSet<>(this.jdbc.sql("SELECT code FROM iam_permission").query(String.class).list());
 
-		assertThat(catalog).hasSize(54).isEqualTo(MATRIX.lines().map(line -> line.split("\\s+")[0])
+		assertThat(catalog).hasSize(56).isEqualTo(MATRIX.lines().map(line -> line.split("\\s+")[0])
 			.collect(Collectors.toCollection(TreeSet::new)));
 	}
 
@@ -136,7 +138,7 @@ class RolePermissionSeedTest {
 				}
 			}
 		});
-		assertThat(Arrays.stream(MATRIX.split("\n")).filter(line -> !line.isBlank())).hasSize(54);
+		assertThat(Arrays.stream(MATRIX.split("\n")).filter(line -> !line.isBlank())).hasSize(56);
 		return expected;
 	}
 

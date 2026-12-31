@@ -71,7 +71,10 @@ public enum Permission {
 	NOTIFICATION_TEMPLATE_MANAGE,
 	AUDIT_VIEW,
 	SECURITY_EVENT_VIEW,
-	JOB_OPERATE(true);
+	JOB_OPERATE(true),
+	/** Store-wide only ({@link RequiresPermission#storeWide}, Decision BP2). */
+	EXPENSE_VIEW,
+	EXPENSE_MANAGE;
 
 	private final boolean requiresStepUp;
 
