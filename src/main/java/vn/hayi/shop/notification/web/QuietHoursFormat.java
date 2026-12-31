@@ -28,6 +28,19 @@ public final class QuietHoursFormat {
 		}
 	}
 
+	/**
+	 * A JSON {@code null} inside a list passes bean validation; it is a malformed request, not a server error.
+	 * @throws RuleViolationsException {@code VALIDATION_FAILED} naming {@code field[i]} of the first {@code null}
+	 */
+	public static void requireNoNullItems(String field, List<?> items) {
+		for (int i = 0; i < items.size(); i++) {
+			if (items.get(i) == null) {
+				throw new RuleViolationsException(CommonErrorCode.VALIDATION_FAILED,
+						List.of(new Violation(field + "[" + i + "]", "INVALID_TYPE")));
+			}
+		}
+	}
+
 	/** {@code null} for {@code null}. */
 	public static String format(LocalTime time) {
 		return (time != null) ? time.format(HH_MM) : null;

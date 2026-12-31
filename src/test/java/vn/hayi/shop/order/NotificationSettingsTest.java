@@ -11,10 +11,15 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.AfterEach;
@@ -104,6 +109,55 @@ class NotificationSettingsTest extends CustomerOrderTestSupport {
 		MockHttpServletResponse cleared = save(this.customer, "\"v1\"", settings("null", "PROMOTION", true));
 		assertThat(cleared.getHeader("ETag")).isEqualTo("\"v2\"");
 		assertThat(JsonPath.<Object>read(cleared.getContentAsString(), "$.quietHours")).isNull();
+	}
+
+	@Test
+	void twoFirstSavesAtOnceGiveOneSaveAndOneVersionConflictNeverAServerError() throws Exception {
+		List<Customer> users = new ArrayList<>();
+		for (int i = 0; i < 8; i++) {
+			users.add(signIn("Song song " + i));
+		}
+		String change = settings("{\"start\": \"22:00\", \"end\": \"07:00\"}", "PROMOTION", false);
+		try (ExecutorService pool = Executors.newFixedThreadPool(16)) {
+			CountDownLatch go = new CountDownLatch(1);
+			List<Future<Integer>> results = new ArrayList<>();
+			for (Customer user : users) {
+				for (int twice = 0; twice < 2; twice++) {
+					results.add(pool.submit(() -> {
+						go.await();
+						return save(user, "\"v0\"", change).getStatus();
+					}));
+				}
+			}
+			go.countDown();
+			for (int i = 0; i < users.size(); i++) {
+				List<Integer> pair = List.of(results.get(2 * i).get(), results.get(2 * i + 1).get());
+				assertThat(pair).as("user " + i).containsExactlyInAnyOrder(200, 412);
+			}
+		}
+		for (Customer user : users) {
+			assertThat(perform(user, get(SETTINGS)).getHeader("ETag")).isEqualTo("\"v1\"");
+		}
+	}
+
+	@Test
+	void aNullPreferenceIsRefusedNamingIt() throws Exception {
+		MockHttpServletResponse refused = save(this.customer, "\"v0\"",
+				"{\"locale\": \"vi-VN\", \"quietHours\": null, \"preferences\": [null]}");
+
+		assertThat(refused.getStatus()).as(refused.getContentAsString()).isEqualTo(400);
+		assertThat(JsonPath.<List<String>>read(refused.getContentAsString(), "$.errors[*].field"))
+			.containsExactly("preferences[0]");
+	}
+
+	@Test
+	void leavingOutQuietHoursMeansNone() throws Exception {
+		save(this.customer, "\"v0\"", settings("{\"start\": \"22:00\", \"end\": \"07:00\"}", "DIGEST", true));
+
+		MockHttpServletResponse saved = save(this.customer, "\"v1\"", "{\"locale\": \"vi-VN\", \"preferences\": []}");
+
+		assertThat(saved.getStatus()).as(saved.getContentAsString()).isEqualTo(200);
+		assertThat(JsonPath.<Object>read(saved.getContentAsString(), "$.quietHours")).as("a full replace").isNull();
 	}
 
 	@Test

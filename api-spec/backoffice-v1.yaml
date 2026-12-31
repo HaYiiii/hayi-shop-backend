@@ -4485,7 +4485,10 @@ components:
         enabled: { type: boolean }
     NotificationSettingsUpdate:
       type: object
-      required: [locale, quietHours, preferences]
+      description: |
+        A full replace of locale and quiet hours: a missing `quietHours` counts as `null` (no quiet hours), as
+        the saved ones are replaced either way. Send the current value (from GET) to keep it.
+      required: [locale, preferences]
       properties:
         locale: { type: string, enum: [vi-VN] }
         quietHours:

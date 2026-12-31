@@ -65,7 +65,7 @@ public class NotificationSettings {
 
 	@Transactional(readOnly = true)
 	public Settings get(UUID userId) {
-		Row row = row(userId, false).orElse(new Row(DEFAULT_LOCALE, null, 0));
+		Row row = row(userId).orElse(new Row(DEFAULT_LOCALE, null, 0));
 		QuietHours quiet = row.quietHours();
 		return new Settings(row.locale(), (quiet != null) ? quiet.start() : null, (quiet != null) ? quiet.end() : null,
 				preferences(userId), row.version());
@@ -92,12 +92,12 @@ public class NotificationSettings {
 						change.category() + " cannot be turned off");
 			}
 		}
-		Optional<Row> current = row(userId, true);
-		expected.verify(current.map(Row::version).orElse(0L));
+		// no read-then-write lock: SELECT … FOR UPDATE on a missing row gap-locks, and two first saves then deadlock.
+		// Version 0 = no row yet → INSERT (a second one hits the primary key); later versions → conditional UPDATE.
 		Timestamp now = Timestamp.from(Instant.now(this.clock));
 		Time start = (quietHours != null) ? Time.valueOf(quietHours.start()) : null;
 		Time end = (quietHours != null) ? Time.valueOf(quietHours.end()) : null;
-		if (current.isEmpty()) {
+		if (expected.value() == 0) {
 			try {
 				this.jdbc.sql("""
 						INSERT INTO ntf_user_notification_setting (user_id, locale, quiet_hours_start, quiet_hours_end,
@@ -111,22 +111,27 @@ public class NotificationSettings {
 					.update();
 			}
 			catch (DuplicateKeyException ex) {
-				// a concurrent first save committed first: this one was based on version 0
-				throw new DomainException(CommonErrorCode.VERSION_CONFLICT, "Settings were saved concurrently");
+				// saved before (or by a concurrent first save that committed first): version 0 is stale
+				throw new DomainException(CommonErrorCode.VERSION_CONFLICT, "Settings are no longer at version 0");
 			}
 		}
 		else {
-			this.jdbc.sql("""
+			int updated = this.jdbc.sql("""
 					UPDATE ntf_user_notification_setting
 					SET locale = :locale, quiet_hours_start = :start, quiet_hours_end = :end, updated_at = :now,
 					  version = version + 1
-					WHERE user_id = :user""")
+					WHERE user_id = :user AND version = :expected""")
 				.param("user", UuidBinary.toBytes(userId))
 				.param("locale", locale)
 				.param("start", start)
 				.param("end", end)
 				.param("now", now)
+				.param("expected", expected.value())
 				.update();
+			if (updated == 0) {
+				throw new DomainException(CommonErrorCode.VERSION_CONFLICT,
+						"Settings are not at version " + expected.value());
+			}
 		}
 		for (PreferenceChange change : changes) {
 			this.jdbc.sql("""
@@ -160,12 +165,12 @@ public class NotificationSettings {
 	/** The user's quiet hours; empty when none. */
 	@Transactional(readOnly = true)
 	public Optional<QuietHours> quietHours(UUID userId) {
-		return row(userId, false).map(Row::quietHours);
+		return row(userId).map(Row::quietHours);
 	}
 
-	private Optional<Row> row(UUID userId, boolean lock) {
+	private Optional<Row> row(UUID userId) {
 		return this.jdbc.sql("SELECT locale, quiet_hours_start, quiet_hours_end, version"
-				+ " FROM ntf_user_notification_setting WHERE user_id = :user" + (lock ? " FOR UPDATE" : ""))
+				+ " FROM ntf_user_notification_setting WHERE user_id = :user")
 			.param("user", UuidBinary.toBytes(userId))
 			.query((rs, n) -> {
 				Time start = rs.getTime("quiet_hours_start");

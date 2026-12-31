@@ -40,6 +40,7 @@ class CustomerNotificationSettingsController implements NotificationSettingsApi 
 	public ResponseEntity<NotificationSettingsDto> updateMyNotificationSettings(NotificationSettingsUpdateDto body,
 			String ifMatch, String xCSRFToken) {
 		var expected = VersionTags.require(ifMatch);
+		QuietHoursFormat.requireNoNullItems("preferences", body.getPreferences());
 		QuietHoursDto quiet = body.getQuietHours();
 		LocalTime start = (quiet != null) ? QuietHoursFormat.parse("quietHours.start", quiet.getStart()) : null;
 		LocalTime end = (quiet != null) ? QuietHoursFormat.parse("quietHours.end", quiet.getEnd()) : null;
