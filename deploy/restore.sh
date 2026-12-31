@@ -21,7 +21,8 @@ if [ "$objects" = none ] || { [ -z "${2:-}" ] && [ ! -f "$objects" ]; }; then
 	objects=''
 fi
 if [ -n "$objects" ]; then
-	gzip -t "$objects"
+	# A whole readable tar, checked before anything is replaced: gzip -t would accept any .gz.
+	tar -tzf "$objects" >/dev/null || { echo "$objects is not a readable objects archive: nothing was changed." >&2; exit 1; }
 	what="the current database with $dump and the current files with $objects"
 else
 	what="the current database with $dump (files stay as they are)"

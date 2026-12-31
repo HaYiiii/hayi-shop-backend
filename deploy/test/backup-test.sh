@@ -21,6 +21,10 @@ if [ "\${HAYI_TEST_FAIL_RUN:-0}" = 1 ] && [ "\${1:-}" = run ]; then
 	echo "stand-in failure of: \$*" >&2
 	exit 1
 fi
+# HAYI_TEST_START_DURING_RUN=1 starts SeaweedFS as the copy begins, as a deploy's "up -d" would.
+if [ "\${HAYI_TEST_START_DURING_RUN:-0}" = 1 ] && [ "\${1:-}" = run ]; then
+	docker compose -f "$here/backup-compose.yaml" start seaweedfs >/dev/null
+fi
 exec docker compose -f "$here/backup-compose.yaml" "\$@"
 EOF
 chmod +x "$work/dc.sh"
@@ -115,6 +119,18 @@ sql "UPDATE evidence_row SET note = 'kept' WHERE id = 1;"
 printf 'no\n' | "$here/../restore.sh" "$dump" >/dev/null 2>&1 || true
 check "row unchanged" kept "$(sql 'SELECT note FROM evidence_row WHERE id = 1;')"
 
+echo "4b. A broken objects archive (a .gz that is not a tar) is refused before anything changes"
+sql "UPDATE evidence_row SET note = 'untouched' WHERE id = 1;"
+put untouched.txt untouched
+printf 'not a tar\n' | gzip > "$work/broken.tar.gz"
+if printf 'RESTORE\n' | "$here/../restore.sh" "$dump" "$work/broken.tar.gz" >/dev/null 2>&1; then
+	fail "restore should refuse the archive"
+else
+	pass "restore refused the archive"
+fi
+check "row unchanged" untouched "$(sql 'SELECT note FROM evidence_row WHERE id = 1;')"
+check "files unchanged" untouched200 "$(object untouched.txt)"
+
 echo "5. Database only (as deploy.sh asks): no objects file, SeaweedFS never stopped"
 only="$work/db-only"
 HAYI_BACKUP_DIR="$only" HAYI_BACKUP_OBJECTS=0 "$here/../backup.sh" >/dev/null
@@ -129,6 +145,16 @@ else
 	pass "backup failed"
 fi
 check "no objects file" 0 "$(find "$failed" -name 'hayi-objects-*' | wc -l | tr -d ' ')"
+check "SeaweedFS running" yes "$(storage_running)"
+
+echo "7. SeaweedFS started during the copy (a deploy): the run fails and keeps no objects file"
+raced="$work/raced"
+if HAYI_BACKUP_DIR="$raced" HAYI_TEST_START_DURING_RUN=1 "$here/../backup.sh" >/dev/null 2>&1; then
+	fail "backup should fail"
+else
+	pass "backup failed"
+fi
+check "no objects file" 0 "$(find "$raced" -name 'hayi-objects-*' | wc -l | tr -d ' ')"
 check "SeaweedFS running" yes "$(storage_running)"
 
 if [ "$failures" -gt 0 ]; then

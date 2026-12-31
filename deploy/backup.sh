@@ -46,10 +46,17 @@ mv "$tmp" "$target"
 echo "$(date -u +%FT%TZ) backup written: $target ($(du -h "$target" | cut -f1))"
 
 if [ "$objects" = 1 ]; then
-	"$dc" stop seaweedfs >/dev/null
+	# Set before the stop: a TERM while it runs must still start SeaweedFS again.
 	storage_stopped=1
+	"$dc" stop seaweedfs >/dev/null
 	# A one-off container of the same service mounts the same volume while the server is stopped.
 	"$dc" run --rm -T --no-deps --entrypoint tar seaweedfs -czf - -C /data . > "$objects_tmp"
+	# Something else (a deploy's `up -d`) may have started it during the copy: then the copy may be inconsistent.
+	if "$dc" ps --status running --services | grep -qx seaweedfs; then
+		storage_stopped=0
+		echo "$(date -u +%FT%TZ) SeaweedFS was started during the copy (a deploy?): objects copy discarded" >&2
+		exit 1
+	fi
 	"$dc" start seaweedfs >/dev/null
 	storage_stopped=0
 	gzip -t "$objects_tmp"

@@ -110,6 +110,8 @@ Database được dump trước, file chép sau, nên sau khi khôi phục chỉ
 file cho một dòng trong database. Lúc chép file, SeaweedFS **dừng vài giây** để bản chép nhất quán: upload trong lúc đó
 báo lỗi (khách thử lại), phần còn lại của shop vẫn chạy; xong là SeaweedFS chạy lại, kể cả khi chép lỗi. Ngay sau khi
 chạy lại, vài giây đầu đọc file có thể trả `500`, rồi hết. Backup trước mỗi lần deploy (mục 7) chỉ dump database.
+Nếu có gì khởi động SeaweedFS giữa lúc chép (một deploy chạy `up -d` lúc 03:00), bản chép file bị bỏ và lần chạy báo
+lỗi trong `backup.log` (bản dump vẫn giữ): chạy lại `deploy/backup.sh` khi deploy xong.
 
 Chạy thử ngay một lần: `deploy/backup.sh`, rồi `ls -l ~/backup`. Bản backup nằm trên cùng máy: thỉnh thoảng chép về
 máy bạn (`scp 'ubuntu@<ip>:backup/hayi-*' ./`), vì hỏng ổ là mất cả hai.
@@ -165,7 +167,7 @@ deploy/restore.sh ~/backup/hayi-2026-12-29T0300Z.sql.gz
 ```
 
 Script tự lấy luôn file `hayi-objects-<cùng mốc>.tar.gz` nằm cạnh bản dump (nếu có) và khôi phục **cả hai cùng lúc**:
-hỏi xác nhận (gõ `RESTORE`), dừng backend và hai web, xóa database hiện tại, nạp bản dump, dừng SeaweedFS, thay toàn
+đọc thử toàn bộ cả hai file (hỏng thì dừng, chưa đổi gì), hỏi xác nhận (gõ `RESTORE`), dừng backend và hai web, xóa database hiện tại, nạp bản dump, dừng SeaweedFS, thay toàn
 bộ dữ liệu file bằng bản chép, rồi `up` lại. Mọi file upload sau mốc đó sẽ mất, cũng như mọi dữ liệu database.
 
 - Chỉ khôi phục database, giữ nguyên file: `deploy/restore.sh <dump> none` (ví dụ bản backup trước deploy, vốn chỉ có
