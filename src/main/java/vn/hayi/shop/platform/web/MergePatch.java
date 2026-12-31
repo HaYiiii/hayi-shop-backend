@@ -2,6 +2,7 @@ package vn.hayi.shop.platform.web;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -180,6 +181,24 @@ public final class MergePatch {
 			}
 		}
 		reject(key, "INVALID_TYPE");
+		return Change.keep();
+	}
+
+	/** An ISO {@code yyyy-MM-dd} date that cannot be cleared; its range is the caller's to check. */
+	public Change<LocalDate> requiredDate(String key) {
+		JsonNode value = read(key);
+		if (value == null) {
+			return Change.keep();
+		}
+		if (value.isString()) {
+			try {
+				return Change.set(LocalDate.parse(value.stringValue()));
+			}
+			catch (DateTimeParseException ex) {
+				// falls through to the violation below
+			}
+		}
+		reject(key, value.isNull() ? "NOT_BLANK" : "INVALID_TYPE");
 		return Change.keep();
 	}
 
