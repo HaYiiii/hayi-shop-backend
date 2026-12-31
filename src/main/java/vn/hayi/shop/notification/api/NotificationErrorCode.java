@@ -7,7 +7,10 @@ import vn.hayi.shop.shared.error.ErrorKind;
 public enum NotificationErrorCode implements ErrorCode {
 
 	/** Unknown, or another user's: both answer the same (§14.7). */
-	NOTIFICATION_NOT_FOUND(ErrorKind.NOT_FOUND);
+	NOTIFICATION_NOT_FOUND(ErrorKind.NOT_FOUND),
+
+	/** A mandatory category cannot be turned off (§14.5, API 15 §2). */
+	NOTIFICATION_PREFERENCE_MANDATORY(ErrorKind.BUSINESS_RULE);
 
 	private final ErrorKind kind;
 
