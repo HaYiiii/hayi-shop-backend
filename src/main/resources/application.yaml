@@ -85,6 +85,13 @@ hayi:
     bootstrap:
       owner-email: ${HAYI_BOOTSTRAP_OWNER_EMAIL:}        # Decision K1: set both once on a new environment
       owner-password: ${HAYI_BOOTSTRAP_OWNER_PASSWORD:}  # temporary password, never logged
+  seed:
+    staging:                                             # BE #198: UAT data for staging, never on prod
+      enabled: ${HAYI_STAGING_SEED:false}
+      qr-bank-code: ${HAYI_SEED_QR_BANK_CODE:}           # VietQR bank list code (BF5), e.g. VCB
+      qr-account-no: ${HAYI_SEED_QR_ACCOUNT_NO:}
+      qr-account-name: ${HAYI_SEED_QR_ACCOUNT_NAME:}
+      staff-email-domain: ${HAYI_SEED_STAFF_EMAIL_DOMAIN:uat.hayi.vn}
 
 logging:
   structured:
