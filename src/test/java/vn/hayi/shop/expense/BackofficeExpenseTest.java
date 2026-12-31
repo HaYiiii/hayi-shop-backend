@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -63,6 +64,12 @@ class BackofficeExpenseTest {
 		this.clock.reset();
 		this.auth = new BackofficeAuth(this.mvc, this.clock);
 		this.admin = this.fixtures.openSession(this.fixtures.storeAdmin(IdentityFixtures.uniqueEmail()));
+	}
+
+	/** The clock is shared by the Spring context: a test that freezes it must not leave it frozen. */
+	@AfterEach
+	void resetClock() {
+		this.clock.reset();
 	}
 
 	@Test
