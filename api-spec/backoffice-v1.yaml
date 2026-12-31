@@ -4325,6 +4325,77 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Expenses]
+      operationId: updateExpense
+      summary: Edit a MANUAL, ACTIVE expense
+      description: |
+        `EXPENSE_MANAGE`, store-wide (Decision BP2). JSON Merge Patch with the rules of create (`paidOn` not after
+        today, `amount` > 0). Voided → `409 EXPENSE_VOIDED`; created from a stock receipt → `409
+        EXPENSE_NOT_EDITABLE` (Expense §16B.5). Requires `If-Match: "v{n}"` (missing → `428`, stale → `412`). Changed
+        fields are audited with old and new values; a patch that changes nothing keeps the version. Requires
+        `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: { $ref: '#/components/schemas/ExpensePatch' }
+      responses:
+        '200':
+          description: The expense after the edit.
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Expense' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/ExpenseConflict' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '422': { $ref: '#/components/responses/ExpenseRuleViolated' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+  /expenses/{expenseId}/void:
+    parameters:
+      - name: expenseId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Expenses]
+      operationId: voidExpense
+      summary: Void an expense for good
+      description: |
+        `EXPENSE_MANAGE`, store-wide (Decision BP2). `ACTIVE → VOIDED` with a reason; the entry stays, out of the
+        totals, and nothing is deleted (Expense §16B.4). Already voided → `409 EXPENSE_VOIDED`. Requires `If-Match:
+        "v{n}"` (missing → `428`, stale → `412`). Audited. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExpenseVoidRequest' }
+      responses:
+        '200':
+          description: The voided expense.
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Expense' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/ExpenseConflict' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
 components:
   securitySchemes:
     accessCookie:
@@ -5899,6 +5970,25 @@ components:
         vendorName: { type: [string, 'null'], maxLength: 160 }
         note: { type: [string, 'null'], maxLength: 500 }
         receiptObjectId: { type: [string, 'null'], format: uuid }
+    ExpensePatch:
+      type: object
+      additionalProperties: false
+      description: |
+        JSON Merge Patch of an expense. Missing key = unchanged; `null` clears `vendorName`, `note`,
+        `receiptObjectId` and makes the cost shop-wide for `branchId`; `paidOn`, `category`, `amount` cannot be `null`.
+      properties:
+        paidOn: { type: string, format: date }
+        category: { $ref: '#/components/schemas/ExpenseCategory' }
+        amount: { type: integer, format: int64 }
+        branchId: { type: [string, 'null'], format: uuid }
+        vendorName: { type: [string, 'null'], maxLength: 160 }
+        note: { type: [string, 'null'], maxLength: 500 }
+        receiptObjectId: { type: [string, 'null'], format: uuid }
+    ExpenseVoidRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 500 }
     Expense:
       type: object
       required: [expenseId, paidOn, category, amount, branchId, vendorName, note, receiptObjectId, source, status,
@@ -6918,6 +7008,11 @@ components:
           schema: { $ref: '#/components/schemas/Problem' }
     StaffRuleViolated:
       description: "`ROLE_REQUIRES_ASSIGNMENT`, `ROLE_SCOPE_MISMATCH`, `ASSIGNMENT_PRIMARY_CONFLICT`, `ASSIGNMENT_DUPLICATE_ACTIVE` or `STAFF_INVITATION_UNAVAILABLE` (Decision AQ)"
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    ExpenseConflict:
+      description: '`EXPENSE_VOIDED` or `EXPENSE_NOT_EDITABLE`'
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }

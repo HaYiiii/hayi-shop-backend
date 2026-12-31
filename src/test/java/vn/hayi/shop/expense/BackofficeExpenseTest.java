@@ -2,9 +2,11 @@ package vn.hayi.shop.expense;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -119,6 +121,11 @@ class BackofficeExpenseTest {
 
 	@Test
 	void refusesAPaidOnAfterTodayInVietnam() throws Exception {
+		// 18:00 UTC is already the next day in Vietnam: a UTC "today" would refuse the date Staff call today.
+		this.clock.freezeAt(LocalDate.now(ZoneOffset.UTC).minusDays(1).atTime(18, 0).toInstant(ZoneOffset.UTC));
+		this.admin = this.fixtures.openSession(this.fixtures.storeAdmin(IdentityFixtures.uniqueEmail()));
+		assertThat(today()).isEqualTo(LocalDate.ofInstant(this.clock.instant(), ZoneOffset.UTC).plusDays(1));
+
 		MockHttpServletResponse refused = create(this.admin, null, expense(today().plusDays(1), "OTHER", 1000, null));
 
 		assertProblem(refused, 400, "VALIDATION_FAILED");
@@ -184,6 +191,144 @@ class BackofficeExpenseTest {
 		}
 	}
 
+	@Test
+	void aDateTheDatabaseCannotHoldIsRefused() throws Exception {
+		assertInvalid(create(this.admin, null, """
+				{"paidOn": "-0001-01-01", "category": "OTHER", "amount": 1000}
+				"""), "paidOn", "OUT_OF_RANGE");
+		assertInvalid(this.auth.perform(get(EXPENSES + "?from=-0001-01-01"), this.admin, false), "from",
+				"OUT_OF_RANGE");
+		assertInvalid(this.auth.perform(get(EXPENSES + "?to=0999-12-31"), this.admin, false), "to", "OUT_OF_RANGE");
+	}
+
+	@Test
+	void anEditChangesWhatWasSentAndAuditsBeforeAndAfter() throws Exception {
+		String branch = branch();
+		String id = id(create(this.admin, null, """
+				{"paidOn": "%s", "category": "OTHER", "amount": 1000, "vendorName": "A", "note": "ghi chú"}
+				""".formatted(today())));
+
+		MockHttpServletResponse edited = edit(id, "\"v0\"", """
+				{"amount": 2000, "category": "SUPPLIES", "paidOn": "%s", "branchId": "%s", "note": null}
+				""".formatted(today().minusDays(1), branch));
+
+		assertThat(edited.getStatus()).as(edited.getContentAsString()).isEqualTo(200);
+		assertThat(edited.getHeader("ETag")).isEqualTo("\"v1\"");
+		String body = fetch(this.admin, id).getContentAsString();
+		assertThat(JsonPath.<Integer>read(body, "$.amount")).isEqualTo(2000);
+		assertThat(JsonPath.<String>read(body, "$.category")).isEqualTo("SUPPLIES");
+		assertThat(JsonPath.<String>read(body, "$.paidOn")).isEqualTo(today().minusDays(1).toString());
+		assertThat(JsonPath.<String>read(body, "$.branchId")).isEqualTo(branch);
+		assertThat(JsonPath.<Object>read(body, "$.note")).isNull();
+		assertThat(JsonPath.<String>read(body, "$.vendorName")).isEqualTo("A");
+		assertThat(auditValues(id, "EXPENSE_UPDATE", "old_value")).contains("1000", "OTHER", "ghi chú")
+			.doesNotContain("vendorName");
+		assertThat(auditValues(id, "EXPENSE_UPDATE", "new_value")).contains("2000", "SUPPLIES", branch);
+
+		assertThat(edit(id, "\"v1\"", "{\"amount\": 2000}").getHeader("ETag")).as("no change").isEqualTo("\"v1\"");
+		assertThat(audits(id, "EXPENSE_UPDATE")).isEqualTo(1);
+		assertProblem(edit(id, "\"v0\"", "{\"amount\": 3000}"), 412, "VERSION_CONFLICT");
+		assertProblem(edit(id, null, "{\"amount\": 3000}"), 428, "PRECONDITION_REQUIRED");
+	}
+
+	@Test
+	void anEditFollowsTheRulesOfCreate() throws Exception {
+		String id = id(create(this.admin, null, expense(today(), "OTHER", 1000, null)));
+
+		assertProblem(edit(id, "\"v0\"", "{\"amount\": 0}"), 422, "EXPENSE_AMOUNT_INVALID");
+		assertInvalid(edit(id, "\"v0\"", "{\"paidOn\": \"%s\"}".formatted(today().plusDays(1))), "paidOn",
+				"MUST_NOT_BE_FUTURE");
+		assertInvalid(edit(id, "\"v0\"", "{\"paidOn\": \"-0001-01-01\"}"), "paidOn", "OUT_OF_RANGE");
+		assertInvalid(edit(id, "\"v0\"", "{\"paidOn\": null}"), "paidOn", "NOT_BLANK");
+		assertInvalid(edit(id, "\"v0\"", "{\"category\": \"RENT\"}"), "category", "INVALID_TYPE");
+		assertInvalid(edit(id, "\"v0\"", "{\"status\": \"VOIDED\"}"), "status", "NOT_ALLOWED");
+		assertProblem(edit(id, "\"v0\"", "{\"branchId\": \"%s\"}".formatted(UUID.randomUUID())), 404,
+				"BRANCH_NOT_FOUND");
+		assertProblem(edit(id, "\"v0\"", "{\"receiptObjectId\": \"%s\"}".formatted(UUID.randomUUID())), 404,
+				"EXPENSE_RECEIPT_NOT_FOUND");
+		assertProblem(edit(UUID.randomUUID().toString(), "\"v0\"", "{\"amount\": 1}"), 404, "EXPENSE_NOT_FOUND");
+	}
+
+	@Test
+	void voidingNeedsAReasonAndIsFinal() throws Exception {
+		String id = id(create(this.admin, null, expense(today(), "OTHER", 1000, null)));
+
+		assertProblem(voidEntry(id, "\"v0\"", "{}"), 400, "VALIDATION_FAILED");
+		assertInvalid(voidEntry(id, "\"v0\"", "{\"reason\": \"   \"}"), "reason", "NOT_BLANK");
+		assertProblem(voidEntry(id, null, "{\"reason\": \"nhầm\"}"), 428, "PRECONDITION_REQUIRED");
+		assertProblem(voidEntry(id, "\"v9\"", "{\"reason\": \"nhầm\"}"), 412, "VERSION_CONFLICT");
+
+		MockHttpServletResponse voided = voidEntry(id, "\"v0\"", "{\"reason\": \"nhập nhầm\"}");
+
+		assertThat(voided.getStatus()).as(voided.getContentAsString()).isEqualTo(200);
+		assertThat(voided.getHeader("ETag")).isEqualTo("\"v1\"");
+		assertThat(JsonPath.<String>read(voided.getContentAsString(), "$.status")).isEqualTo("VOIDED");
+		assertThat(JsonPath.<String>read(voided.getContentAsString(), "$.voidReason")).isEqualTo("nhập nhầm");
+		assertThat(auditValues(id, "EXPENSE_VOID", "old_value")).contains("ACTIVE");
+		assertThat(auditValues(id, "EXPENSE_VOID", "new_value")).contains("VOIDED");
+		assertThat(auditValues(id, "EXPENSE_VOID", "reason")).isEqualTo("nhập nhầm");
+		assertProblem(voidEntry(id, "\"v1\"", "{\"reason\": \"lần nữa\"}"), 409, "EXPENSE_VOIDED");
+		assertProblem(edit(id, "\"v1\"", "{\"amount\": 5}"), 409, "EXPENSE_VOIDED");
+	}
+
+	@Test
+	void anEntryFromAStockReceiptCannotBeEditedButCanBeVoided() throws Exception {
+		String id = id(create(this.admin, null, expense(today(), "INGREDIENT", 1000, null)));
+		// Inventory (S17) does not exist yet to create one.
+		this.jdbc.sql("UPDATE exp_expense_entry SET source = 'INVENTORY_RECEIPT' WHERE id = ?")
+			.param(UuidBinary.toBytes(UUID.fromString(id)))
+			.update();
+
+		assertProblem(edit(id, "\"v0\"", "{\"amount\": 5}"), 409, "EXPENSE_NOT_EDITABLE");
+		assertThat(voidEntry(id, "\"v0\"", "{\"reason\": \"nhập sai\"}").getStatus()).isEqualTo(200);
+	}
+
+	@Test
+	void editingAndVoidingNeedTheStoreWidePermission() throws Exception {
+		String branch = branch();
+		String id = id(create(this.admin, null, expense(today(), "LABOR", 1000, branch)));
+		UUID user = this.fixtures.branchStaff();
+		this.fixtures.assignToBranch(user, UUID.fromString(branch), "ADMIN");
+		Session session = this.fixtures.openSession(user);
+
+		assertProblem(this.auth.perform(patch(EXPENSES + "/" + id).contentType("application/merge-patch+json")
+			.header("If-Match", "\"v0\"")
+			.content("{\"amount\": 1}"), session, true), 403, "PERMISSION_DENIED");
+		assertProblem(this.auth.perform(post(EXPENSES + "/" + id + "/void").contentType(MediaType.APPLICATION_JSON)
+			.header("If-Match", "\"v0\"")
+			.content("{\"reason\": \"x\"}"), session, true), 403, "PERMISSION_DENIED");
+	}
+
+	private MockHttpServletResponse edit(String id, String ifMatch, String json) throws Exception {
+		var request = patch(EXPENSES + "/" + id).contentType("application/merge-patch+json").content(json);
+		if (ifMatch != null) {
+			request.header("If-Match", ifMatch);
+		}
+		return this.auth.perform(request, this.admin, true);
+	}
+
+	private MockHttpServletResponse voidEntry(String id, String ifMatch, String json) throws Exception {
+		var request = post(EXPENSES + "/" + id + "/void").contentType(MediaType.APPLICATION_JSON).content(json);
+		if (ifMatch != null) {
+			request.header("If-Match", ifMatch);
+		}
+		return this.auth.perform(request, this.admin, true);
+	}
+
+	private static void assertInvalid(MockHttpServletResponse response, String field, String code) throws Exception {
+		assertProblem(response, 400, "VALIDATION_FAILED");
+		assertThat(JsonPath.<String>read(response.getContentAsString(), "$.errors[0].field")).isEqualTo(field);
+		assertThat(JsonPath.<String>read(response.getContentAsString(), "$.errors[0].code")).isEqualTo(code);
+	}
+
+	private String auditValues(String id, String action, String column) {
+		return this.jdbc
+			.sql("SELECT CAST(" + column + " AS CHAR) FROM aud_audit_log WHERE entity_id = ? AND action = ?")
+			.params(UuidBinary.toBytes(UUID.fromString(id)), action)
+			.query(String.class)
+			.single();
+	}
+
 	private LocalDate today() {
 		return BranchTime.localDate(this.clock.instant(), BranchTime.DEFAULT_ZONE);
 	}
@@ -218,9 +363,12 @@ class BackofficeExpenseTest {
 	}
 
 	private long audits(String id) {
-		return this.jdbc
-			.sql("SELECT COUNT(*) FROM aud_audit_log WHERE entity_id = ? AND action = 'EXPENSE_CREATE'")
-			.param(UuidBinary.toBytes(UUID.fromString(id)))
+		return audits(id, "EXPENSE_CREATE");
+	}
+
+	private long audits(String id, String action) {
+		return this.jdbc.sql("SELECT COUNT(*) FROM aud_audit_log WHERE entity_id = ? AND action = ?")
+			.params(UuidBinary.toBytes(UUID.fromString(id)), action)
 			.query(Long.class)
 			.single();
 	}
