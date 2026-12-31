@@ -249,6 +249,15 @@ class BackofficeAuthorizationTest {
 		assertThat(cancelPrivileged(session, this.branchA).getStatus()).isEqualTo(204);
 	}
 
+	@Test
+	void storeWideHoldsAlsoWhenOneOfSeveralPermissionsIsEnough() throws Exception {
+		Session manager = staffAt(this.branchA, "MANAGER");
+		Session admin = this.fixtures.openSession(this.fixtures.storeAdmin(IdentityFixtures.uniqueEmail()));
+
+		assertProblem(this.auth.perform(get(PROBE + "/store-wide-any-of"), manager, false), 403, "PERMISSION_DENIED");
+		assertThat(this.auth.perform(get(PROBE + "/store-wide-any-of"), admin, false).getStatus()).isEqualTo(204);
+	}
+
 	private Session staffAt(UUID branchId, String role) {
 		UUID userId = this.fixtures.branchStaff();
 		this.fixtures.assignToBranch(userId, branchId, role);
@@ -313,6 +322,14 @@ class BackofficeAuthorizationTest {
 		@GetMapping(PROBE + "/orders")
 		@RequiresPermission(Permission.ORDER_VIEW)
 		ResponseEntity<Void> crossBranchOrders() {
+			return ResponseEntity.noContent().build();
+		}
+
+		/** As an upload that accepts one of several permissions but only from a STORE role (Decision BP2). */
+		@GetMapping(PROBE + "/store-wide-any-of")
+		@RequiresPermission(value = { Permission.EXPENSE_VIEW, Permission.ORDER_VIEW }, anyOf = true,
+				storeWide = true)
+		ResponseEntity<Void> storeWideAnyOf() {
 			return ResponseEntity.noContent().build();
 		}
 

@@ -38,7 +38,7 @@ final class AuthorizationInterceptor implements HandlerInterceptor {
 			DomainException first = null;
 			for (Permission permission : required.value()) {
 				try {
-					check(session, permission, branchId, branch);
+					check(session, permission, required.storeWide(), branchId, branch);
 					return true;
 				}
 				catch (DomainException denied) {
@@ -48,13 +48,18 @@ final class AuthorizationInterceptor implements HandlerInterceptor {
 			throw first;
 		}
 		for (Permission permission : required.value()) {
-			check(session, permission, branchId, branch);
+			check(session, permission, required.storeWide(), branchId, branch);
 		}
 		return true;
 	}
 
-	private void check(AuthenticatedSession session, Permission permission, String branchId, Optional<UUID> branch) {
+	private void check(AuthenticatedSession session, Permission permission, boolean storeWide, String branchId,
+			Optional<UUID> branch) {
 		AccessDecision decision = this.evaluator.evaluate(session.userId(), permission, branch);
+		if (decision == AccessDecision.GRANTED && storeWide
+				&& !this.evaluator.scopeOf(session.userId(), permission).everyBranch()) {
+			decision = AccessDecision.PERMISSION_DENIED;
+		}
 		if (decision == AccessDecision.GRANTED && branchId != null && branch.isEmpty()) {
 			// A malformed id names no Branch the caller may see; the permission was still checked first (Decision M1).
 			decision = AccessDecision.BRANCH_SCOPE_DENIED;
