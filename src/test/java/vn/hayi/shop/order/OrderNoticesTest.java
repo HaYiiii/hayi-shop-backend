@@ -21,8 +21,8 @@ import vn.hayi.shop.identity.BackofficeAuth.Session;
 /**
  * The Customer order notices of BE #227 (Notification §14.3, §14.5, Decision G6), over the fixture of
  * {@link CustomerOrderTestSupport}: a confirmed Order and an Order cancelled by someone else each tell the Customer
- * once, {@code ACTIVE_ORDER_CRITICAL}; the cancel notice says paid money will be refunded, never how much; the
- * Customer's own cancel and a confirmation already overtaken tell no one.
+ * once, {@code ACTIVE_ORDER_CRITICAL}, with the approved copy (D3m); the cancel notice gives the reason label and never an amount; the
+ * Customer's own cancel (BQ1) and a confirmation already overtaken tell no one.
  */
 class OrderNoticesTest extends CustomerOrderTestSupport {
 
@@ -44,7 +44,7 @@ class OrderNoticesTest extends CustomerOrderTestSupport {
 		assertThat(notice).containsEntry("type", "ORDER_CONFIRMED")
 			.containsEntry("priorityClass", "ACTIVE_ORDER_CRITICAL")
 			.containsEntry("title", "Đơn " + code(orderId) + " đã được xác nhận")
-			.containsEntry("body", "HaYi test đã nhận đơn và sẽ chuẩn bị cho bạn.")
+			.containsEntry("body", "Tiệm đang chuẩn bị. Giờ lấy dự kiến " + pickupTime(orderId) + " tại HaYi test.")
 			.containsEntry("deepLink", "/orders/" + orderId);
 
 		handleAgain(orderId, "notification.OrderConfirmed");
@@ -64,7 +64,7 @@ class OrderNoticesTest extends CustomerOrderTestSupport {
 	}
 
 	@Test
-	void aStaffCancelOfAPaidOrderTellsTheCustomerTheMoneyWillBeRefunded() throws Exception {
+	void aStaffCancelOfAPaidOrderGivesTheReasonAndTheRefundButNoAmount() throws Exception {
 		String orderId = placeOrder(this.customer, this.branch, 1);
 		String paymentId = paymentOf(orderId);
 		this.jdbc.sql("UPDATE pay_payment SET payment_method = 'MANUAL_QR_TRANSFER',"
@@ -86,7 +86,8 @@ class OrderNoticesTest extends CustomerOrderTestSupport {
 		assertThat(notice).containsEntry("type", "ORDER_CANCELLED")
 			.containsEntry("priorityClass", "ACTIVE_ORDER_CRITICAL")
 			.containsEntry("title", "Đơn " + code(orderId) + " đã bị huỷ")
-			.containsEntry("body", "Đơn của bạn tại HaYi test đã bị huỷ. Số tiền bạn đã trả sẽ được hoàn lại.");
+			.containsEntry("body",
+					"Lý do: tiệm đã hết món. Khoản đã trả (nếu có) sẽ được hoàn, xem chi tiết trong đơn.");
 		assertThat((String) notice.get("body")).as("no amount the customer cannot see").doesNotContainPattern("\\d");
 
 		handleAgain(orderId, "notification.OrderCancelled");
@@ -94,14 +95,15 @@ class OrderNoticesTest extends CustomerOrderTestSupport {
 	}
 
 	@Test
-	void aStaffCancelOfAnUnpaidOrderSaysNothingAboutMoney() throws Exception {
+	void theCancelReasonIsTheLabelTheCustomerReadsNeverTheCode() throws Exception {
 		String orderId = placeOrder(this.customer, this.branch, 1);
 
-		command(orderId, "cancel", "{\"reasonCode\": \"OUT_OF_STOCK\", \"reason\": \"Hết sữa\"}");
+		command(orderId, "cancel", "{\"reasonCode\": \"CUSTOMER_REQUEST\"}");
 		drain(orderId);
 
 		assertThat(onlyNotice(orderId)).containsEntry("type", "ORDER_CANCELLED")
-			.containsEntry("body", "Đơn của bạn tại HaYi test đã bị huỷ.");
+			.containsEntry("body",
+					"Lý do: theo yêu cầu của bạn. Khoản đã trả (nếu có) sẽ được hoàn, xem chi tiết trong đơn.");
 	}
 
 	@Test
@@ -176,6 +178,13 @@ class OrderNoticesTest extends CustomerOrderTestSupport {
 
 	private String code(String orderId) {
 		return this.jdbc.sql("SELECT order_code FROM ord_order WHERE id = UUID_TO_BIN(?)")
+			.param(orderId)
+			.query(String.class)
+			.single();
+	}
+
+	private String pickupTime(String orderId) {
+		return this.jdbc.sql("SELECT TIME_FORMAT(slot_start_time, '%H:%i') FROM ord_order WHERE id = UUID_TO_BIN(?)")
 			.param(orderId)
 			.query(String.class)
 			.single();

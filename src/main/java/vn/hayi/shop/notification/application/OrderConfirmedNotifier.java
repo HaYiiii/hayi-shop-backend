@@ -50,7 +50,8 @@ class OrderConfirmedNotifier implements OutboxHandler {
 		}
 		this.notices.tell(TYPE, orderId, payload.path("orderCode").asString(),
 				UUID.fromString(payload.path("customerId").asString()),
-				UUID.fromString(payload.path("branchId").asString()), Map.of());
+				UUID.fromString(payload.path("branchId").asString()),
+				Map.of("pickupTime", this.notices.pickupTime(orderId)));
 	}
 
 }

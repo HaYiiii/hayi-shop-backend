@@ -38,6 +38,13 @@ class OrderNotices {
 		this.orders = orders;
 	}
 
+	/** The pickup slot's start as {@code HH:mm} in the Branch's time; "sớm nhất có thể" without a slot. */
+	String pickupTime(UUID orderId) {
+		return this.orders.pickupTimeOf(orderId)
+			.map(time -> time.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")))
+			.orElse("sớm nhất có thể");
+	}
+
 	/** Whether the Order is now in one of {@code statuses}; an unknown Order is in none. */
 	boolean isNow(UUID orderId, String... statuses) {
 		return this.orders.statusOf(orderId).map(status -> List.of(statuses).contains(status)).orElse(false);
