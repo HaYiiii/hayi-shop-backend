@@ -117,8 +117,11 @@ class ApiInputGuardsTest {
 		List<Paging> endpoints = offsetPaged(SPECS.resolve("backoffice-v1.yaml"));
 		assertThat(endpoints).as("the specs have offset-paged endpoints").isNotEmpty();
 		for (Paging paging : endpoints) {
-			assertThat(paging.path()).as("path parameters this test can fill").doesNotContainPattern("\\{(?!branchId\\})");
-			String url = "/api/backoffice/v1" + paging.path().replace("{branchId}", this.branchId);
+			// Another path parameter gets an unknown id: the bounds are checked before it is looked up.
+			boolean unknownParent = paging.path().matches(".*\\{(?!branchId\\}).*");
+			String url = "/api/backoffice/v1"
+					+ paging.path().replace("{branchId}", this.branchId).replaceAll("\\{[^}]+\\}",
+							UUID.randomUUID().toString());
 			for (String query : List.of("page=2147483647", "page=" + (MAX_PAGE + 1), "page=-1", "size=101", "size=0")) {
 				MockHttpServletResponse response = this.auth.perform(get(url + "?" + query), this.owner, false);
 				assertThat(response.getStatus()).as(url + "?" + query + ": " + response.getContentAsString())
@@ -127,7 +130,8 @@ class ApiInputGuardsTest {
 			}
 			MockHttpServletResponse last = this.auth.perform(get(url + "?page=" + MAX_PAGE + "&size=" + MAX_SIZE),
 					this.owner, false);
-			assertThat(last.getStatus()).as(url + " at the last page: " + last.getContentAsString()).isEqualTo(200);
+			assertThat(last.getStatus()).as(url + " at the last page: " + last.getContentAsString())
+				.isEqualTo(unknownParent ? 404 : 200);
 		}
 	}
 

@@ -8,6 +8,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -20,6 +21,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -36,6 +38,12 @@ import vn.hayi.shop.platform.web.InvalidFieldsException;
 import vn.hayi.shop.platform.web.MergePatch;
 import vn.hayi.shop.platform.web.VersionTags;
 import vn.hayi.shop.platform.web.spec.backoffice.api.PromotionsApi;
+import vn.hayi.shop.platform.web.spec.backoffice.model.CouponCodeBatchDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.CouponCodeCreateRequestDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.CouponCodeDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.CouponCodeGenerateDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.CouponCodePageDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.CouponCodeStatusDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.ProductPagePageDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionActivationTypeDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionBenefitDto;
@@ -51,6 +59,7 @@ import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionStatusDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionTargetDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionTimeWindowDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionUsageDto;
+import vn.hayi.shop.promotion.application.CouponCodeService;
 import vn.hayi.shop.promotion.application.PromotionAdminService;
 import vn.hayi.shop.promotion.application.PromotionAdminService.PromotionView;
 import vn.hayi.shop.promotion.application.PromotionSettings;
@@ -79,9 +88,12 @@ class BackofficePromotionController implements PromotionsApi {
 
 	private final Validator validator;
 
+	private final CouponCodeService coupons;
+
 	BackofficePromotionController(PromotionAdminService promotions, IdempotentCommands idempotent,
-			HttpServletRequest request, JsonMapper json, Validator validator) {
+			HttpServletRequest request, JsonMapper json, Validator validator, CouponCodeService coupons) {
 		this.promotions = promotions;
+		this.coupons = coupons;
 		this.idempotent = idempotent;
 		this.request = request;
 		this.json = json;
@@ -329,6 +341,77 @@ class BackofficePromotionController implements PromotionsApi {
 	private static Limits limits(PromotionLimitsDto dto) {
 		return (dto != null) ? new Limits(dto.getTotal(), dto.getPerCustomer(), dto.getDaily(), dto.getPerBranch())
 				: null;
+	}
+
+	@Override
+	@RequiresPermission(Permission.PROMOTION_MANAGE)
+	public ResponseEntity<CouponCodeBatchDto> createCouponCodes(UUID promotionId, CouponCodeCreateRequestDto body,
+			String xCsrfToken, String idempotencyKey) {
+		PromotionAdminService.Actor actor = actor();
+		CouponCodeService.NewCodes request = newCodes(body);
+		// Outside a transaction: add() opens its own, to retry after a deadlock. The path is in the fingerprint,
+		// so the same key on another Promotion is another request.
+		return this.idempotent.optionalOutsideTransaction("COUPON_CODES_CREATE", idempotencyKey, body,
+				CouponCodeBatchDto.class,
+				() -> ResponseEntity.status(HttpStatus.CREATED)
+					.body(new CouponCodeBatchDto(this.coupons.add(promotionId, request, actor)
+						.stream()
+						.map(BackofficePromotionController::toDto)
+						.toList())));
+	}
+
+	@Override
+	@RequiresPermission(Permission.PROMOTION_VIEW)
+	public ResponseEntity<CouponCodePageDto> listCouponCodes(UUID promotionId, CouponCodeStatusDto status,
+			Integer page, Integer size) {
+		CouponCodeService.CouponCodePage found = this.coupons.list(promotionId,
+				(status != null) ? status.getValue() : null, page, size);
+		return ResponseEntity.ok(new CouponCodePageDto(
+				found.items().stream().map(BackofficePromotionController::toDto).toList(), new ProductPagePageDto(
+						found.number(), found.size(), found.totalElements(), found.totalPages())));
+	}
+
+	@Override
+	@RequiresPermission(Permission.PROMOTION_MANAGE)
+	public ResponseEntity<CouponCodeDto> disableCouponCode(UUID promotionId, UUID codeId, String xCsrfToken) {
+		return ResponseEntity.ok(toDto(this.coupons.disable(promotionId, codeId, actor())));
+	}
+
+	/** Exactly one of {@code codes} and {@code generate}; typed codes without nulls or repeats (case ignored). */
+	private static CouponCodeService.NewCodes newCodes(CouponCodeCreateRequestDto body) {
+		List<String> codes = (body.getCodes() != null) ? body.getCodes() : List.of();
+		boolean typed = !codes.isEmpty();
+		if (typed == (body.getGenerate() != null)) {
+			throw new InvalidFieldsException(List.of(new InvalidFieldsException.Violation("codes", "ONE_OF_REQUIRED"),
+					new InvalidFieldsException.Violation("generate", "ONE_OF_REQUIRED")));
+		}
+		if (!typed) {
+			CouponCodeGenerateDto generate = body.getGenerate();
+			return new CouponCodeService.NewCodes.Generate(generate.getCount(),
+					(generate.getPrefix() != null) ? generate.getPrefix() : "", generate.getLength());
+		}
+		List<InvalidFieldsException.Violation> violations = new ArrayList<>();
+		Set<String> seen = new HashSet<>();
+		for (int i = 0; i < codes.size(); i++) {
+			String code = codes.get(i);
+			if (code == null) {
+				violations.add(new InvalidFieldsException.Violation("codes[" + i + "]", "NOT_NULL"));
+			}
+			else if (!seen.add(code.toUpperCase(Locale.ROOT))) {
+				violations.add(new InvalidFieldsException.Violation("codes[" + i + "]", "DUPLICATE"));
+			}
+		}
+		if (!violations.isEmpty()) {
+			throw new InvalidFieldsException(violations);
+		}
+		return new CouponCodeService.NewCodes.Manual(codes);
+	}
+
+	private static CouponCodeDto toDto(CouponCodeService.CouponCodeView code) {
+		return new CouponCodeDto(code.codeId(), code.promotionId(), code.code(),
+				CouponCodeStatusDto.fromValue(code.status()), code.assignedCustomerId(), code.maxRedemptions(),
+				code.redeemedCount(), (code.validUntil() != null) ? utc(code.validUntil()) : null,
+				utc(code.createdAt()), utc(code.updatedAt()));
 	}
 
 	private PromotionAdminService.Actor actor() {

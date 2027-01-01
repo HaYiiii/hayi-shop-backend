@@ -74,6 +74,19 @@ public class IdempotentCommands {
 				command);
 	}
 
+	/**
+	 * As {@link #optional(String, String, Object, Class, Supplier)} for a command that opens its own transactions, for
+	 * example to retry after a deadlock: nothing is held around it ({@link Idempotency#executeOutsideTransaction}).
+	 */
+	public <T> ResponseEntity<T> optionalOutsideTransaction(String scope, String key, Object body, Class<T> bodyType,
+			Supplier<ResponseEntity<T>> command) {
+		UUID parsed = parse(key);
+		if (parsed == null) {
+			return command.get();
+		}
+		return this.idempotency.executeOutsideTransaction(request(scope, parsed, body), bodyType, command);
+	}
+
 	/** @throws DomainException {@code 428 IDEMPOTENCY_KEY_REQUIRED} without a key */
 	public <T> ResponseEntity<T> required(String scope, String key, Object body, Class<T> bodyType,
 			Supplier<ResponseEntity<T>> command) {
