@@ -37,7 +37,7 @@ class CustomerCheckoutController implements CheckoutApi {
 		CheckoutPreview.Request request = CheckoutDtos.request(
 				fulfillment.getTiming() == CheckoutPreviewRequestFulfillmentDto.TimingEnum.SCHEDULED,
 				fulfillment.getRequestedDate(), fulfillment.getSlotStart(), body.getRecipient(), body.getCouponCode(),
-				(body.getPaymentMethod() != null) ? body.getPaymentMethod().getValue() : null, this.contacts);
+				Boolean.TRUE.equals(body.getCouponAppliedBefore()), (body.getPaymentMethod() != null) ? body.getPaymentMethod().getValue() : null, this.contacts);
 		CheckoutPreview preview = this.checkout.preview(AuthenticatedSession.require().userId(), branchId, request);
 		return ResponseEntity.ok(CheckoutDtos.toDto(preview));
 	}

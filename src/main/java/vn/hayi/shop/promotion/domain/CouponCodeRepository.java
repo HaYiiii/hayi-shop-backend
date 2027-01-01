@@ -18,6 +18,9 @@ public interface CouponCodeRepository extends JpaRepository<CouponCode, UUID> {
 
 	Optional<CouponCode> findByIdAndPromotionId(UUID id, UUID promotionId);
 
+	/** @param code stored form (upper case) */
+	Optional<CouponCode> findByCode(String code);
+
 	/** Oldest first, as created; a {@code null} status does not restrict. */
 	@Query(value = "select c from CouponCode c where c.promotionId = :promotionId"
 			+ " and (:status is null or c.status = :status) order by c.createdAt, c.id",

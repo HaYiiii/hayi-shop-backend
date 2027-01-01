@@ -378,6 +378,51 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/BranchNotFound' }
         '412': { $ref: '#/components/responses/VersionConflict' }
+  /branches/{branchId}/cart/coupon:
+    parameters:
+      - $ref: '#/components/parameters/BranchIdPath'
+    put:
+      tags: [Cart]
+      operationId: attachCartCoupon
+      summary: Attach the one coupon of the caller's Cart at a Branch
+      description: |
+        Holds the code as the Cart's one coupon (upper case), replacing any other; the Cart is created when there is
+        none. Only the format is checked (`400 VALIDATION_FAILED`): whether the code exists or applies shows in the
+        checkout preview as an `INFO` issue (Decision BT3). Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CartCouponRequest' }
+      responses:
+        '200':
+          description: The Cart with its coupon.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cart' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/BranchNotFound' }
+    delete:
+      tags: [Cart]
+      operationId: removeCartCoupon
+      summary: Remove the coupon of the caller's Cart at a Branch
+      description: |
+        No coupon, or no Cart yet → the Cart as it is, nothing is created. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: The Cart without a coupon.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cart' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/BranchNotFound' }
   /branches/{branchId}/cart/items/{cartItemId}:
     parameters:
       - $ref: '#/components/parameters/BranchIdPath'
@@ -527,8 +572,13 @@ paths:
       summary: Price the caller's Cart for a PICKUP order, without claiming anything
       description: |
         Recomputes everything from the Cart (Cart & Pricing §6.4–§6.7, Decision AZ); claims no slot and writes nothing.
-        S4 scope: PICKUP `SCHEDULED` only (`ASAP` → `FULFILLMENT_TYPE_NOT_AVAILABLE`); no coupon (`couponCode` set →
-        `400`), no promotion. Payment (S7, BE #158): `availablePaymentMethods` lists the methods the Branch offers
+        S4 scope: PICKUP `SCHEDULED` only (`ASAP` → `FULFILLMENT_TYPE_NOT_AVAILABLE`). Promotions (S11, Decision BT):
+        running `AUTOMATIC` Promotions of scope `ORDER` and at most one coupon apply, at the slot start; the coupon is
+        `couponCode` when sent, else the Cart's (BT1). Each applies on what the ones before left (higher `priority`
+        first; `EXCLUSIVE` alone), so no total goes below 0; the order discount is split over the lines in proportion,
+        floored, the đồng left going to the largest remainders (`orderDiscountAllocated`). A coupon that does not apply
+        → `coupon.status: NOT_APPLIED` and an issue `COUPON_INVALID` / `COUPON_NOT_ELIGIBLE` / `COUPON_USAGE_EXHAUSTED`,
+        `INFO`, or `ACK_REQUIRED` when `couponAppliedBefore` is `true` (BT2). Nothing is consumed (BT4). Payment (S7, BE #158): `availablePaymentMethods` lists the methods the Branch offers
         (API 05 §3.5) with the prepayment due for this total; `paymentMethod` defaults to `PAY_AT_STORE`, and a method
         the Branch does not offer → `PAYMENT_METHOD_NOT_AVAILABLE` (Decision BC10). Items are
         resolved at the start of the chosen slot. `slotStart` that is not the start of a slot that day → `400`. Missing
@@ -1471,14 +1521,24 @@ components:
           properties:
             name: { type: string, minLength: 1, maxLength: 128 }
             phone: { type: string, minLength: 1, maxLength: 32, description: A Vietnamese phone. }
-        couponCode: { type: [string, 'null'], maxLength: 64, description: 'Not accepted until S11: any value → `400`.' }
+        couponCode:
+          type: [string, 'null']
+          pattern: '^[A-Za-z0-9_-]{3,64}$'
+          description: The coupon to try, case ignored; missing or `null` → the Cart's (Decision BT1).
+        couponAppliedBefore:
+          type: boolean
+          default: false
+          description: |
+            `true` when the previous preview answered `coupon.status: APPLIED`: a coupon that no longer applies is
+            then `ACK_REQUIRED` instead of `INFO` (Decision BT2). It changes no amount.
         paymentMethod: { type: string, enum: [PAY_AT_STORE, MANUAL_QR_TRANSFER], description: Default `PAY_AT_STORE`. }
     CheckoutIssueCode:
       type: string
       enum: [PRODUCT_NOT_FOUND, PRODUCT_SOLD_OUT, PRODUCT_PAUSED, OUTSIDE_SELLING_HOURS, VARIANT_SOLD_OUT,
         VARIANT_NOT_AVAILABLE, OPTION_ITEM_SOLD_OUT, OPTION_SELECTION_INVALID, REQUIRED_OPTION_GROUP_UNSATISFIABLE,
         PRICE_INCREASED, PRICE_DECREASED, SLOT_FULL, SLOT_CUTOFF_PASSED, BRANCH_CLOSED_ON_DATE, BEYOND_ADVANCE_HORIZON,
-        FULFILLMENT_TYPE_NOT_AVAILABLE, PAYMENT_METHOD_NOT_AVAILABLE, CART_EMPTY]
+        FULFILLMENT_TYPE_NOT_AVAILABLE, PAYMENT_METHOD_NOT_AVAILABLE, CART_EMPTY, COUPON_INVALID, COUPON_NOT_ELIGIBLE,
+        COUPON_USAGE_EXHAUSTED]
     CheckoutIssueSeverity:
       type: string
       enum: [BLOCKING, ACK_REQUIRED, INFO]
@@ -1532,6 +1592,30 @@ components:
         paymentDueInMinutes:
           type: [integer, 'null']
           description: '`null` for `PAY_AT_STORE`; the Branch''s `dueMinutes` for `MANUAL_QR_TRANSFER`.'
+    CheckoutAppliedPromotion:
+      type: object
+      required: [promotionId, name, scope, amount, viaCoupon]
+      properties:
+        promotionId: { type: string, format: uuid }
+        name: { type: string }
+        scope: { type: string, enum: [ORDER] }
+        amount: { type: integer, format: int64, description: VND taken off. }
+        viaCoupon: { type: boolean }
+    CheckoutCoupon:
+      type: object
+      required: [code, status, reason]
+      properties:
+        code: { type: string, description: Upper case. }
+        status: { type: string, enum: [APPLIED, NOT_APPLIED] }
+        reason:
+          type: [string, 'null']
+          enum: [COUPON_INVALID, COUPON_NOT_ELIGIBLE, COUPON_USAGE_EXHAUSTED, null]
+          description: '`null` when applied.'
+    CartCouponRequest:
+      type: object
+      required: [couponCode]
+      properties:
+        couponCode: { type: string, pattern: '^[A-Za-z0-9_-]{3,64}$' }
     CheckoutPricingResult:
       type: object
       required: [pricingResult, fingerprint, cartVersion, lines, appliedPromotions, coupon, totals, fulfillment,
@@ -1545,9 +1629,13 @@ components:
           items: { $ref: '#/components/schemas/CheckoutLine' }
         appliedPromotions:
           type: array
-          description: Always empty until S11.
-          items: { type: object }
-        coupon: { type: [object, 'null'], description: Always `null` until S11. }
+          description: In the order they applied.
+          items: { $ref: '#/components/schemas/CheckoutAppliedPromotion' }
+        coupon:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/CheckoutCoupon'
+          description: '`null` without a coupon.'
         totals: { $ref: '#/components/schemas/CheckoutTotals' }
         fulfillment:
           type: object

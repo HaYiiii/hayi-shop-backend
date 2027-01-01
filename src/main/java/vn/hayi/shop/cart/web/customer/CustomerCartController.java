@@ -29,6 +29,7 @@ import vn.hayi.shop.shared.concurrency.ExpectedVersion;
 import vn.hayi.shop.shared.patch.Change;
 import vn.hayi.shop.platform.web.spec.customer.api.CartApi;
 import vn.hayi.shop.platform.web.spec.customer.model.AddCartItemRequestDto;
+import vn.hayi.shop.platform.web.spec.customer.model.CartCouponRequestDto;
 import vn.hayi.shop.platform.web.spec.customer.model.CartDto;
 import vn.hayi.shop.platform.web.spec.customer.model.CartIssueCodeDto;
 import vn.hayi.shop.platform.web.spec.customer.model.CartIssueDto;
@@ -113,6 +114,20 @@ class CustomerCartController implements CartApi {
 		ExpectedVersion expected = VersionTags.optional(ifMatch);
 		UUID userId = AuthenticatedSession.require().userId();
 		this.carts.clear(userId, branchId, expected);
+		return ResponseEntity.ok(toDto(this.carts.view(userId, branchId, null)));
+	}
+
+	@Override
+	public ResponseEntity<CartDto> attachCartCoupon(UUID branchId, CartCouponRequestDto body, String xCsrfToken) {
+		UUID userId = AuthenticatedSession.require().userId();
+		this.carts.attachCoupon(userId, branchId, body.getCouponCode());
+		return ResponseEntity.ok(toDto(this.carts.view(userId, branchId, null)));
+	}
+
+	@Override
+	public ResponseEntity<CartDto> removeCartCoupon(UUID branchId, String xCsrfToken) {
+		UUID userId = AuthenticatedSession.require().userId();
+		this.carts.removeCoupon(userId, branchId);
 		return ResponseEntity.ok(toDto(this.carts.view(userId, branchId, null)));
 	}
 

@@ -51,6 +51,8 @@ public class Cart {
 	@Enumerated(EnumType.STRING)
 	private CartStatus status;
 
+	/** Excluded as {@link #updatedAt}: the version moves once per change, through the lock. */
+	@OptimisticLock(excluded = true)
 	private String couponCode;
 
 	/** The Order placed from this Cart, once {@code CONVERTED} (Cart & Pricing §6.10, Decision BA4). */
@@ -191,6 +193,21 @@ public class Cart {
 	/** @throws DomainException {@code CART_ITEM_NOT_FOUND} (Decision AW3) */
 	public void remove(UUID itemId, Instant now) {
 		this.items.remove(item(itemId));
+		this.updatedAt = now;
+	}
+
+	/**
+	 * Holds {@code code} as the Cart's one coupon, replacing any other. Not checked here: the checkout preview says
+	 * whether it applies (Decision BT3).
+	 * @param code already checked for format and upper-cased
+	 */
+	public void attachCoupon(String code, Instant now) {
+		this.couponCode = code;
+		this.updatedAt = now;
+	}
+
+	public void removeCoupon(Instant now) {
+		this.couponCode = null;
 		this.updatedAt = now;
 	}
 

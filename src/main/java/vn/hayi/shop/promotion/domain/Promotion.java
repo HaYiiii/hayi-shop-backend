@@ -344,6 +344,11 @@ public class Promotion {
 		return this.id;
 	}
 
+	/** As stored: never {@code EXPIRED}; {@link #statusAt} gives the status shown. */
+	public PromotionStatus getStoredStatus() {
+		return this.status;
+	}
+
 	public String getCode() {
 		return this.code;
 	}

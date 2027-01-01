@@ -7,6 +7,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -171,6 +172,31 @@ public class CartService {
 		UUID customerId = customerOf(userId);
 		requireActiveBranch(branchId);
 		lockedCart(customerId, branchId, expected).ifPresent(cart -> cart.clear(this.clock.instant()));
+	}
+
+	/**
+	 * Attaches the Cart's one coupon, replacing any other; the Cart is created when there is none. The code is only
+	 * held: whether it applies is the checkout preview's to say (Decision BT3).
+	 * @param code already checked for format
+	 * @throws DomainException {@code BRANCH_NOT_FOUND}
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public void attachCoupon(UUID userId, UUID branchId, String code) {
+		UUID customerId = customerOf(userId);
+		requireActiveBranch(branchId);
+		Instant now = this.clock.instant();
+		activeCartForUpdate(customerId, branchId, now).attachCoupon(code.strip().toUpperCase(Locale.ROOT), now);
+	}
+
+	/**
+	 * Removes the Cart's coupon. No Cart → nothing is created.
+	 * @throws DomainException {@code BRANCH_NOT_FOUND}
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public void removeCoupon(UUID userId, UUID branchId) {
+		UUID customerId = customerOf(userId);
+		requireActiveBranch(branchId);
+		lockedCart(customerId, branchId, null).ifPresent(cart -> cart.removeCoupon(this.clock.instant()));
 	}
 
 	/**

@@ -414,8 +414,9 @@ class BackofficePromotionTest {
 		Instant now = this.clock.instant().truncatedTo(ChronoUnit.SECONDS);
 		String draft = id(create(withExtra(promotion(code(), "PERCENTAGE", 1000, null, null),
 				"\"eligibility\": {\"branchIds\": [\"%s\"]}".formatted(branch))));
-		String automatic = id(create(promotion(code(), "FIXED_AMOUNT", 10000, null, null)
-			.replace("\"COUPON\"", "\"AUTOMATIC\"")));
+		// DELIVERY only: a running AUTOMATIC Promotion for PICKUP would price other tests' checkouts.
+		String automatic = id(create(withExtra(promotion(code(), "FIXED_AMOUNT", 10000, null, null)
+			.replace("\"COUPON\"", "\"AUTOMATIC\""), "\"eligibility\": {\"fulfillmentTypes\": [\"DELIVERY\"]}")));
 		String elsewhere = id(create(withExtra(promotion(code(), "PERCENTAGE", 1000, null, null),
 				"\"eligibility\": {\"branchIds\": [\"%s\"]}".formatted(branch()))));
 		String nextWeek = id(create(promotion(code(), "PERCENTAGE", 1000, now.plus(Duration.ofDays(7)).toString(),

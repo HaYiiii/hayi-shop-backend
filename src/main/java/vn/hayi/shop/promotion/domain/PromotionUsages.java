@@ -1,5 +1,6 @@
 package vn.hayi.shop.promotion.domain;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +18,15 @@ public interface PromotionUsages {
 
 	/** One entry per id; a Promotion never used gets {@link Summary#NONE}. */
 	Map<UUID, Summary> summaries(Collection<UUID> promotionIds);
+
+	/**
+	 * Net uses (consumed minus restored): all, by one Customer, at one Branch, and between {@code dayStart} and
+	 * {@code dayEnd}.
+	 */
+	record Counts(long total, long byCustomer, long atBranch, long onDay) {
+	}
+
+	Counts counts(UUID promotionId, UUID customerId, UUID branchId, Instant dayStart, Instant dayEnd);
 
 	default Summary summary(UUID promotionId) {
 		return summaries(List.of(promotionId)).get(promotionId);
