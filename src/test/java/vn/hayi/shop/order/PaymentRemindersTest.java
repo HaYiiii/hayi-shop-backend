@@ -1,6 +1,7 @@
 package vn.hayi.shop.order;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -19,7 +20,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 import vn.hayi.shop.customer.api.CustomerProfiles;
 import vn.hayi.shop.identity.IdentityFixtures;
+import vn.hayi.shop.notification.application.NotificationWriter;
+import vn.hayi.shop.notification.application.NotificationWriter.NewNotification;
 import vn.hayi.shop.notification.application.PaymentReminderService;
+import vn.hayi.shop.platform.realtime.RealtimeHub.Channel;
+import vn.hayi.shop.shared.actor.Persona;
 import vn.hayi.shop.platform.persistence.UuidBinary;
 import vn.hayi.shop.shared.id.UuidV7;
 import vn.hayi.shop.shared.time.BranchTime;
@@ -36,6 +41,9 @@ class PaymentRemindersTest extends CustomerOrderTestSupport {
 
 	@Autowired
 	CustomerProfiles customerProfiles;
+
+	@Autowired
+	NotificationWriter writer;
 
 	Instant now;
 
@@ -152,6 +160,40 @@ class PaymentRemindersTest extends CustomerOrderTestSupport {
 		assertThat(notices(transfer)).as("once per queue entry, even for Staff assigned since").hasSize(2)
 			.extracting(notice -> notice.get("recipient"))
 			.doesNotContain(newcomer.toString());
+	}
+
+	@Test
+	void aTransferOfACancelledOrRefundedPaymentRemindsNoOne() {
+		staff(this.branch, "STAFF");
+		UUID transfer = transaction("CUSTOMER_REPORTED", 20_000, null, this.now.minus(Duration.ofMinutes(15)));
+
+		for (String settlement : List.of("CANCELLED", "REFUNDED")) {
+			this.jdbc.sql("UPDATE pay_payment SET settlement_status = ? WHERE id = UUID_TO_BIN(?)")
+				.params(settlement, this.paymentId)
+				.update();
+			this.reminders.run();
+			assertThat(notices(transfer)).as("out of the review queue (BH1): " + settlement).isEmpty();
+		}
+	}
+
+	@Test
+	void theRecipientsOfOneTransferAreStoredAllOrNone() {
+		UUID first = staff(this.branch, "STAFF");
+		UUID second = staff(this.branch, "STAFF");
+		UUID source = UuidV7.generate();
+		NewNotification remind = reminder(first, source, "PAYMENT_REVIEW_REMINDER");
+		NewNotification broken = reminder(second, source, "NO_SUCH_TEMPLATE");
+
+		assertThatThrownBy(() -> this.writer.notifyAll(List.of(remind, broken)))
+			.isInstanceOf(IllegalStateException.class);
+
+		assertThat(notices(source)).as("the first one is rolled back with the second").isEmpty();
+	}
+
+	private NewNotification reminder(UUID userId, UUID source, String type) {
+		return new NewNotification(type, "FINANCIAL_CRITICAL", userId, Persona.STAFF, Channel.staffUser(userId),
+				this.branch, "PAYMENT_TRANSACTION", source, type + "|PAYMENT_TRANSACTION|" + source + "|" + userId,
+				Map.of("orderCode", "HY1", "amount", "1 ₫", "reportedAt", "09:00"), "/");
 	}
 
 	@Test

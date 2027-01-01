@@ -32,8 +32,9 @@ import vn.hayi.shop.shared.time.BranchTime;
  * <li>{@value #EXPIRING}: the paying Customer, once a QR transaction is within {@link #EXPIRING_LEAD} of its
  * {@code expiresAt}; once per transaction (dedup on transaction + user).</li>
  * <li>{@value #REVIEW_REMINDER}: every Staff with {@code PAYMENT_VERIFY} at the Branch (§14.4), once a reported
- * transfer has waited {@link #REVIEW_AFTER}; once per reported transfer, so the recipients are those of the first
- * run that reminds: someone assigned later is not reminded again.</li>
+ * transfer has waited {@link #REVIEW_AFTER}, unless its Payment is cancelled or refunded; once per reported
+ * transfer, so the recipients are those of the first run that reminds, stored together: someone assigned later is not
+ * reminded again.</li>
  * </ul>
  */
 @Service
@@ -126,15 +127,13 @@ public class PaymentReminderService {
 			values.put("reportedAt", time(transfer.reportedAt()));
 			Set<UUID> recipients = recipientsByBranch.computeIfAbsent(transfer.branchId(),
 					branchId -> this.staff.withPermissionAt(Permission.PAYMENT_VERIFY, branchId));
-			for (UUID userId : recipients) {
-				if (this.writer.notify(new NewNotification(REVIEW_REMINDER, PRIORITY, userId, Persona.STAFF,
+			// all of one transfer's recipients at once: exists() above must never see half of them
+			sent += this.writer.notifyAll(recipients.stream()
+				.map(userId -> new NewNotification(REVIEW_REMINDER, PRIORITY, userId, Persona.STAFF,
 						Channel.staffUser(userId), transfer.branchId(), SOURCE, transfer.transactionId(),
 						key(REVIEW_REMINDER, transfer.transactionId(), userId), Map.copyOf(values),
 						"/branches/" + transfer.branchId() + "/payments/" + transfer.paymentId()))
-					.isPresent()) {
-					sent++;
-				}
-			}
+				.toList());
 		}
 		return sent;
 	}
