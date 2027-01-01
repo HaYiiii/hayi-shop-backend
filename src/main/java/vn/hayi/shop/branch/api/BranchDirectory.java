@@ -1,6 +1,7 @@
 package vn.hayi.shop.branch.api;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -32,6 +33,9 @@ public interface BranchDirectory {
 	 * visible to its Customer after it closes). Unknown ids are left out.
 	 */
 	Map<UUID, BranchLabel> labels(Collection<UUID> branchIds);
+
+	/** The name and time zone of every {@code ACTIVE} Branch, by branch code: for a job that runs per Branch. */
+	List<BranchLabel> activeBranches();
 
 	record BranchLabel(UUID branchId, String name, String timezone) {
 	}

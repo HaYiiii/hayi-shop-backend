@@ -58,6 +58,15 @@ khách báo đã chờ 10 phút chưa ai xử lý (bỏ qua chuyển khoản bá
 | `hayi.jobs.notification-payment-reminders.interval` | `1m` | Chu kỳ job; lời nhắc trễ nhất khoảng một chu kỳ |
 | `hayi.jobs.notification-payment-reminders.initial-delay` | `1m` | Chờ sau khi app khởi động |
 
+Tóm tắt hết hàng (BE #230, Notification §14.10, Decision BQ4): job `notification-sold-out-digest` chạy mỗi phút, gửi
+bản tóm tắt lúc **09:00** và **21:00** giờ chi nhánh cho Staff có `SOLD_OUT_MANAGE` tại chi nhánh còn món hết / tạm
+ngưng; mỗi chi nhánh + ngày + khung một lần (`ntf_sold_out_digest`). Khung trễ quá 1 giờ (app vừa khởi động lại) thì bỏ.
+
+| Thuộc tính | Mặc định | Ý nghĩa |
+|---|---|---|
+| `hayi.jobs.notification-sold-out-digest.interval` | `1m` | Chu kỳ kiểm tra; bản tóm tắt đi trễ nhất khoảng một chu kỳ sau 09:00 / 21:00 |
+| `hayi.jobs.notification-sold-out-digest.initial-delay` | `1m` | Chờ sau khi app khởi động |
+
 Giới hạn upload của Customer (BE #173), vượt → `429 RATE_LIMITED` + `Retry-After`:
 
 | Thuộc tính | Mặc định | Ý nghĩa |
