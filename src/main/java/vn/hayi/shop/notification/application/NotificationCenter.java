@@ -42,6 +42,9 @@ public class NotificationCenter {
 	private static final String COLUMNS = "id, notification_type, priority_class, title_rendered, body_rendered,"
 			+ " deep_link, user_state, created_at";
 
+	/** A notification waiting out quiet hours (§14.6) is not there yet, for any action. */
+	private static final String VISIBLE = " AND (scheduled_for IS NULL OR scheduled_for <= :visibleAt)";
+
 	private final JdbcClient jdbc;
 
 	private final Clock clock;
@@ -57,8 +60,9 @@ public class NotificationCenter {
 		String keyset = (after != null)
 				? " AND (created_at < :at OR (created_at = :at AND id < :afterId))" : "";
 		var query = this.jdbc.sql("SELECT " + COLUMNS + " FROM ntf_notification"
-				+ " WHERE recipient_user_id = :user AND recipient_persona = :persona AND user_state IN (:states)" + keyset
-				+ " ORDER BY created_at DESC, id DESC LIMIT :limit")
+				+ " WHERE recipient_user_id = :user AND recipient_persona = :persona AND user_state IN (:states)"
+				+ VISIBLE + keyset + " ORDER BY created_at DESC, id DESC LIMIT :limit")
+			.param("visibleAt", Timestamp.from(Instant.now(this.clock)))
 			.param("user", UuidBinary.toBytes(userId))
 			.param("persona", persona.name())
 			.param("states", List.copyOf(states))
@@ -79,7 +83,8 @@ public class NotificationCenter {
 	@Transactional(readOnly = true)
 	public long unreadCount(UUID userId, Persona persona) {
 		return this.jdbc.sql("SELECT COUNT(*) FROM ntf_notification"
-				+ " WHERE recipient_user_id = :user AND recipient_persona = :persona AND user_state = 'UNREAD'")
+				+ " WHERE recipient_user_id = :user AND recipient_persona = :persona AND user_state = 'UNREAD'" + VISIBLE)
+			.param("visibleAt", Timestamp.from(Instant.now(this.clock)))
 			.param("user", UuidBinary.toBytes(userId))
 			.param("persona", persona.name())
 			.query(Long.class)
@@ -107,7 +112,8 @@ public class NotificationCenter {
 	public void readAll(UUID userId, Persona persona) {
 		Timestamp now = Timestamp.from(Instant.now(this.clock));
 		this.jdbc.sql("UPDATE ntf_notification SET user_state = 'READ', read_at = :now, updated_at = :now"
-				+ " WHERE recipient_user_id = :user AND recipient_persona = :persona AND user_state = 'UNREAD'")
+				+ " WHERE recipient_user_id = :user AND recipient_persona = :persona AND user_state = 'UNREAD'" + VISIBLE)
+			.param("visibleAt", Timestamp.from(Instant.now(this.clock)))
 			.param("now", now)
 			.param("user", UuidBinary.toBytes(userId))
 			.param("persona", persona.name())
@@ -131,7 +137,8 @@ public class NotificationCenter {
 
 	private Item require(UUID userId, Persona persona, UUID notificationId) {
 		return this.jdbc.sql("SELECT " + COLUMNS + " FROM ntf_notification"
-				+ " WHERE id = :id AND recipient_user_id = :user AND recipient_persona = :persona")
+				+ " WHERE id = :id AND recipient_user_id = :user AND recipient_persona = :persona" + VISIBLE)
+			.param("visibleAt", Timestamp.from(Instant.now(this.clock)))
 			.param("id", UuidBinary.toBytes(notificationId))
 			.param("user", UuidBinary.toBytes(userId))
 			.param("persona", persona.name())
