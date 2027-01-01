@@ -173,12 +173,18 @@ public class CouponCodeService {
 		return normalized;
 	}
 
-	/** Oldest first; a {@code null} status does not restrict. */
+	/**
+	 * Oldest first; a {@code null} status does not restrict. {@code q} matches the start of the code, case ignored,
+	 * after trimming; blank means no filter (Decision BS1). LIKE wildcards in it match literally.
+	 */
 	@Transactional(readOnly = true)
-	public CouponCodePage list(UUID promotionId, String status, int page, int size) {
+	public CouponCodePage list(UUID promotionId, String status, String q, int page, int size) {
 		findPromotion(promotionId);
+		String prefix = (q != null) ? CouponCode.normalize(q) : "";
+		String pattern = prefix.isEmpty() ? null
+				: prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
 		Page<CouponCode> found = this.codes.search(promotionId,
-				(status != null) ? CouponCode.Status.valueOf(status) : null, PageRequest.of(page, size));
+				(status != null) ? CouponCode.Status.valueOf(status) : null, pattern, PageRequest.of(page, size));
 		return new CouponCodePage(found.getContent().stream().map(CouponCodeService::view).toList(),
 				found.getNumber(), found.getSize(), found.getTotalElements(), found.getTotalPages());
 	}

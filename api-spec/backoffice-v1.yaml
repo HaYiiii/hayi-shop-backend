@@ -4778,6 +4778,13 @@ paths:
           in: query
           required: false
           schema: { $ref: '#/components/schemas/CouponCodeStatus' }
+        - name: q
+          in: query
+          required: false
+          description: |
+            Matches the start of the code, case ignored, after trimming; empty = no filter (Decision BS1). `%` and `_`
+            match literally. Combines with `status`; the paging counts follow the filter.
+          schema: { type: string, maxLength: 64 }
         - name: page
           in: query
           required: false

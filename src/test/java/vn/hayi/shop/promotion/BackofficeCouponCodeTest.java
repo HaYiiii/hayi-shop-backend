@@ -148,6 +148,48 @@ class BackofficeCouponCodeTest {
 	}
 
 	@Test
+	void searchMatchesTheStartOfTheCodeWithCaseIgnoredAndCombinesWithStatus() throws Exception {
+		String promotion = couponPromotion();
+		String stem = unique("Q").toUpperCase();
+		add(promotion, "{\"codes\": [\"%sA1\", \"%sA2\", \"%sB1\", \"X%s\"]}".formatted(stem, stem, stem, stem));
+		String disabled = JsonPath.<List<String>>read(list(promotion, "q=" + stem + "A2").getContentAsString(),
+				"$.items[*].codeId").getFirst();
+		disable(promotion, disabled);
+
+		assertThat(codes(list(promotion, "q= " + stem.toLowerCase() + "a "))).containsExactly(stem + "A1",
+				stem + "A2");
+		MockHttpServletResponse active = list(promotion, "q=" + stem + "&status=ACTIVE");
+		assertThat(codes(active)).containsExactly(stem + "A1", stem + "B1");
+		assertThat(JsonPath.<Integer>read(active.getContentAsString(), "$.page.totalItems")).isEqualTo(2);
+		// Paging follows the filter: one per page gives two pages.
+		MockHttpServletResponse paged = this.auth.perform(
+				get(PROMOTIONS + "/" + promotion + "/coupon-codes?size=1&page=1&status=ACTIVE&q=" + stem), this.admin,
+				false);
+		assertThat(codes(paged)).containsExactly(stem + "B1");
+		assertThat(JsonPath.<Integer>read(paged.getContentAsString(), "$.page.totalPages")).isEqualTo(2);
+		// Not a substring search, and an empty q does not filter.
+		assertThat(codes(list(promotion, "q=" + stem.substring(1)))).isEmpty();
+		assertThat(JsonPath.<Integer>read(list(promotion, "q= ").getContentAsString(), "$.page.totalItems"))
+			.isEqualTo(4);
+	}
+
+	@Test
+	void likeWildcardsInTheSearchMatchLiterallyAndAnOverLongSearchIsRefused() throws Exception {
+		String promotion = couponPromotion();
+		String stem = unique("W").toUpperCase();
+		add(promotion, "{\"codes\": [\"%s_1\", \"%sX1\"]}".formatted(stem, stem));
+
+		assertThat(codes(list(promotion, "q=" + stem + "_"))).containsExactly(stem + "_1");
+		assertThat(codes(list(promotion, "q=" + stem + "%"))).isEmpty();
+		assertProblem(list(promotion, "q=" + "A".repeat(65)), 400, "VALIDATION_FAILED");
+	}
+
+	private static List<String> codes(MockHttpServletResponse listed) throws Exception {
+		assertThat(listed.getStatus()).as(listed.getContentAsString()).isEqualTo(200);
+		return JsonPath.read(listed.getContentAsString(), "$.items[*].code");
+	}
+
+	@Test
 	void theSameCodeTwiceInOneRequestIsAValidationError() throws Exception {
 		String code = unique("twice");
 		MockHttpServletResponse refused = add(couponPromotion(),
