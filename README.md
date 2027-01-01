@@ -60,7 +60,9 @@ khách báo đã chờ 10 phút chưa ai xử lý (bỏ qua chuyển khoản bá
 
 Tóm tắt hết hàng (BE #230, Notification §14.10, Decision BQ4): job `notification-sold-out-digest` chạy mỗi phút, gửi
 bản tóm tắt lúc **09:00** và **21:00** giờ chi nhánh cho Staff có `SOLD_OUT_MANAGE` tại chi nhánh còn món hết / tạm
-ngưng; mỗi chi nhánh + ngày + khung một lần (`ntf_sold_out_digest`). Khung trễ quá 1 giờ (app vừa khởi động lại) thì bỏ.
+ngưng; mỗi chi nhánh + ngày + khung một lần (`ntf_sold_out_digest`). Khung trễ quá 1 giờ (app vừa khởi động lại) thì bỏ,
+không gửi bù. Mục bị gỡ khỏi menu không tính là hết hàng, cũng không tính là đã mở lại (Decision BQ5). Lỗi ở một chi nhánh
+chỉ bỏ qua chi nhánh đó (ghi log), các chi nhánh khác vẫn nhận; lần chạy sau thử lại khi khung còn trong 1 giờ.
 
 | Thuộc tính | Mặc định | Ý nghĩa |
 |---|---|---|

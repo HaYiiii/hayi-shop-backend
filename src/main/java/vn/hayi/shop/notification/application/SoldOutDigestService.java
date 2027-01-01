@@ -15,7 +15,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.IntSupplier;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -59,6 +62,8 @@ public class SoldOutDigestService {
 
 	static final Duration MAX_DELAY = Duration.ofHours(1);
 
+	private static final Logger LOG = LoggerFactory.getLogger(SoldOutDigestService.class);
+
 	private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
 
 	private static final TypeReference<List<String>> KEYS = new TypeReference<>() {
@@ -99,10 +104,13 @@ public class SoldOutDigestService {
 		int notices = 0;
 		for (BranchLabel branch : this.branches.activeBranches()) {
 			ZonedDateTime slot = latestSlot(now, zoneOf(branch));
-			if (Duration.between(slot.toInstant(), now).compareTo(MAX_DELAY) > 0 || done(branch.branchId(), slot)) {
-				continue;
-			}
-			int sent = digest(branch, slot, now);
+			int sent = guarded(branch, () -> {
+				if (Duration.between(slot.toInstant(), now).compareTo(MAX_DELAY) > 0
+						|| done(branch.branchId(), slot)) {
+					return -1;
+				}
+				return digest(branch, slot, now);
+			});
 			if (sent >= 0) {
 				digests++;
 				notices += sent;
@@ -111,10 +119,26 @@ public class SoldOutDigestService {
 		return new Result(digests, notices);
 	}
 
+	/**
+	 * One Branch's digest; a failure is logged and skips only that Branch, which the next run retries while its slot
+	 * is within {@link #MAX_DELAY}.
+	 */
+	private static int guarded(BranchLabel branch, IntSupplier work) {
+		try {
+			return work.getAsInt();
+		}
+		catch (RuntimeException ex) {
+			LOG.warn("Sold-out digest failed for Branch {}, left for the next run", branch.branchId(), ex);
+			return -1;
+		}
+	}
+
 	/** @return the notices created, or -1 when another run recorded this digest first */
 	private int digest(BranchLabel branch, ZonedDateTime slot, Instant now) {
 		Set<String> stopped = this.soldOut.stoppedTargets(branch.branchId());
+		// Reopened = stopped last time, still on the menu, no longer stopped; an item taken off the menu is not (BQ5).
 		Set<String> reopened = new HashSet<>(previous(branch.branchId()));
+		reopened.retainAll(this.soldOut.onMenuTargets(branch.branchId()));
 		reopened.removeAll(stopped);
 		int sent = 0;
 		if (!stopped.isEmpty()) {
