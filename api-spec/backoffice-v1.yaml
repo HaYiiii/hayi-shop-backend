@@ -3518,8 +3518,9 @@ paths:
         Refund the system made, G6), `REFUND_APPROVAL_REQUIRED` (a `REQUESTED` Refund Staff made, waiting for
         `REFUND_APPROVE`), `REFUND_PROCESSING` (an `APPROVED` or `PROCESSING` Refund) (Decision BK3). A cancelled or
         refunded Payment is listed only while it has an open Refund, and then with its refund labels only (BK10);
-        the exception is `CANCELLED_TRANSFER_PENDING`: a `CANCELLED` Payment with a `CUSTOMER_REPORTED` transfer
-        stays listed until Staff verify or reject it (Decision BR2).
+        the exception is `CANCELLED_TRANSFER_PENDING`: the Payment of a cancelled Order (`CANCELLED`, or `REFUNDED`
+        once its Refunds completed) with a `CUSTOMER_REPORTED` transfer stays listed until Staff verify or reject it
+        (Decision BR2, BR5).
         Only Payments with a label (or `label`), by `paymentDueAt` (none last), then creation. Offset paged
         (README §5).
         `reportedTransactions[].evidenceUsedElsewhere`: the same evidence is linked to another Payment's transaction.
@@ -3602,9 +3603,10 @@ paths:
         `OVERPAYMENT`. `workflowState` becomes `NONE` unless another transfer is still reported or a review still
         waits for the deposit. `providerReference` is unique per method across verify and collect →
         `409 PAYMENT_REFERENCE_DUPLICATE`. Settled or failed transaction, refunded Payment →
-        `409 PAYMENT_TRANSACTION_INVALID_STATE`. On a `CANCELLED` Payment only a `CUSTOMER_REPORTED` transaction can be
-        verified (Decision BR3): `paidAmount` grows, the Payment stays `CANCELLED`, and the system requests a Refund
-        (`REQUESTED`, `ORDER_CANCELLED`, as in G6) of what is now refundable. Never confirms the Order (Decision C):
+        `409 PAYMENT_TRANSACTION_INVALID_STATE`. On the Payment of a cancelled Order (`CANCELLED`, or `REFUNDED` after
+        it) only a `CUSTOMER_REPORTED` transaction can be verified (Decision BR3, BR5): `paidAmount` grows, the Payment
+        is (again) `CANCELLED`, and the system requests a Refund (`REQUESTED`, `ORDER_CANCELLED`, as in G6) of exactly
+        `receivedAmount`; `orderEligibleForConfirmation` is `false`. Never confirms the Order (Decision C):
         `orderEligibleForConfirmation` tells the UI whether it may. Audited (`PAYMENT_VERIFY`); signals
         `payment.changed`. Requires `X-CSRF-Token` and `Idempotency-Key`.
       parameters:
@@ -3657,7 +3659,8 @@ paths:
       description: |
         `PAYMENT_VERIFY` at the Branch (API 05 §3.2, Decision BI). A `CUSTOMER_REPORTED` or `CREATED` transaction
         becomes `FAILED` with `reason`; no money changes and the Payment itself never fails. `workflowState` as for
-        verify. On a `CANCELLED` Payment only a `CUSTOMER_REPORTED` one, with no Refund (Decision BR3). Anything
+        verify. On the Payment of a cancelled Order only a `CUSTOMER_REPORTED` one, with no Refund (Decision BR3,
+        BR5). Anything
         else → `409 PAYMENT_TRANSACTION_INVALID_STATE`. Audited (`PAYMENT_REJECT`); signals
         `payment.changed`. Requires `X-CSRF-Token`; `Idempotency-Key` optional.
       parameters:

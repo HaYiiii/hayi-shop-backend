@@ -150,7 +150,32 @@ class CancelledTransferPendingTest extends CustomerOrderTestSupport {
 	}
 
 	@Test
-	void aRefundedPaymentSettlesNoReportedTransfer() throws Exception {
+	void aTransferStillWaitsOnceTheCancelRefundCompletedAndItsLateVerifyRefundsExactlyWhatCameIn()
+			throws Exception {
+		MockHttpServletResponse collected = perform(this.manager, post(staffPayment() + "/collect")
+			.header("Idempotency-Key", UUID.randomUUID().toString())
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"method\": \"PAY_AT_STORE\", \"amount\": 10000, \"providerReference\": null}"));
+		assertThat(collected.getStatus()).as(collected.getContentAsString()).isEqualTo(200);
+		assertThat(perform(this.customer, post("/api/customer/v1/orders/" + this.orderId + "/cancel")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"reasonCode\": \"CHANGED_MIND\"}")).getStatus()).isEqualTo(200);
+		completeRefund(refunds().getFirst().get("id").toString());
+		assertThat(settlement()).isEqualTo("REFUNDED");
+		assertThat(queueLabels()).as("Decision BR5: still waits").containsExactly("CANCELLED_TRANSFER_PENDING");
+
+		MockHttpServletResponse verified = verify(this.reported, 20_000);
+
+		assertThat(verified.getStatus()).as(verified.getContentAsString()).isEqualTo(200);
+		assertThat(JsonPath.<Boolean>read(verified.getContentAsString(), "$.orderEligibleForConfirmation")).isFalse();
+		assertThat(settlement()).as("back to refund handling").isEqualTo("CANCELLED");
+		assertThat(refunds()).extracting(refund -> refund.get("status") + " " + refund.get("amount"))
+			.containsExactly("COMPLETED 10000", "REQUESTED 20000");
+		assertThat(queueLabels()).containsExactly("REFUND_REQUESTED");
+	}
+
+	@Test
+	void aRefundedPaymentOfAnOpenOrderSettlesNoReportedTransfer() throws Exception {
 		this.jdbc.sql("UPDATE pay_payment SET settlement_status = 'REFUNDED' WHERE id = UUID_TO_BIN(?)")
 			.param(this.paymentId)
 			.update();
@@ -167,6 +192,25 @@ class CancelledTransferPendingTest extends CustomerOrderTestSupport {
 			.contentType(MediaType.APPLICATION_JSON)
 			.content("{\"receivedAmount\": %d, \"providerReference\": \"FT-BR-%s\"}".formatted(amount,
 					UUID.randomUUID())));
+	}
+
+	/** Approves (step-up), starts and completes the Refund, with evidence. */
+	private void completeRefund(String refundId) throws Exception {
+		String refund = staffPayment() + "/refunds/" + refundId;
+		assertThat(perform(this.managerSteppedUp, post(refund + "/approve")).getStatus()).isEqualTo(200);
+		assertThat(perform(this.manager, post(refund + "/start-processing")).getStatus()).isEqualTo(200);
+		UUID evidence = UuidV7.generate();
+		Instant now = Instant.now();
+		this.jdbc.sql("""
+				INSERT INTO sto_stored_object (id, provider, bucket, object_key, purpose, status, visibility,
+				  created_at, updated_at, version)
+				VALUES (?, 'S3', 'hayi-private-test', ?, 'REFUND_EVIDENCE', 'ACTIVE', 'PRIVATE', ?, ?, 0)
+				""").params(UuidBinary.toBytes(evidence), "refund-evidence/" + evidence + ".pdf", now, now).update();
+		MockHttpServletResponse completed = perform(this.manager, post(refund + "/complete")
+			.header("Idempotency-Key", UUID.randomUUID().toString())
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"evidenceObjectId\": \"%s\"}".formatted(evidence)));
+		assertThat(completed.getStatus()).as(completed.getContentAsString()).isEqualTo(200);
 	}
 
 	/** The labels of this Payment in the queue, or {@code null} when it is not listed. */

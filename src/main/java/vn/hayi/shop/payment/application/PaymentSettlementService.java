@@ -91,7 +91,7 @@ class PaymentSettlementService implements PaymentSettlements {
 		}
 		// Before the change: the query flushes, and must not find this transaction's own new reference.
 		requireUnusedReference(PaymentMethod.MANUAL_QR_TRANSFER, reference);
-		boolean late = payment.isCancelled();
+		boolean late = payment.isOrderCancelled();
 		if (late) {
 			requireReported(transaction);
 		}
@@ -128,7 +128,7 @@ class PaymentSettlementService implements PaymentSettlements {
 		Map<String, Object> before = snapshot(payment);
 		PaymentTransaction transaction = transaction(paymentId, transactionId);
 		String from = transaction.getStatus().name();
-		boolean late = payment.isCancelled();
+		boolean late = payment.isOrderCancelled();
 		if (late) {
 			requireReported(transaction);
 		}

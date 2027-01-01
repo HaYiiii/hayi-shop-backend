@@ -27,8 +27,9 @@ public enum ReviewLabel {
 	/** At least one active Staff hold (Decision BJ4, BJ7). */
 	STAFF_HOLD,
 	/**
-	 * A {@code CANCELLED} Payment with a {@code CUSTOMER_REPORTED} transfer Staff have not settled yet (Decision BR2,
-	 * an exception to BK10): it stays in the queue until the transfer is verified or rejected.
+	 * The Payment of a cancelled Order ({@code CANCELLED}, or {@code REFUNDED} once its Refunds completed, Decision
+	 * BR5) with a {@code CUSTOMER_REPORTED} transfer Staff have not settled yet (Decision BR2, an exception to BK10):
+	 * it stays in the queue until the transfer is verified or rejected.
 	 */
 	CANCELLED_TRANSFER_PENDING,
 	/** A {@code REQUESTED} Refund the system made (G6), waiting for Staff to check the amount (Decision BK3). */
@@ -52,7 +53,16 @@ public enum ReviewLabel {
 	/** What the labels are read from: the Payment row and facts about its transactions, holds and Refunds. */
 	public record Facts(String settlementStatus, String workflowState, long payable, long requiredPrepayment,
 			long verifiedNetPaid, Instant paymentDueAt, boolean hasReportedTransfer, boolean hasVerifiedTransfer,
-			boolean hasActiveHold, OpenRefunds openRefunds) {
+			boolean hasActiveHold, OpenRefunds openRefunds, boolean orderCancelled) {
+
+		/** {@code orderCancelled} read from the status: a {@code CANCELLED} Payment only. */
+		public Facts(String settlementStatus, String workflowState, long payable, long requiredPrepayment,
+				long verifiedNetPaid, Instant paymentDueAt, boolean hasReportedTransfer, boolean hasVerifiedTransfer,
+				boolean hasActiveHold, OpenRefunds openRefunds) {
+			this(settlementStatus, workflowState, payable, requiredPrepayment, verifiedNetPaid, paymentDueAt,
+					hasReportedTransfer, hasVerifiedTransfer, hasActiveHold, openRefunds,
+					"CANCELLED".equals(settlementStatus));
+		}
 
 		/** Without an open Refund. */
 		public Facts(String settlementStatus, String workflowState, long payable, long requiredPrepayment,
@@ -108,7 +118,8 @@ public enum ReviewLabel {
 		if (facts.closed()) {
 			labels.removeAll(COLLECTION);
 		}
-		if ("CANCELLED".equals(facts.settlementStatus()) && facts.hasReportedTransfer()) {
+		// Decision BR2, BR5: the Order is cancelled (the Payment CANCELLED, or REFUNDED after it) and a report waits
+		if (facts.closed() && facts.orderCancelled() && facts.hasReportedTransfer()) {
 			labels.add(CANCELLED_TRANSFER_PENDING);
 		}
 		OpenRefunds refunds = facts.openRefunds();

@@ -227,7 +227,8 @@ public class BranchPaymentReviews {
 		BranchPayment found = payment(branchId, paymentId);
 		// The same answer the confirm guard gives (Order §7.11–§7.12).
 		// A cancelled Order is never confirmed, whatever a late verify brought in (Decision BR3).
-		boolean eligible = !"CANCELLED".equals(found.payment().settlementStatus())
+		boolean eligible = !found.payment().labels().contains("CANCELLED_TRANSFER_PENDING")
+				&& !"CANCELLED".equals(found.payment().settlementStatus())
 				&& this.obligations.prepaymentEligibility(found.payment().orderId()).eligible();
 		return new Settled(found, eligible);
 	}

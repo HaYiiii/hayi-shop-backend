@@ -210,7 +210,13 @@ public class Payment {
 		}
 		requireCancelled();
 		this.paidAmount = Math.addExact(this.paidAmount, amount);
+		// Decision BR5: a REFUNDED Payment holds money again, so it is back to CANCELLED until its new Refund completes.
+		this.settlementStatus = SettlementStatus.CANCELLED;
 		transfersSettledAfterCancel(stillReported, now);
+	}
+
+	public Instant getCancelledAt() {
+		return this.cancelledAt;
 	}
 
 	/**
@@ -226,14 +232,19 @@ public class Payment {
 		this.updatedAt = now;
 	}
 
-	public boolean isCancelled() {
-		return this.settlementStatus == SettlementStatus.CANCELLED;
+	/**
+	 * The Order was cancelled (Decision BR3, BR5): the Payment is {@code CANCELLED}, or {@code REFUNDED} once the
+	 * Refunds of that cancel completed.
+	 */
+	public boolean isOrderCancelled() {
+		return this.settlementStatus == SettlementStatus.CANCELLED
+				|| (this.settlementStatus == SettlementStatus.REFUNDED && this.cancelledAt != null);
 	}
 
 	private void requireCancelled() {
-		if (this.settlementStatus != SettlementStatus.CANCELLED) {
+		if (!isOrderCancelled()) {
 			throw new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_INVALID_STATE,
-					"Payment " + this.id + " is " + this.settlementStatus + ", not CANCELLED");
+					"Payment " + this.id + " is " + this.settlementStatus + ", not of a cancelled Order");
 		}
 	}
 

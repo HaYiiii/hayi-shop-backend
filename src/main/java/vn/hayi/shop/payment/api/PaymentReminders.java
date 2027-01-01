@@ -18,9 +18,10 @@ public interface PaymentReminders {
 
 	/**
 	 * Transfers the Customer reported in {@code [from, until]} that are still {@code CUSTOMER_REPORTED}: no Staff has
-	 * verified or rejected them (BM3), of a Payment still in the review queue for them: also a {@code CANCELLED} one,
-	 * whose reported transfer waits there as {@code CANCELLED_TRANSFER_PENDING} (Decision BR2, BR4); not a
-	 * {@code REFUNDED} one, which shows only its open Refunds (BK10).
+	 * verified or rejected them (BM3), of a Payment still in the review queue for them: also one of a cancelled Order
+	 * ({@code CANCELLED}, or {@code REFUNDED} after it), whose reported transfer waits there as
+	 * {@code CANCELLED_TRANSFER_PENDING} (Decision BR2, BR4, BR5); not a {@code REFUNDED} Payment of an Order still
+	 * open, which shows only its open Refunds (BK10).
 	 */
 	List<WaitingTransfer> reportedWaiting(Instant from, Instant until);
 

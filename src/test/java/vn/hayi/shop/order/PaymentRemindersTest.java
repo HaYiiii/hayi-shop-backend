@@ -163,7 +163,7 @@ class PaymentRemindersTest extends CustomerOrderTestSupport {
 	}
 
 	@Test
-	void aTransferOfARefundedPaymentRemindsNoOne() {
+	void aTransferOfARefundedPaymentOfAnOpenOrderRemindsNoOne() {
 		staff(this.branch, "STAFF");
 		UUID transfer = transaction("CUSTOMER_REPORTED", 20_000, null, this.now.minus(Duration.ofMinutes(15)));
 		this.jdbc.sql("UPDATE pay_payment SET settlement_status = 'REFUNDED' WHERE id = UUID_TO_BIN(?)")
@@ -173,6 +173,22 @@ class PaymentRemindersTest extends CustomerOrderTestSupport {
 		this.reminders.run();
 
 		assertThat(notices(transfer)).as("out of the review queue (BK10)").isEmpty();
+	}
+
+	@Test
+	void aTransferOfACancelledOrderRemindsAlsoOnceItsRefundsCompleted() {
+		UUID staff = staff(this.branch, "STAFF");
+		UUID transfer = transaction("CUSTOMER_REPORTED", 20_000, null, this.now.minus(Duration.ofMinutes(15)));
+		this.jdbc.sql("UPDATE pay_payment SET settlement_status = 'REFUNDED', cancelled_at = UTC_TIMESTAMP(6)"
+				+ " WHERE id = UUID_TO_BIN(?)")
+			.param(this.paymentId)
+			.update();
+
+		this.reminders.run();
+
+		assertThat(notices(transfer)).as("Decision BR5")
+			.extracting(notice -> notice.get("recipient"))
+			.containsExactly(staff.toString());
 	}
 
 	@Test
