@@ -18,6 +18,8 @@ servers:
 tags:
   - name: Notifications
     description: The signed-in Staff user's Notification Center (API 15 §1, Notification §14.7)
+  - name: NotificationSettings
+    description: The signed-in user's notification settings and quiet hours (API 15 §2, Notification §14.5–14.6)
   - name: Auth
     description: Backoffice login, MFA, step-up, session, CSRF and the caller's access (API 01-security §5–6, §8, Decision K, L, M)
   - name: Branches
@@ -3079,6 +3081,56 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /me/notification-settings:
+    get:
+      tags: [NotificationSettings]
+      operationId: getMyStaffNotificationSettings
+      summary: The signed-in Staff user's notification settings
+      description: |
+        API 15 §2: locale, quiet hours and one preference per category × channel; the same settings as the user's
+        Customer side, since they belong to the user. A user who never saved any gets the defaults (every category on,
+        no quiet hours) at version 0. No permission needed.
+      responses:
+        '200':
+          description: The settings.
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    put:
+      tags: [NotificationSettings]
+      operationId: updateMyStaffNotificationSettings
+      summary: Save the signed-in Staff user's notification settings
+      description: |
+        API 15 §2, Notification §14.5–14.6. Replaces locale and quiet hours (`null` = none); each listed preference
+        sets that category × channel, unlisted ones keep their value. Quiet hours may cross midnight (start after
+        end), in `Asia/Ho_Chi_Minh` time; start = end → `400`. Turning off a mandatory category →
+        `422 NOTIFICATION_PREFERENCE_MANDATORY`. Requires `If-Match` (missing → `428`, stale → `412`) and
+        `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotificationSettingsUpdate' }
+      responses:
+        '200':
+          description: The settings after the save.
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationSettings' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '422': { $ref: '#/components/responses/BusinessRuleViolated' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
   /notifications:
     get:
       tags: [Notifications]
@@ -4591,6 +4643,69 @@ components:
       description: '`"v{version}"` of the resource (API README §8).'
       schema: { type: string }
   schemas:
+    NotificationCategory:
+      type: string
+      enum: [ORDER_UPDATES, PAYMENT, DIGEST, PROMOTION]
+      description: |
+        What a preference turns on or off (API 15 §2). `ORDER_UPDATES` and `PAYMENT` carry the mandatory classes
+        (§14.5) and cannot be turned off.
+    NotificationChannel:
+      type: string
+      enum: [IN_APP]
+      description: The channel of a preference; only the in-app Notification Center so far.
+    QuietHours:
+      type: object
+      description: |
+        `HH:mm` in `Asia/Ho_Chi_Minh` time, end exclusive; may cross midnight (`22:00`–`07:00`). Non-critical
+        notifications created inside wait until `end`; the critical classes never wait (§14.6).
+      required: [start, end]
+      properties:
+        start: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        end: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+    NotificationPreference:
+      type: object
+      required: [category, channel, enabled, mandatory]
+      properties:
+        category: { $ref: '#/components/schemas/NotificationCategory' }
+        channel: { $ref: '#/components/schemas/NotificationChannel' }
+        enabled: { type: boolean }
+        mandatory: { type: boolean, description: Cannot be turned off (§14.5). }
+    NotificationSettings:
+      type: object
+      description: The signed-in user's notification settings (API 15 §2), one preference per category × channel.
+      required: [locale, quietHours, preferences]
+      properties:
+        locale: { type: string, enum: [vi-VN] }
+        quietHours:
+          oneOf:
+            - { $ref: '#/components/schemas/QuietHours' }
+            - { type: 'null' }
+        preferences:
+          type: array
+          items: { $ref: '#/components/schemas/NotificationPreference' }
+    NotificationPreferenceUpdate:
+      type: object
+      required: [category, channel, enabled]
+      properties:
+        category: { $ref: '#/components/schemas/NotificationCategory' }
+        channel: { $ref: '#/components/schemas/NotificationChannel' }
+        enabled: { type: boolean }
+    NotificationSettingsUpdate:
+      type: object
+      description: |
+        A full replace of locale and quiet hours: a missing `quietHours` counts as `null` (no quiet hours), as
+        the saved ones are replaced either way. Send the current value (from GET) to keep it.
+      required: [locale, preferences]
+      properties:
+        locale: { type: string, enum: [vi-VN] }
+        quietHours:
+          oneOf:
+            - { $ref: '#/components/schemas/QuietHours' }
+            - { type: 'null' }
+        preferences:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/NotificationPreferenceUpdate' }
     NotificationState:
       type: string
       enum: [UNREAD, READ, ARCHIVED]
