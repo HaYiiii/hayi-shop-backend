@@ -64,6 +64,10 @@ class PaymentReviewService implements PaymentReviews {
 				+ " AND h.released_at IS NULL AND h.held_until > :now)");
 		// a cancelled or refunded Payment collects nothing more: only its refund labels hold (Decision BK10)
 		LABEL_SQL.replaceAll((label, sql) -> "(" + OPEN_FOR_COLLECTION + " AND " + sql + ")");
+		// the exception (Decision BR2): a reported transfer of a cancelled Order waits for Staff; its source is the
+		// PENDING_VERIFICATION one below
+		LABEL_SQL.put(ReviewLabel.CANCELLED_TRANSFER_PENDING, "(p.settlement_status = 'CANCELLED' AND EXISTS (SELECT 1"
+				+ " FROM pay_payment_transaction t WHERE t.payment_id = p.id AND t.status = 'CUSTOMER_REPORTED'))");
 		LABEL_SQL.put(ReviewLabel.REFUND_REQUESTED, "EXISTS (SELECT 1 FROM pay_refund r WHERE r.payment_id = p.id"
 				+ " AND r.status = 'REQUESTED' AND r.requested_by_user_id IS NULL)");
 		LABEL_SQL.put(ReviewLabel.REFUND_APPROVAL_REQUIRED, "EXISTS (SELECT 1 FROM pay_refund r"

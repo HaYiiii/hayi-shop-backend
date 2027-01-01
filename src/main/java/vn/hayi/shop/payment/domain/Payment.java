@@ -198,6 +198,46 @@ public class Payment {
 	}
 
 	/**
+	 * Decision BR3: a transfer the Customer reported before the Order was cancelled is verified late: money that came
+	 * is still money (BD1), so {@code amount} adds to {@code paidAmount}, the Payment stays {@code CANCELLED}, and the
+	 * caller requests its Refund (G6). The workflow state follows what still waits for Staff.
+	 * @param stillReported another {@code CUSTOMER_REPORTED} transaction still waits for Staff
+	 * @throws DomainException {@code PAYMENT_TRANSACTION_INVALID_STATE} when the Payment is not {@code CANCELLED}
+	 */
+	public void receivedAfterCancel(long amount, boolean stillReported, Instant now) {
+		if (amount <= 0) {
+			throw new IllegalArgumentException("A receipt is positive: " + amount);
+		}
+		requireCancelled();
+		this.paidAmount = Math.addExact(this.paidAmount, amount);
+		transfersSettledAfterCancel(stillReported, now);
+	}
+
+	/**
+	 * Decision BR3: Staff settled (verified or rejected) a reported transfer of a cancelled Order; nothing else changes.
+	 * @param stillReported another {@code CUSTOMER_REPORTED} transaction still waits for Staff
+	 * @throws DomainException {@code PAYMENT_TRANSACTION_INVALID_STATE} when the Payment is not {@code CANCELLED}
+	 */
+	public void transfersSettledAfterCancel(boolean stillReported, Instant now) {
+		requireCancelled();
+		this.reviewRequiredAt = null;
+		this.reviewExpiresAt = null;
+		this.workflowState = stillReported ? PENDING_VERIFICATION : NONE;
+		this.updatedAt = now;
+	}
+
+	public boolean isCancelled() {
+		return this.settlementStatus == SettlementStatus.CANCELLED;
+	}
+
+	private void requireCancelled() {
+		if (this.settlementStatus != SettlementStatus.CANCELLED) {
+			throw new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_INVALID_STATE,
+					"Payment " + this.id + " is " + this.settlementStatus + ", not CANCELLED");
+		}
+	}
+
+	/**
 	 * The workflow state once Staff settled a transfer (Decision BI): a transfer still reported keeps it
 	 * {@code PENDING_VERIFICATION}; a review lasts until the deposit is met; otherwise nothing waits ({@code NONE}).
 	 * @param stillReported another {@code CUSTOMER_REPORTED} transaction still waits for Staff

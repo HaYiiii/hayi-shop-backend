@@ -163,17 +163,31 @@ class PaymentRemindersTest extends CustomerOrderTestSupport {
 	}
 
 	@Test
-	void aTransferOfACancelledOrRefundedPaymentRemindsNoOne() {
+	void aTransferOfARefundedPaymentRemindsNoOne() {
 		staff(this.branch, "STAFF");
 		UUID transfer = transaction("CUSTOMER_REPORTED", 20_000, null, this.now.minus(Duration.ofMinutes(15)));
+		this.jdbc.sql("UPDATE pay_payment SET settlement_status = 'REFUNDED' WHERE id = UUID_TO_BIN(?)")
+			.param(this.paymentId)
+			.update();
 
-		for (String settlement : List.of("CANCELLED", "REFUNDED")) {
-			this.jdbc.sql("UPDATE pay_payment SET settlement_status = ? WHERE id = UUID_TO_BIN(?)")
-				.params(settlement, this.paymentId)
-				.update();
-			this.reminders.run();
-			assertThat(notices(transfer)).as("out of the review queue (BH1): " + settlement).isEmpty();
-		}
+		this.reminders.run();
+
+		assertThat(notices(transfer)).as("out of the review queue (BK10)").isEmpty();
+	}
+
+	@Test
+	void aTransferOfACancelledOrderStillReminds() {
+		UUID staff = staff(this.branch, "STAFF");
+		UUID transfer = transaction("CUSTOMER_REPORTED", 20_000, null, this.now.minus(Duration.ofMinutes(15)));
+		this.jdbc.sql("UPDATE pay_payment SET settlement_status = 'CANCELLED' WHERE id = UUID_TO_BIN(?)")
+			.param(this.paymentId)
+			.update();
+
+		this.reminders.run();
+
+		assertThat(notices(transfer)).as("Decision BR4: it waits in the queue as CANCELLED_TRANSFER_PENDING")
+			.extracting(notice -> notice.get("recipient"))
+			.containsExactly(staff.toString());
 	}
 
 	@Test

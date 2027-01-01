@@ -1,0 +1,200 @@
+package vn.hayi.shop.order;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletResponse;
+
+import com.jayway.jsonpath.JsonPath;
+import vn.hayi.shop.identity.BackofficeAuth.Session;
+import vn.hayi.shop.platform.persistence.UuidBinary;
+import vn.hayi.shop.shared.id.UuidV7;
+
+/**
+ * Decision BR (BE #256): an Order cancelled while the Customer's reported transfer is still unchecked. The Payment is
+ * {@code CANCELLED} but the transfer stays {@code CUSTOMER_REPORTED}, waits in the queue as
+ * {@code CANCELLED_TRANSFER_PENDING} (BR2), and Staff can still verify it, which gives the money back through a
+ * system Refund (BR3, G6), or reject it, which gives back nothing.
+ */
+class CancelledTransferPendingTest extends CustomerOrderTestSupport {
+
+	Session manager;
+
+	String orderId;
+
+	String paymentId;
+
+	UUID reported;
+
+	@BeforeEach
+	void setUpOrderWithAReportedTransfer() throws Exception {
+		UUID managerId = this.fixtures.branchStaff();
+		this.fixtures.assignToBranch(managerId, this.branch, "MANAGER");
+		this.manager = this.fixtures.openSession(managerId);
+		this.orderId = placeOrder(this.customer, this.branch, 1);
+		this.jdbc.sql("UPDATE pay_payment SET payment_method = 'MANUAL_QR_TRANSFER',"
+				+ " prepayment_requirement = 'PARTIAL_PREPAYMENT_REQUIRED', required_prepayment_amount = 20000,"
+				+ " payment_due_at = ? WHERE order_id = UUID_TO_BIN(?)")
+			.params(Instant.now().plus(Duration.ofMinutes(20)), this.orderId)
+			.update();
+		this.paymentId = this.jdbc.sql("SELECT BIN_TO_UUID(id) FROM pay_payment WHERE order_id = UUID_TO_BIN(?)")
+			.param(this.orderId)
+			.query(String.class)
+			.single();
+		this.reported = reportedTransfer(20_000);
+	}
+
+	@Test
+	void aStaffCancelLeavesTheTransferVerifiableAndVerifyingItRequestsItsRefund() throws Exception {
+		MockHttpServletResponse cancelled = perform(this.manager,
+				post("/api/backoffice/v1/branches/" + this.branch + "/orders/" + this.orderId + "/cancel")
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("{\"reasonCode\": \"CUSTOMER_REQUEST\"}"));
+		assertThat(cancelled.getStatus()).as(cancelled.getContentAsString()).isEqualTo(200);
+		assertThat(settlement()).isEqualTo("CANCELLED");
+		assertThat(transactionStatus()).as("BR1: the report is kept").isEqualTo("CUSTOMER_REPORTED");
+		assertThat(queueLabels()).as("BR2").containsExactly("CANCELLED_TRANSFER_PENDING");
+
+		MockHttpServletResponse verified = verify(this.reported, 20_000);
+
+		assertThat(verified.getStatus()).as(verified.getContentAsString()).isEqualTo(200);
+		assertThat(settlement()).as("still cancelled").isEqualTo("CANCELLED");
+		assertThat(transactionStatus()).isEqualTo("SUCCEEDED");
+		assertThat(refunds()).singleElement()
+			.satisfies(refund -> assertThat(refund).containsEntry("status", "REQUESTED")
+				.containsEntry("amount", 20_000L)
+				.containsEntry("reason_code", "ORDER_CANCELLED")
+				.containsEntry("method", "MANUAL_BANK_TRANSFER")
+				.containsEntry("requested_by", null));
+		assertThat(queueLabels()).as("only the Refund waits now").containsExactly("REFUND_REQUESTED");
+
+		assertProblem(verify(this.reported, 20_000), 409, "PAYMENT_TRANSACTION_INVALID_STATE");
+		assertThat(refunds()).as("a second verify makes no second Refund").hasSize(1);
+	}
+
+	@Test
+	void aCustomerCancelLeavesTheTransferRejectableAndRejectingItGivesNothingBack() throws Exception {
+		MockHttpServletResponse cancelled = perform(this.customer,
+				post("/api/customer/v1/orders/" + this.orderId + "/cancel").contentType(MediaType.APPLICATION_JSON)
+					.content("{\"reasonCode\": \"CHANGED_MIND\"}"));
+		assertThat(cancelled.getStatus()).as(cancelled.getContentAsString()).isEqualTo(200);
+		assertThat(queueLabels()).containsExactly("CANCELLED_TRANSFER_PENDING");
+
+		MockHttpServletResponse rejected = perform(this.manager,
+				post(staffPayment() + "/transactions/" + this.reported + "/reject")
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("{\"reason\": \"Không thấy tiền về\"}"));
+
+		assertThat(rejected.getStatus()).as(rejected.getContentAsString()).isEqualTo(200);
+		assertThat(transactionStatus()).isEqualTo("FAILED");
+		assertThat(refunds()).isEmpty();
+		assertThat(queueLabels()).as("out of the queue").isNull();
+	}
+
+	@Test
+	void onACancelledPaymentOnlyAReportedTransferCanBeSettledAndNothingIsCollected() throws Exception {
+		this.jdbc.sql("UPDATE pay_payment SET settlement_status = 'CANCELLED' WHERE id = UUID_TO_BIN(?)")
+			.param(this.paymentId)
+			.update();
+		UUID open = transfer("CREATED", 20_000);
+
+		assertProblem(verify(open, 20_000), 409, "PAYMENT_TRANSACTION_INVALID_STATE");
+		assertProblem(perform(this.manager, post(staffPayment() + "/transactions/" + open + "/reject")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"reason\": \"Huỷ\"}")), 409, "PAYMENT_TRANSACTION_INVALID_STATE");
+		assertProblem(perform(this.manager, post(staffPayment() + "/collect")
+			.header("Idempotency-Key", UUID.randomUUID().toString())
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"method\": \"PAY_AT_STORE\", \"amount\": 10000, \"providerReference\": null}")), 409,
+				"PAYMENT_TRANSACTION_INVALID_STATE");
+	}
+
+	@Test
+	void aRefundedPaymentSettlesNoReportedTransfer() throws Exception {
+		this.jdbc.sql("UPDATE pay_payment SET settlement_status = 'REFUNDED' WHERE id = UUID_TO_BIN(?)")
+			.param(this.paymentId)
+			.update();
+
+		assertProblem(verify(this.reported, 20_000), 409, "PAYMENT_TRANSACTION_INVALID_STATE");
+		assertThat(queueLabels()).isNull();
+	}
+
+	// --- helpers ------------------------------------------------------------------------------------------------
+
+	private MockHttpServletResponse verify(UUID transactionId, long amount) throws Exception {
+		return perform(this.manager, post(staffPayment() + "/transactions/" + transactionId + "/verify")
+			.header("Idempotency-Key", UUID.randomUUID().toString())
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"receivedAmount\": %d, \"providerReference\": \"FT-BR-%s\"}".formatted(amount,
+					UUID.randomUUID())));
+	}
+
+	/** The labels of this Payment in the queue, or {@code null} when it is not listed. */
+	private List<String> queueLabels() throws Exception {
+		MockHttpServletResponse queue = perform(this.manager,
+				get("/api/backoffice/v1/branches/" + this.branch + "/payment-review-queue?size=100"));
+		assertThat(queue.getStatus()).as(queue.getContentAsString()).isEqualTo(200);
+		List<List<String>> labels = JsonPath.read(queue.getContentAsString(),
+				"$.items[?(@.paymentId == '" + this.paymentId + "')].labels");
+		return labels.isEmpty() ? null : labels.getFirst();
+	}
+
+	private UUID reportedTransfer(long amount) {
+		UUID id = transfer("CUSTOMER_REPORTED", amount);
+		this.jdbc.sql("UPDATE pay_payment SET workflow_state = 'PENDING_VERIFICATION' WHERE id = UUID_TO_BIN(?)")
+			.param(this.paymentId)
+			.update();
+		return id;
+	}
+
+	private UUID transfer(String status, long amount) {
+		UUID id = UuidV7.generate();
+		Instant now = Instant.now();
+		this.jdbc.sql("""
+				INSERT INTO pay_payment_transaction (id, payment_id, transaction_code, method, amount, status,
+				  customer_reported_at, expires_at, created_at, updated_at)
+				VALUES (?, UUID_TO_BIN(?), ?, 'MANUAL_QR_TRANSFER', ?, ?, ?, ?, ?, ?)
+				""").params(UuidBinary.toBytes(id), this.paymentId, "HYBR" + id.toString().substring(27).toUpperCase(),
+				amount, status, "CUSTOMER_REPORTED".equals(status) ? now : null, now.plus(Duration.ofMinutes(30)), now,
+				now)
+			.update();
+		return id;
+	}
+
+	private List<Map<String, Object>> refunds() {
+		return this.jdbc.sql("SELECT status, amount, reason_code, method, BIN_TO_UUID(requested_by_user_id)"
+				+ " AS requested_by FROM pay_refund WHERE payment_id = UUID_TO_BIN(?)")
+			.param(this.paymentId)
+			.query()
+			.listOfRows();
+	}
+
+	private String transactionStatus() {
+		return this.jdbc.sql("SELECT status FROM pay_payment_transaction WHERE id = ?")
+			.param(UuidBinary.toBytes(this.reported))
+			.query(String.class)
+			.single();
+	}
+
+	private String settlement() {
+		return this.jdbc.sql("SELECT settlement_status FROM pay_payment WHERE id = UUID_TO_BIN(?)")
+			.param(this.paymentId)
+			.query(String.class)
+			.single();
+	}
+
+	private String staffPayment() {
+		return "/api/backoffice/v1/branches/" + this.branch + "/payments/" + this.paymentId;
+	}
+
+}

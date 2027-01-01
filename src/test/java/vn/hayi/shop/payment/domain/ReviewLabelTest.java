@@ -111,7 +111,7 @@ class ReviewLabelTest {
 
 	@Test
 	void aCancelledOrRefundedPaymentCarriesOnlyItsRefundLabels() {
-		Facts cancelled = new Facts("CANCELLED", "REVIEW_REQUIRED", 140_000, 50_000, 30_000, null, true, true, true);
+		Facts cancelled = new Facts("CANCELLED", "REVIEW_REQUIRED", 140_000, 50_000, 30_000, null, false, true, true);
 		Facts refunded = new Facts("REFUNDED", "NONE", 140_000, 50_000, 0, null, false, true);
 
 		assertThat(labels(cancelled)).as("nothing is collected on a cancelled Payment (BK10)").isEmpty();
@@ -119,6 +119,16 @@ class ReviewLabelTest {
 			.containsExactly(ReviewLabel.REFUND_REQUESTED);
 		assertThat(labels(refunds(refunded, new OpenRefunds(false, false, true))))
 			.containsExactly(ReviewLabel.REFUND_PROCESSING);
+	}
+
+	@Test
+	void aReportedTransferOfACancelledPaymentWaitsAsCancelledTransferPending() {
+		Facts cancelled = new Facts("CANCELLED", "PENDING_VERIFICATION", 140_000, 50_000, 0, null, true, false, true);
+		Facts refunded = new Facts("REFUNDED", "NONE", 140_000, 50_000, 0, null, true, true);
+
+		assertThat(labels(cancelled)).as("Decision BR2, not PENDING_VERIFICATION or STAFF_HOLD")
+			.containsExactly(ReviewLabel.CANCELLED_TRANSFER_PENDING);
+		assertThat(labels(refunded)).as("BR2 is for CANCELLED only").isEmpty();
 	}
 
 	private static Set<ReviewLabel> labels(Facts facts) {

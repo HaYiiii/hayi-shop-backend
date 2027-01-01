@@ -26,6 +26,11 @@ public enum ReviewLabel {
 	UNDERPAYMENT,
 	/** At least one active Staff hold (Decision BJ4, BJ7). */
 	STAFF_HOLD,
+	/**
+	 * A {@code CANCELLED} Payment with a {@code CUSTOMER_REPORTED} transfer Staff have not settled yet (Decision BR2,
+	 * an exception to BK10): it stays in the queue until the transfer is verified or rejected.
+	 */
+	CANCELLED_TRANSFER_PENDING,
 	/** A {@code REQUESTED} Refund the system made (G6), waiting for Staff to check the amount (Decision BK3). */
 	REFUND_REQUESTED,
 	/** A {@code REQUESTED} Refund Staff made, waiting for someone with {@code REFUND_APPROVE} (BK3). */
@@ -102,6 +107,9 @@ public enum ReviewLabel {
 		}
 		if (facts.closed()) {
 			labels.removeAll(COLLECTION);
+		}
+		if ("CANCELLED".equals(facts.settlementStatus()) && facts.hasReportedTransfer()) {
+			labels.add(CANCELLED_TRANSFER_PENDING);
 		}
 		OpenRefunds refunds = facts.openRefunds();
 		if (refunds.systemRequested()) {
