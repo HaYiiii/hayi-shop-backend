@@ -9,7 +9,7 @@ import java.time.Instant;
 import java.time.YearMonth;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -57,7 +57,9 @@ class ExpenseSummaryTest {
 
 	Session admin;
 
-	/** The database is shared between tests: a month of its own keeps other rows out of the totals. */
+	private static final AtomicInteger NEXT_YEAR = new AtomicInteger(2000);
+
+	/** The database is shared between tests: a year of its own keeps other rows out of the totals. */
 	YearMonth month;
 
 	@BeforeEach
@@ -65,8 +67,7 @@ class ExpenseSummaryTest {
 		this.clock.reset();
 		this.auth = new BackofficeAuth(this.mvc, this.clock);
 		this.admin = this.fixtures.openSession(this.fixtures.storeAdmin(IdentityFixtures.uniqueEmail()));
-		this.month = YearMonth.of(ThreadLocalRandom.current().nextInt(2000, 2020),
-				ThreadLocalRandom.current().nextInt(2, 12));
+		this.month = YearMonth.of(NEXT_YEAR.getAndIncrement(), 6);
 	}
 
 	@Test
@@ -123,14 +124,18 @@ class ExpenseSummaryTest {
 	void aBranchCountsItsOwnMoneyAndNeverTheSharedCosts() throws Exception {
 		String branch = branch();
 		Instant inside = this.month.atDay(10).atStartOfDay().toInstant(java.time.ZoneOffset.UTC);
-		transaction(payment(UUID.fromString(branch)), "SUCCEEDED", 50_000, 50_000L, inside);
-		transaction(payment(UUID.randomUUID()), "SUCCEEDED", 8_000, 8_000L, inside);
+		UUID own = payment(UUID.fromString(branch));
+		UUID other = payment(UUID.randomUUID());
+		transaction(own, "SUCCEEDED", 50_000, 50_000L, inside);
+		transaction(other, "SUCCEEDED", 8_000, 8_000L, inside);
+		refund(own, "COMPLETED", 5_000, inside);
+		refund(other, "COMPLETED", 700, inside);
 		expense(this.month.atDay(4).toString(), "LABOR", 3_000, branch);
 		expense(this.month.atDay(4).toString(), "LABOR", 6_000, null);
 
-		assertTotals(summary(this.admin, "month=" + this.month + "&branchId=" + branch), 50_000, 0, 50_000, 3_000,
-				47_000);
-		assertTotals(summary(this.admin, "month=" + this.month), 58_000, 0, 58_000, 9_000, 49_000);
+		assertTotals(summary(this.admin, "month=" + this.month + "&branchId=" + branch), 50_000, 5_000, 45_000, 3_000,
+				42_000);
+		assertTotals(summary(this.admin, "month=" + this.month), 58_000, 5_700, 52_300, 9_000, 43_300);
 	}
 
 	@Test
