@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -17,6 +18,7 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 
 import vn.hayi.shop.identity.BackofficeAuth.Session;
+import vn.hayi.shop.shared.time.BranchTime;
 
 /**
  * The Customer order notices of BE #227 (Notification §14.3, §14.5, Decision G6), over the fixture of
@@ -25,6 +27,8 @@ import vn.hayi.shop.identity.BackofficeAuth.Session;
  * Customer's own cancel (BQ1) and a confirmation already overtaken tell no one.
  */
 class OrderNoticesTest extends CustomerOrderTestSupport {
+
+	static final DateTimeFormatter DD_MM = DateTimeFormatter.ofPattern("dd/MM");
 
 	Session manager;
 
@@ -44,11 +48,64 @@ class OrderNoticesTest extends CustomerOrderTestSupport {
 		assertThat(notice).containsEntry("type", "ORDER_CONFIRMED")
 			.containsEntry("priorityClass", "ACTIVE_ORDER_CRITICAL")
 			.containsEntry("title", "Đơn " + code(orderId) + " đã được xác nhận")
-			.containsEntry("body", "Tiệm đang chuẩn bị. Giờ lấy dự kiến " + pickupTime(orderId) + " tại HaYi test.")
+			.containsEntry("body", "Tiệm đang chuẩn bị. Giờ lấy dự kiến " + pickupTime(orderId) + " ngày "
+					+ DAY.format(DD_MM) + " tại HaYi test.")
 			.containsEntry("deepLink", "/orders/" + orderId);
 
 		handleAgain(orderId, "notification.OrderConfirmed");
 		assertThat(notices(orderId)).as("one per Order and state").isEqualTo(1);
+	}
+
+	@Test
+	void anOrderForTodayGivesOnlyThePickupTime() throws Exception {
+		String orderId = placeOrder(this.customer, this.branch, 1);
+		command(orderId, "confirm", "{}");
+
+		this.clock.freezeAt(DAY.atTime(9, 0).atZone(BranchTime.DEFAULT_ZONE).toInstant());
+		try {
+			drain(orderId);
+		}
+		finally {
+			this.clock.reset();
+		}
+
+		assertThat(storedBody(orderId))
+			.isEqualTo("Tiệm đang chuẩn bị. Giờ lấy dự kiến " + pickupTime(orderId) + " tại HaYi test.");
+	}
+
+	@Test
+	void anotherDayIsJudgedInHoChiMinhTime() throws Exception {
+		String lastMinute = placeOrder(this.customer, this.branch, 1);
+		String firstMinute = placeOrder(this.customer, this.branch, 1);
+		Instant midnight = DAY.atStartOfDay(BranchTime.DEFAULT_ZONE).toInstant();
+		// The relay drains every due event, so each Order is confirmed only right before its own drain.
+		command(lastMinute, "confirm", "{}");
+		try {
+			this.clock.freezeAt(midnight.minusSeconds(1)); // 23:59:59 the day before, 16:59:59 UTC
+			drain(lastMinute);
+		}
+		finally {
+			this.clock.reset();
+		}
+		command(firstMinute, "confirm", "{}");
+		try {
+			this.clock.freezeAt(midnight); // 00:00 on the day, still the day before in UTC
+			drain(firstMinute);
+		}
+		finally {
+			this.clock.reset();
+		}
+
+		assertThat(storedBody(lastMinute)).contains(pickupTime(lastMinute) + " ngày " + DAY.format(DD_MM) + " tại");
+		assertThat(storedBody(firstMinute)).contains("dự kiến " + pickupTime(firstMinute) + " tại");
+	}
+
+	private String storedBody(String orderId) {
+		return this.jdbc.sql("SELECT body_rendered FROM ntf_notification WHERE source_type = 'ORDER'"
+				+ " AND source_id = UUID_TO_BIN(?) AND notification_type = 'ORDER_CONFIRMED'")
+			.param(orderId)
+			.query(String.class)
+			.single();
 	}
 
 	@Test

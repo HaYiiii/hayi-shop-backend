@@ -1,5 +1,8 @@
 package vn.hayi.shop.notification.application;
 
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +16,7 @@ import vn.hayi.shop.notification.application.NotificationWriter.NewNotification;
 import vn.hayi.shop.order.api.OrderStatuses;
 import vn.hayi.shop.platform.realtime.RealtimeHub.Channel;
 import vn.hayi.shop.shared.actor.Persona;
+import vn.hayi.shop.shared.time.BranchTime;
 
 /**
  * What the Customer order notices share (BE #226, #227): the Order's current status (to suppress a stale notice,
@@ -28,21 +32,37 @@ class OrderNotices {
 
 	private final BranchDirectory branches;
 
+	private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
+
+	private static final DateTimeFormatter DD_MM = DateTimeFormatter.ofPattern("dd/MM");
+
 	private final OrderStatuses orders;
 
+	private final Clock clock;
+
 	OrderNotices(NotificationWriter writer, CustomerProfiles customers, BranchDirectory branches,
-			OrderStatuses orders) {
+			OrderStatuses orders, Clock clock) {
 		this.writer = writer;
 		this.customers = customers;
 		this.branches = branches;
 		this.orders = orders;
+		this.clock = clock;
 	}
 
-	/** The pickup slot's start as {@code HH:mm} in the Branch's time; "sớm nhất có thể" without a slot. */
+	/**
+	 * The pickup slot's start as {@code HH:mm} in the Branch's time, plus {@code ngày dd/MM} when the Order is for
+	 * another day than today in {@code Asia/Ho_Chi_Minh} (Decision BQ2); "sớm nhất có thể" without a slot.
+	 */
 	String pickupTime(UUID orderId) {
-		return this.orders.pickupTimeOf(orderId)
-			.map(time -> time.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")))
-			.orElse("sớm nhất có thể");
+		String time = this.orders.pickupTimeOf(orderId).map(slot -> slot.format(HH_MM)).orElse(null);
+		if (time == null) {
+			return "sớm nhất có thể";
+		}
+		LocalDate today = LocalDate.ofInstant(this.clock.instant(), BranchTime.DEFAULT_ZONE);
+		return this.orders.requestedDateOf(orderId)
+			.filter(day -> !day.equals(today))
+			.map(day -> time + " ngày " + day.format(DD_MM))
+			.orElse(time);
 	}
 
 	/** Whether the Order is now in one of {@code statuses}; an unknown Order is in none. */

@@ -1,5 +1,6 @@
 package vn.hayi.shop.order.application;
 
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.Optional;
 import java.util.UUID;
@@ -30,6 +31,12 @@ class OrderStatusQuery implements OrderStatuses {
 	@Transactional(readOnly = true)
 	public Optional<LocalTime> pickupTimeOf(UUID orderId) {
 		return this.orders.findById(orderId).map(Order::getSlotStart);
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public Optional<LocalDate> requestedDateOf(UUID orderId) {
+		return this.orders.findById(orderId).map(Order::getRequestedDate);
 	}
 
 	@Override
