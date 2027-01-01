@@ -363,9 +363,9 @@ class BackofficePromotionController implements PromotionsApi {
 	@Override
 	@RequiresPermission(Permission.PROMOTION_VIEW)
 	public ResponseEntity<CouponCodePageDto> listCouponCodes(UUID promotionId, CouponCodeStatusDto status,
-			Integer page, Integer size) {
+			String q, Integer page, Integer size) {
 		CouponCodeService.CouponCodePage found = this.coupons.list(promotionId,
-				(status != null) ? status.getValue() : null, page, size);
+				(status != null) ? status.getValue() : null, q, page, size);
 		return ResponseEntity.ok(new CouponCodePageDto(
 				found.items().stream().map(BackofficePromotionController::toDto).toList(), new ProductPagePageDto(
 						found.number(), found.size(), found.totalElements(), found.totalPages())));
