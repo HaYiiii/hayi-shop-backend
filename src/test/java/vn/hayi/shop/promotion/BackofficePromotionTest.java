@@ -409,6 +409,26 @@ class BackofficePromotionTest {
 	}
 
 	@Test
+	void theEtagOfCreateAndEditIsTheStoredVersionAlsoWithBranches() throws Exception {
+		String branch = branch();
+		MockHttpServletResponse created = create(withExtra(promotion(code(), "PERCENTAGE", 1000, null, null),
+				"\"eligibility\": {\"branchIds\": [\"%s\"]}".formatted(branch)));
+		String id = id(created);
+		assertThat(created.getHeader("ETag")).isEqualTo("\"v0\"");
+		assertThat(fetch(id).getHeader("ETag")).isEqualTo("\"v0\"");
+
+		MockHttpServletResponse edited = edit(id, "\"v0\"",
+				"{\"eligibility\": {\"branchIds\": [\"%s\", \"%s\"]}}".formatted(branch, branch()));
+		assertThat(edited.getStatus()).as(edited.getContentAsString()).isEqualTo(200);
+		assertThat(edited.getHeader("ETag")).isEqualTo("\"v1\"");
+		assertThat(fetch(id).getHeader("ETag")).isEqualTo("\"v1\"");
+
+		assertProblem(action(id, "schedule", "\"v0\""), 412, "VERSION_CONFLICT");
+		assertStatus(action(id, "schedule", edited.getHeader("ETag")), "ACTIVE", "\"v2\"");
+		assertThat(fetch(id).getHeader("ETag")).isEqualTo("\"v2\"");
+	}
+
+	@Test
 	void theListFiltersByStatusActivationBranchAndActiveAt() throws Exception {
 		String branch = branch();
 		Instant now = this.clock.instant().truncatedTo(ChronoUnit.SECONDS);
