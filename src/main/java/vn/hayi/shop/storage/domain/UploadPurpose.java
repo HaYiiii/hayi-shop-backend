@@ -13,7 +13,9 @@ public enum UploadPurpose {
 	/** A Customer's transfer screenshot or receipt: never public (Storage §18.7). */
 	PAYMENT_EVIDENCE("payment-evidence", Visibility.PRIVATE, List.of(FileType.values())),
 	/** Staff proof that a Refund was paid back (Decision BK7, BE #186): never public either. */
-	REFUND_EVIDENCE("refund-evidence", Visibility.PRIVATE, List.of(FileType.values()));
+	REFUND_EVIDENCE("refund-evidence", Visibility.PRIVATE, List.of(FileType.values())),
+	/** The photo of a bill in the expense ledger (Decision BO, BE #242): never public. */
+	EXPENSE_RECEIPT("expense-receipt", Visibility.PRIVATE, List.of(FileType.values()));
 
 	/** 5 MB (API 06 §1), for every purpose taken by upload. */
 	public static final long MAX_UPLOAD_BYTES = 5L * 1024 * 1024;

@@ -82,7 +82,7 @@ public class ExpenseEntry {
 	 * @throws DomainException {@code EXPENSE_AMOUNT_INVALID}
 	 */
 	public static ExpenseEntry manual(LocalDate paidOn, ExpenseCategory category, long amount, UUID branchId,
-			String vendorName, String note, UUID createdByUserId, Instant now) {
+			String vendorName, String note, UUID receiptObjectId, UUID createdByUserId, Instant now) {
 		requirePositive(amount);
 		ExpenseEntry entry = new ExpenseEntry();
 		entry.id = UuidV7.generate();
@@ -92,6 +92,7 @@ public class ExpenseEntry {
 		entry.branchId = branchId;
 		entry.vendorName = blankToNull(vendorName);
 		entry.note = blankToNull(note);
+		entry.receiptObjectId = receiptObjectId;
 		entry.source = ExpenseSource.MANUAL;
 		entry.status = ExpenseStatus.ACTIVE;
 		entry.createdByUserId = createdByUserId;
@@ -102,7 +103,7 @@ public class ExpenseEntry {
 
 	/** The fields of an edit; what is kept is left as it is. */
 	public record Changes(Change<LocalDate> paidOn, Change<ExpenseCategory> category, Change<Long> amount,
-			Change<UUID> branchId, Change<String> vendorName, Change<String> note) {
+			Change<UUID> branchId, Change<String> vendorName, Change<String> note, Change<UUID> receiptObjectId) {
 	}
 
 	/** The fields an edit actually changed, by their API name — what Audit records. */
@@ -148,6 +149,8 @@ public class ExpenseEntry {
 		this.vendorName = diff.track("vendorName", this.vendorName,
 				blankToNull(changes.vendorName().applyTo(this.vendorName)));
 		this.note = diff.track("note", this.note, blankToNull(changes.note().applyTo(this.note)));
+		this.receiptObjectId = diff.track("receiptObjectId", this.receiptObjectId,
+				changes.receiptObjectId().applyTo(this.receiptObjectId));
 		if (!diff.isEmpty()) {
 			this.updatedAt = now;
 		}

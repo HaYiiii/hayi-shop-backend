@@ -43,15 +43,11 @@ class BackofficeUploadController implements UploadsApi {
 	}
 
 	@Override
-	@RequiresPermission(value = { Permission.CATALOG_MANAGE, Permission.REFUND_PROCESS }, anyOf = true)
+	@RequiresPermission(
+			value = { Permission.CATALOG_MANAGE, Permission.REFUND_PROCESS, Permission.EXPENSE_MANAGE }, anyOf = true)
 	public ResponseEntity<UploadIntentDto> createUpload(UploadIntentRequestDto body, String xCsrfToken) {
 		UUID userId = AuthenticatedSession.require().userId();
-		// API 06 §1.1 (BE #186): the purpose says which permission, at any Branch.
-		Permission needed = (body.getPurpose() == UploadPurposeDto.REFUND_EVIDENCE) ? Permission.REFUND_PROCESS
-				: Permission.CATALOG_MANAGE;
-		if (this.permissions.evaluate(userId, needed, Optional.empty()) != AccessDecision.GRANTED) {
-			throw new DomainException(CommonErrorCode.PERMISSION_DENIED, "Missing permission " + needed);
-		}
+		require(userId, body.getPurpose().getValue());
 		UploadService.UploadIntent intent = this.uploads.createIntent(body.getPurpose().getValue(), body.getFileName(),
 				body.getContentType().getValue(), body.getSizeBytes(), body.getChecksumSha256(), userId);
 		return ResponseEntity.created(URI.create("/api/backoffice/v1/uploads/" + intent.storedObjectId()))
@@ -61,15 +57,38 @@ class BackofficeUploadController implements UploadsApi {
 					new UploadIntentConstraintsDto(intent.maxSizeBytes(), intent.allowedMimeTypes())));
 	}
 
-	/** Only the uploader finalizes (Decision AF2), so holding either upload permission is enough here. */
+	/**
+	 * Only the uploader finalizes (Decision AF2), so holding any upload permission is enough here, except for an
+	 * expense receipt, which needs its store-wide permission again (Decision BP2).
+	 */
 	@Override
-	@RequiresPermission(value = { Permission.CATALOG_MANAGE, Permission.REFUND_PROCESS }, anyOf = true)
+	@RequiresPermission(
+			value = { Permission.CATALOG_MANAGE, Permission.REFUND_PROCESS, Permission.EXPENSE_MANAGE }, anyOf = true)
 	public ResponseEntity<UploadFinalizedDto> finalizeUpload(UUID storedObjectId, String xCsrfToken) {
-		UploadService.FinalizedUpload done = this.uploads.finalizeUpload(storedObjectId,
-				AuthenticatedSession.require().userId());
+		UUID userId = AuthenticatedSession.require().userId();
+		this.uploads.purposeOf(storedObjectId)
+			.filter(UploadPurposeDto.EXPENSE_RECEIPT.getValue()::equals)
+			.ifPresent(purpose -> require(userId, purpose));
+		UploadService.FinalizedUpload done = this.uploads.finalizeUpload(storedObjectId, userId);
 		return ResponseEntity.ok(new UploadFinalizedDto(done.storedObjectId(),
 				UploadFinalizedDto.StatusEnum.fromValue(done.status()), done.detectedMimeType(), done.sizeBytes(),
 				done.width(), done.height(), done.publicUrl()));
+	}
+
+	/**
+	 * The permission follows the purpose (API 06 §1): at any Branch for images and refund evidence (BE #186), from a
+	 * STORE role only for an expense receipt (Decision BP2).
+	 */
+	private void require(UUID userId, String purpose) {
+		boolean receipt = UploadPurposeDto.EXPENSE_RECEIPT.getValue().equals(purpose);
+		Permission needed = receipt ? Permission.EXPENSE_MANAGE
+				: UploadPurposeDto.REFUND_EVIDENCE.getValue().equals(purpose) ? Permission.REFUND_PROCESS
+						: Permission.CATALOG_MANAGE;
+		boolean granted = receipt ? this.permissions.scopeOf(userId, needed).everyBranch()
+				: this.permissions.evaluate(userId, needed, Optional.empty()) == AccessDecision.GRANTED;
+		if (!granted) {
+			throw new DomainException(CommonErrorCode.PERMISSION_DENIED, "Missing permission " + needed);
+		}
 	}
 
 }
