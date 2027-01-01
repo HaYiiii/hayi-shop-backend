@@ -120,6 +120,13 @@ public class Payment {
 	 * @return whether it was cancelled now (not before)
 	 */
 	public boolean cancelForOrder(Instant now) {
+		if (this.settlementStatus == SettlementStatus.REFUNDED && this.cancelledAt == null) {
+			// Decision BR5: everything was given back before the cancel; the status and the Refunds stay, but the
+			// Payment now belongs to a cancelled Order, so a transfer still reported can be settled.
+			this.cancelledAt = now;
+			this.updatedAt = now;
+			return false;
+		}
 		if (this.settlementStatus == SettlementStatus.CANCELLED || this.settlementStatus == SettlementStatus.REFUNDED) {
 			return false;
 		}

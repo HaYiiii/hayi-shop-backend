@@ -175,6 +175,65 @@ class CancelledTransferPendingTest extends CustomerOrderTestSupport {
 	}
 
 	@Test
+	void aPaymentRefundedWhileTheOrderWasOpenKeepsTheTransferSettleableOnceTheOrderIsCancelled() throws Exception {
+		collect(10_000);
+		MockHttpServletResponse requested = perform(this.manager, post(staffPayment() + "/refunds")
+			.header("Idempotency-Key", UUID.randomUUID().toString())
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"amount\": 10000, \"method\": \"CASH\", \"reasonCode\": \"STORE_ISSUE\"}"));
+		assertThat(requested.getStatus()).as(requested.getContentAsString()).isEqualTo(201);
+		completeRefund(JsonPath.read(requested.getContentAsString(), "$.refundId"));
+		assertThat(settlement()).isEqualTo("REFUNDED");
+		assertThat(queueLabels()).as("the Order is still open (BK10)").isNull();
+
+		customerCancel();
+
+		assertThat(settlement()).as("nothing more to give back").isEqualTo("REFUNDED");
+		assertThat(refunds()).hasSize(1);
+		assertThat(queueLabels()).as("Decision BR5").containsExactly("CANCELLED_TRANSFER_PENDING");
+		MockHttpServletResponse verified = verify(this.reported, 20_000);
+		assertThat(verified.getStatus()).as(verified.getContentAsString()).isEqualTo(200);
+		assertThat(settlement()).isEqualTo("CANCELLED");
+		assertThat(refunds()).extracting(refund -> refund.get("status") + " " + refund.get("amount"))
+			.containsExactly("COMPLETED 10000", "REQUESTED 20000");
+	}
+
+	@Test
+	void aLateRejectNeverMakesTheCancelledOrderConfirmable() throws Exception {
+		this.jdbc.sql("UPDATE pay_payment SET prepayment_requirement = 'NOT_REQUIRED', required_prepayment_amount = 0"
+				+ " WHERE id = UUID_TO_BIN(?)")
+			.param(this.paymentId)
+			.update();
+		collect(10_000);
+		customerCancel();
+		completeRefund(refunds().getFirst().get("id").toString());
+		assertThat(settlement()).isEqualTo("REFUNDED");
+
+		MockHttpServletResponse rejected = perform(this.manager,
+				post(staffPayment() + "/transactions/" + this.reported + "/reject")
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("{\"reason\": \"Không thấy tiền về\"}"));
+
+		assertThat(rejected.getStatus()).as(rejected.getContentAsString()).isEqualTo(200);
+		assertThat(JsonPath.<Boolean>read(rejected.getContentAsString(), "$.orderEligibleForConfirmation")).isFalse();
+	}
+
+	private void collect(long amount) throws Exception {
+		MockHttpServletResponse collected = perform(this.manager, post(staffPayment() + "/collect")
+			.header("Idempotency-Key", UUID.randomUUID().toString())
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"method\": \"PAY_AT_STORE\", \"amount\": %d, \"providerReference\": null}".formatted(amount)));
+		assertThat(collected.getStatus()).as(collected.getContentAsString()).isEqualTo(200);
+	}
+
+	private void customerCancel() throws Exception {
+		MockHttpServletResponse cancelled = perform(this.customer,
+				post("/api/customer/v1/orders/" + this.orderId + "/cancel").contentType(MediaType.APPLICATION_JSON)
+					.content("{\"reasonCode\": \"CHANGED_MIND\"}"));
+		assertThat(cancelled.getStatus()).as(cancelled.getContentAsString()).isEqualTo(200);
+	}
+
+	@Test
 	void aRefundedPaymentOfAnOpenOrderSettlesNoReportedTransfer() throws Exception {
 		this.jdbc.sql("UPDATE pay_payment SET settlement_status = 'REFUNDED' WHERE id = UUID_TO_BIN(?)")
 			.param(this.paymentId)
