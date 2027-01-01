@@ -108,7 +108,7 @@ class PaymentSettlementService implements PaymentSettlements {
 						"providerReference", reference));
 		if (late) {
 			// Decision BR3: the Order is cancelled, so the money goes back as in G6 (system Refund REQUESTED).
-			this.refunds.requestForCancelledOrder(payment, now);
+			this.refunds.requestForLateTransfer(payment, input.receivedAmount(), now);
 		}
 	}
 

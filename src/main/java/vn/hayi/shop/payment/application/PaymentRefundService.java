@@ -325,8 +325,20 @@ class PaymentRefundService implements PaymentRefunds {
 	 * otherwise {@code CASH}.
 	 */
 	void requestForCancelledOrder(Payment payment, Instant now) {
+		requestForCancelledOrder(payment, Long.MAX_VALUE, now);
+	}
+
+	/**
+	 * Decision BR3: a transfer of the cancelled Order verified late gives back the amount just received (API 05 §3.2),
+	 * never more: what Staff kept of the earlier money (BK8) stays kept. Nothing refundable left → none.
+	 */
+	void requestForLateTransfer(Payment payment, long received, Instant now) {
+		requestForCancelledOrder(payment, received, now);
+	}
+
+	private void requestForCancelledOrder(Payment payment, long atMost, Instant now) {
 		long open = this.refunds.sumAmount(payment.getId(), OPEN);
-		long amount = payment.refundableAmount(open);
+		long amount = Math.min(atMost, payment.refundableAmount(open));
 		if (amount <= 0) {
 			return;
 		}

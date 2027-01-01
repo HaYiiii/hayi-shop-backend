@@ -2,6 +2,7 @@ package vn.hayi.shop.order;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import java.time.Duration;
@@ -30,6 +31,8 @@ class CancelledTransferPendingTest extends CustomerOrderTestSupport {
 
 	Session manager;
 
+	Session managerSteppedUp;
+
 	String orderId;
 
 	String paymentId;
@@ -41,6 +44,7 @@ class CancelledTransferPendingTest extends CustomerOrderTestSupport {
 		UUID managerId = this.fixtures.branchStaff();
 		this.fixtures.assignToBranch(managerId, this.branch, "MANAGER");
 		this.manager = this.fixtures.openSession(managerId);
+		this.managerSteppedUp = this.fixtures.openSteppedUpSession(managerId);
 		this.orderId = placeOrder(this.customer, this.branch, 1);
 		this.jdbc.sql("UPDATE pay_payment SET payment_method = 'MANUAL_QR_TRANSFER',"
 				+ " prepayment_requirement = 'PARTIAL_PREPAYMENT_REQUIRED', required_prepayment_amount = 20000,"
@@ -80,6 +84,32 @@ class CancelledTransferPendingTest extends CustomerOrderTestSupport {
 
 		assertProblem(verify(this.reported, 20_000), 409, "PAYMENT_TRANSACTION_INVALID_STATE");
 		assertThat(refunds()).as("a second verify makes no second Refund").hasSize(1);
+	}
+
+	@Test
+	void aLateVerifyRefundsOnlyWhatJustCameInAndNeverMakesTheOrderConfirmable() throws Exception {
+		MockHttpServletResponse collected = perform(this.manager, post(staffPayment() + "/collect")
+			.header("Idempotency-Key", UUID.randomUUID().toString())
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"method\": \"PAY_AT_STORE\", \"amount\": 10000, \"providerReference\": null}"));
+		assertThat(collected.getStatus()).as(collected.getContentAsString()).isEqualTo(200);
+		assertThat(perform(this.customer, post("/api/customer/v1/orders/" + this.orderId + "/cancel")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"reasonCode\": \"CHANGED_MIND\"}")).getStatus()).isEqualTo(200);
+		String first = staffPayment() + "/refunds/" + refunds().getFirst().get("id");
+		MockHttpServletResponse kept = perform(this.managerSteppedUp, patch(first)
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"amount\": 7000, \"adjustReason\": \"Giữ phí đã làm món\"}"));
+		assertThat(kept.getStatus()).as(kept.getContentAsString()).isEqualTo(200);
+
+		MockHttpServletResponse verified = verify(this.reported, 20_000);
+
+		assertThat(verified.getStatus()).as(verified.getContentAsString()).isEqualTo(200);
+		assertThat(JsonPath.<Boolean>read(verified.getContentAsString(), "$.orderEligibleForConfirmation"))
+			.as("a cancelled Order is never confirmed").isFalse();
+		assertThat(refunds()).extracting(refund -> refund.get("amount"))
+			.as("the 3,000 Staff kept stays kept (BK8): the new Refund is what just came in")
+			.containsExactly(7_000L, 20_000L);
 	}
 
 	@Test
@@ -172,8 +202,9 @@ class CancelledTransferPendingTest extends CustomerOrderTestSupport {
 	}
 
 	private List<Map<String, Object>> refunds() {
-		return this.jdbc.sql("SELECT status, amount, reason_code, method, BIN_TO_UUID(requested_by_user_id)"
-				+ " AS requested_by FROM pay_refund WHERE payment_id = UUID_TO_BIN(?)")
+		return this.jdbc.sql("SELECT BIN_TO_UUID(id) AS id, status, amount, reason_code, method,"
+				+ " BIN_TO_UUID(requested_by_user_id) AS requested_by FROM pay_refund WHERE payment_id = UUID_TO_BIN(?)"
+				+ " ORDER BY created_at, id")
 			.param(this.paymentId)
 			.query()
 			.listOfRows();
