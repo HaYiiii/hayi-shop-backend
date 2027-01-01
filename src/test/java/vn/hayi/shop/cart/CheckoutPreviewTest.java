@@ -7,13 +7,16 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZonedDateTime;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -57,6 +60,21 @@ import vn.hayi.shop.fulfillment.api.SlotQuery;
 import vn.hayi.shop.fulfillment.api.SlotStatus;
 import vn.hayi.shop.payment.PaymentConfigFixtures;
 import vn.hayi.shop.platform.persistence.UuidBinary;
+import vn.hayi.shop.promotion.domain.CouponCode;
+import vn.hayi.shop.promotion.domain.CouponCodeRepository;
+import vn.hayi.shop.promotion.domain.Promotion;
+import vn.hayi.shop.promotion.domain.PromotionConfig;
+import vn.hayi.shop.promotion.domain.PromotionConfig.ActivationType;
+import vn.hayi.shop.promotion.domain.PromotionConfig.Benefit;
+import vn.hayi.shop.promotion.domain.PromotionConfig.BenefitType;
+import vn.hayi.shop.promotion.domain.PromotionConfig.Eligibility;
+import vn.hayi.shop.promotion.domain.PromotionConfig.Limits;
+import vn.hayi.shop.promotion.domain.PromotionConfig.Scope;
+import vn.hayi.shop.promotion.domain.PromotionConfig.ScopeType;
+import vn.hayi.shop.promotion.domain.PromotionConfig.Stacking;
+import vn.hayi.shop.promotion.domain.PromotionConfig.StackingGroup;
+import vn.hayi.shop.promotion.domain.PromotionConfig.StackingMode;
+import vn.hayi.shop.promotion.domain.PromotionRepository;
 import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.RuleViolationsException;
 import vn.hayi.shop.shared.id.UuidV7;
@@ -67,7 +85,8 @@ import vn.hayi.shop.shared.time.BranchTime;
  * Catalog resolver and the slot calendar are fakes behind their {@code api} ports; their own behaviour is tested in
  * their modules.
  */
-@SpringBootTest
+// Promotions in checkout are on here; they stay off elsewhere until Create Order takes them (BE #262).
+@SpringBootTest(properties = "hayi.promotion.checkout-enabled=true")
 @AutoConfigureMockMvc
 @Import({ TestcontainersConfiguration.class, CheckoutPreviewTest.FakeSlotsConfiguration.class })
 class CheckoutPreviewTest {
@@ -84,6 +103,12 @@ class CheckoutPreviewTest {
 
 	@Autowired
 	PasswordEncoder passwordEncoder;
+
+	@Autowired
+	PromotionRepository promotions;
+
+	@Autowired
+	CouponCodeRepository couponCodes;
 
 	@MockitoBean
 	CatalogSelectionResolver resolver;
@@ -375,7 +400,8 @@ class CheckoutPreviewTest {
 			.getContentAsString();
 		assertThat(JsonPath.<String>read(qr, "$.pricingResult")).isEqualTo("BLOCKED");
 		assertThat(JsonPath.<List<String>>read(qr, "$.issues[*].code")).containsExactly("PAYMENT_METHOD_NOT_AVAILABLE");
-		assertThat(preview(scheduled("09:30").replace("}}", "}, \"couponCode\": \"HAYI10\"}")).getStatus())
+		// A coupon that cannot be a code (Decision BT3).
+		assertThat(preview(scheduled("09:30").replace("}}", "}, \"couponCode\": \"HA YI\"}")).getStatus())
 			.isEqualTo(400);
 		assertThat(preview(scheduled("09:30").replace("}}", "}, \"recipient\": {\"name\": \"Minh\", \"phone\": \"123\"}}"))
 			.getStatus()).isEqualTo(400);
@@ -389,6 +415,151 @@ class CheckoutPreviewTest {
 		MockHttpServletResponse noCsrf = this.mvc
 			.perform(post(previewPath()).contentType(MediaType.APPLICATION_JSON)
 				.content(scheduled("09:30"))
+				.cookie(new Cookie("hy_c_at", this.access), new Cookie("hy_c_csrf", this.csrf)))
+			.andReturn()
+			.getResponse();
+		assertThat(noCsrf.getStatus()).isEqualTo(403);
+	}
+
+	// --- promotions (S11, Decision BT) -----------------------------------------------------------------------------
+
+	@Test
+	void anAutomaticOrderPromotionAtTheBranchIsTakenOffAndSplitOverTheLinesWithoutConsumingIt() throws Exception {
+		add(2);
+		UUID tea = UuidV7.generate();
+		this.prices.put(tea, 30000L);
+		this.variants.put(tea, UuidV7.generate());
+		add(tea, 1);
+		UUID promotion = running(config(ActivationType.AUTOMATIC, percent(1000), StackingMode.STACKABLE, 0,
+				Eligibility.NONE, Limits.NONE));
+
+		String body = preview(scheduled("09:30")).getContentAsString();
+
+		assertThat(JsonPath.<String>read(body, "$.pricingResult")).isEqualTo("VALID");
+		assertThat(JsonPath.<String>read(body, "$.appliedPromotions[0].promotionId")).isEqualTo(promotion.toString());
+		assertThat(JsonPath.<Integer>read(body, "$.appliedPromotions[0].amount")).isEqualTo(13000);
+		assertThat(JsonPath.<Boolean>read(body, "$.appliedPromotions[0].viaCoupon")).isFalse();
+		assertThat(body).contains("\"coupon\":null");
+		assertThat(JsonPath.<Integer>read(body, "$.totals.grossProductSubtotal")).isEqualTo(130000);
+		assertThat(JsonPath.<Integer>read(body, "$.totals.orderDiscountTotal")).isEqualTo(13000);
+		assertThat(JsonPath.<Integer>read(body, "$.totals.grandTotal")).isEqualTo(117000);
+		assertThat(JsonPath.<List<Integer>>read(body, "$.lines[*].orderDiscountAllocated"))
+			.containsExactlyInAnyOrder(10000, 3000);
+		assertThat(JsonPath.<List<Integer>>read(body, "$.lines[*].netLineTotal")).containsExactlyInAnyOrder(90000,
+				27000);
+		assertThat(usages(promotion)).isZero();
+	}
+
+	@Test
+	void aPromotionOfAnotherBranchOrAPausedOneIsNotTaken() throws Exception {
+		add(1);
+		running(config(ActivationType.AUTOMATIC, fixed(5000), StackingMode.STACKABLE, 0,
+				new Eligibility(List.of(UuidV7.generate()), null, null, null, null, null, false), Limits.NONE));
+		UUID paused = running(config(ActivationType.AUTOMATIC, fixed(5000), StackingMode.STACKABLE, 0,
+				Eligibility.NONE, Limits.NONE));
+		Promotion pausing = this.promotions.findById(paused).orElseThrow();
+		pausing.pause(Instant.now());
+		this.promotions.save(pausing);
+
+		String body = preview(scheduled("09:30")).getContentAsString();
+
+		assertThat(JsonPath.<List<?>>read(body, "$.appliedPromotions")).isEmpty();
+		assertThat(JsonPath.<Integer>read(body, "$.totals.grandTotal")).isEqualTo(50000);
+	}
+
+	@Test
+	void theCartHoldsItsCouponAndThePreviewAppliesItUnlessTheRequestNamesAnother() throws Exception {
+		add(2);
+		UUID promotion = running(config(ActivationType.COUPON, fixed(20000), StackingMode.EXCLUSIVE, 0,
+				Eligibility.NONE, Limits.NONE));
+		String code = coupon(promotion);
+
+		MockHttpServletResponse attached = attach(code.toLowerCase(Locale.ROOT));
+
+		assertThat(attached.getStatus()).as(attached.getContentAsString()).isEqualTo(200);
+		assertThat(JsonPath.<String>read(attached.getContentAsString(), "$.couponCode")).isEqualTo(code);
+		assertThat(JsonPath.<Integer>read(attached.getContentAsString(), "$.version")).isEqualTo(2);
+		String fromCart = preview(scheduled("09:30")).getContentAsString();
+		assertThat(JsonPath.<String>read(fromCart, "$.coupon.code")).isEqualTo(code);
+		assertThat(JsonPath.<String>read(fromCart, "$.coupon.status")).isEqualTo("APPLIED");
+		assertThat(JsonPath.<Boolean>read(fromCart, "$.appliedPromotions[0].viaCoupon")).isTrue();
+		assertThat(JsonPath.<Integer>read(fromCart, "$.totals.grandTotal")).isEqualTo(80000);
+		assertThat(JsonPath.<List<?>>read(fromCart, "$.issues")).isEmpty();
+
+		String other = preview(withCoupon("NOPE" + code, false)).getContentAsString();
+		assertThat(JsonPath.<String>read(other, "$.pricingResult")).isEqualTo("VALID");
+		assertThat(JsonPath.<String>read(other, "$.coupon.status")).isEqualTo("NOT_APPLIED");
+		assertThat(JsonPath.<String>read(other, "$.coupon.reason")).isEqualTo("COUPON_INVALID");
+		assertThat(JsonPath.<List<String>>read(other, "$.issues[*].code")).containsExactly("COUPON_INVALID");
+		assertThat(JsonPath.<List<String>>read(other, "$.issues[*].severity")).containsExactly("INFO");
+		assertThat(JsonPath.<Integer>read(other, "$.totals.grandTotal")).isEqualTo(100000);
+		assertThat(JsonPath.<String>read(other, "$.fingerprint"))
+			.isNotEqualTo(JsonPath.<String>read(fromCart, "$.fingerprint"));
+
+		MockHttpServletResponse removed = perform(delete(couponPath()));
+		assertThat(removed.getStatus()).isEqualTo(200);
+		assertThat(removed.getContentAsString()).contains("\"couponCode\":null");
+		assertThat(JsonPath.<List<?>>read(preview(scheduled("09:30")).getContentAsString(), "$.appliedPromotions"))
+			.isEmpty();
+		assertThat(usages(promotion)).isZero();
+	}
+
+	@Test
+	void aCouponLostSinceThePreviousPreviewNeedsAcknowledging() throws Exception {
+		add(2);
+		UUID promotion = running(config(ActivationType.COUPON, fixed(20000), StackingMode.EXCLUSIVE, 0,
+				new Eligibility(null, null, null, null, null, 150000L, false), Limits.NONE));
+		String code = coupon(promotion);
+
+		String unmet = preview(withCoupon(code, false)).getContentAsString();
+		assertThat(JsonPath.<String>read(unmet, "$.coupon.reason")).isEqualTo("COUPON_NOT_ELIGIBLE");
+		assertThat(JsonPath.<List<String>>read(unmet, "$.issues[*].severity")).containsExactly("INFO");
+		assertThat(JsonPath.<String>read(unmet, "$.pricingResult")).isEqualTo("VALID");
+
+		String lost = preview(withCoupon(code, true)).getContentAsString();
+		assertThat(JsonPath.<String>read(lost, "$.pricingResult")).isEqualTo("REQUIRES_ACKNOWLEDGMENT");
+		assertThat(JsonPath.<List<String>>read(lost, "$.issues[*].code")).containsExactly("COUPON_NOT_ELIGIBLE");
+		assertThat(JsonPath.<List<String>>read(lost, "$.issues[*].severity")).containsExactly("ACK_REQUIRED");
+	}
+
+	@Test
+	void aCouponOverItsLimitOrBeatenByAnExclusivePromotionDoesNotApply() throws Exception {
+		add(2);
+		UUID limited = running(config(ActivationType.COUPON, fixed(20000), StackingMode.STACKABLE, 0,
+				Eligibility.NONE, new Limits(1, null, null, null)));
+		String limitedCode = coupon(limited);
+		consumed(limited);
+
+		String exhausted = preview(withCoupon(limitedCode, false)).getContentAsString();
+		assertThat(JsonPath.<String>read(exhausted, "$.coupon.reason")).isEqualTo("COUPON_USAGE_EXHAUSTED");
+
+		UUID coupon = running(config(ActivationType.COUPON, fixed(20000), StackingMode.STACKABLE, 0,
+				Eligibility.NONE, Limits.NONE));
+		String code = coupon(coupon);
+		running(config(ActivationType.AUTOMATIC, fixed(5000), StackingMode.EXCLUSIVE, 9,
+				new Eligibility(List.of(this.branch), null, null, null, null, null, false), Limits.NONE));
+
+		String beaten = preview(withCoupon(code, false)).getContentAsString();
+		assertThat(JsonPath.<String>read(beaten, "$.coupon.reason")).isEqualTo("COUPON_NOT_ELIGIBLE");
+		assertThat(JsonPath.<Boolean>read(beaten, "$.appliedPromotions[0].viaCoupon")).isFalse();
+		assertThat(JsonPath.<Integer>read(beaten, "$.totals.grandTotal")).isEqualTo(95000);
+	}
+
+	@Test
+	void aCartCouponMustLookLikeACode() throws Exception {
+		assertThat(attach("ab").getStatus()).isEqualTo(400);
+		assertThat(attach("HA YI").getStatus()).isEqualTo(400);
+		// No Cart yet: removing creates none.
+		MockHttpServletResponse removed = perform(delete(couponPath()));
+		assertThat(removed.getStatus()).isEqualTo(200);
+		assertThat(removed.getContentAsString()).contains("\"cartId\":null");
+		// Attaching creates the Cart; an unknown code is held all the same (BT3).
+		MockHttpServletResponse attached = attach("CHUA-CO_MA");
+		assertThat(attached.getStatus()).as(attached.getContentAsString()).isEqualTo(200);
+		assertThat(JsonPath.<String>read(attached.getContentAsString(), "$.couponCode")).isEqualTo("CHUA-CO_MA");
+		MockHttpServletResponse noCsrf = this.mvc
+			.perform(put(couponPath()).contentType(MediaType.APPLICATION_JSON)
+				.content("{\"couponCode\": \"HAYI10\"}")
 				.cookie(new Cookie("hy_c_at", this.access), new Cookie("hy_c_csrf", this.csrf)))
 			.andReturn()
 			.getResponse();
@@ -449,11 +620,86 @@ class CheckoutPreviewTest {
 	}
 
 	private void add(int quantity) throws Exception {
+		add(this.latte, quantity);
+	}
+
+	private void add(UUID product, int quantity) throws Exception {
 		MockHttpServletResponse added = perform(post("/api/customer/v1/branches/" + this.branch + "/cart/items")
 			.contentType(MediaType.APPLICATION_JSON)
-			.content("{\"productId\": \"%s\", \"variantId\": \"%s\", \"quantity\": %d}".formatted(this.latte,
-					this.variants.get(this.latte), quantity)));
+			.content("{\"productId\": \"%s\", \"variantId\": \"%s\", \"quantity\": %d}".formatted(product,
+					this.variants.get(product), quantity)));
 		assertThat(added.getStatus()).as(added.getContentAsString()).isEqualTo(200);
+	}
+
+	private String couponPath() {
+		return "/api/customer/v1/branches/" + this.branch + "/cart/coupon";
+	}
+
+	private MockHttpServletResponse attach(String code) throws Exception {
+		return perform(put(couponPath()).contentType(MediaType.APPLICATION_JSON)
+			.content("{\"couponCode\": \"%s\"}".formatted(code)));
+	}
+
+	private static String withCoupon(String code, boolean appliedBefore) {
+		return scheduled("09:30").replace("}}",
+				"}, \"couponCode\": \"%s\", \"couponAppliedBefore\": %s}".formatted(code, appliedBefore));
+	}
+
+	/**
+	 * A Promotion scheduled now; an AUTOMATIC one only at this test's Branch unless {@code eligibility} names
+	 * Branches, so it cannot price other tests' checkouts.
+	 */
+	private UUID running(PromotionConfig config) {
+		Instant now = Instant.now();
+		Promotion promotion = Promotion.draft(config, now);
+		promotion.schedule(now);
+		return this.promotions.save(promotion).getId();
+	}
+
+	private PromotionConfig config(ActivationType activation, Benefit benefit, StackingMode mode, int priority,
+			Eligibility eligibility, Limits limits) {
+		Eligibility scoped = eligibility.branchIds().isEmpty()
+				? new Eligibility(List.of(this.branch), eligibility.fulfillmentTypes(), eligibility.orderTypes(),
+						eligibility.weekdays(), eligibility.timeWindows(), eligibility.minEligibleSubtotal(),
+						eligibility.firstOrderOnly())
+				: eligibility;
+		return new PromotionConfig("T" + UuidV7.generate().toString().replace("-", "").substring(20).toUpperCase(),
+				"Giảm test", null, activation, priority, null, null, benefit, new Scope(ScopeType.ORDER, null),
+				new Stacking(mode, StackingGroup.ORDER_DISCOUNT, null), scoped, limits, null, null);
+	}
+
+	private static Benefit percent(long basisPoints) {
+		return new Benefit(BenefitType.PERCENTAGE, basisPoints, null);
+	}
+
+	private static Benefit fixed(long amount) {
+		return new Benefit(BenefitType.FIXED_AMOUNT, amount, null);
+	}
+
+	private String coupon(UUID promotion) {
+		String code = "C" + UuidV7.generate().toString().replace("-", "").substring(18).toUpperCase();
+		this.couponCodes.save(CouponCode.issue(promotion, code, Instant.now()));
+		return code;
+	}
+
+	/** One use of {@code promotion} by another Customer's Order. */
+	private void consumed(UUID promotion) {
+		this.jdbc.sql("""
+				INSERT INTO prm_promotion_usage (id, promotion_id, order_id, customer_id, branch_id, usage_action,
+				  discount_amount, occurred_at)
+				VALUES (?, ?, ?, ?, ?, 'CONSUME', 20000, ?)
+				""")
+			.params(UuidBinary.toBytes(UuidV7.generate()), UuidBinary.toBytes(promotion),
+					UuidBinary.toBytes(UuidV7.generate()), UuidBinary.toBytes(UuidV7.generate()),
+					UuidBinary.toBytes(this.branch), Instant.now())
+			.update();
+	}
+
+	private long usages(UUID promotion) {
+		return this.jdbc.sql("SELECT COUNT(*) FROM prm_promotion_usage WHERE promotion_id = ?")
+			.params(UuidBinary.toBytes(promotion))
+			.query(Long.class)
+			.single();
 	}
 
 	private MockHttpServletResponse perform(MockHttpServletRequestBuilder request) throws Exception {

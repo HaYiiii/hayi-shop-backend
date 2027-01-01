@@ -18,6 +18,9 @@ public interface CouponCodeRepository extends JpaRepository<CouponCode, UUID> {
 
 	Optional<CouponCode> findByIdAndPromotionId(UUID id, UUID promotionId);
 
+	/** @param code stored form (upper case) */
+	Optional<CouponCode> findByCode(String code);
+
 	/**
 	 * Oldest first, as created; a {@code null} status or pattern does not restrict. {@code codePattern} is a LIKE
 	 * pattern with {@code \} as escape character.

@@ -8,6 +8,8 @@ import java.util.List;
 import vn.hayi.shop.cart.api.CheckoutPreview;
 import vn.hayi.shop.identity.api.CustomerContacts;
 import vn.hayi.shop.platform.web.InvalidFieldsException;
+import vn.hayi.shop.platform.web.spec.customer.model.CheckoutAppliedPromotionDto;
+import vn.hayi.shop.platform.web.spec.customer.model.CheckoutCouponDto;
 import vn.hayi.shop.platform.web.spec.customer.model.CheckoutIssueCodeDto;
 import vn.hayi.shop.platform.web.spec.customer.model.CheckoutIssueDto;
 import vn.hayi.shop.platform.web.spec.customer.model.CheckoutIssueSeverityDto;
@@ -29,18 +31,14 @@ final class CheckoutDtos {
 	}
 
 	/**
-	 * The checkout input of a request body, checked: no coupon yet (S11, Decision AZ1/BA5), a slot for
-	 * {@code SCHEDULED}, a non-blank recipient name and a Vietnamese phone.
+	 * The checkout input of a request body, checked: a slot for {@code SCHEDULED}, a non-blank recipient name and a
+	 * Vietnamese phone. {@code couponCode} is checked for format by the schema; {@code null} = the Cart's (BT1).
 	 * @throws InvalidFieldsException {@code 400} with one entry per wrong field
 	 */
 	public static CheckoutPreview.Request request(boolean scheduled, LocalDate requestedDate, String slotStart,
-			CheckoutPreviewRequestRecipientDto recipientBody, String couponCode, String paymentMethod,
-			CustomerContacts contacts) {
+			CheckoutPreviewRequestRecipientDto recipientBody, String couponCode, boolean couponAppliedBefore,
+			String paymentMethod, CustomerContacts contacts) {
 		List<InvalidFieldsException.Violation> violations = new ArrayList<>();
-		if (couponCode != null) {
-			// Promotions come in S11: refused rather than ignored.
-			violations.add(new InvalidFieldsException.Violation("couponCode", "NOT_SUPPORTED"));
-		}
 		LocalTime start = null;
 		if (scheduled) {
 			if (requestedDate == null) {
@@ -68,7 +66,8 @@ final class CheckoutDtos {
 		if (!violations.isEmpty()) {
 			throw new InvalidFieldsException(violations);
 		}
-		return new CheckoutPreview.Request(scheduled, requestedDate, start, recipient, paymentMethod);
+		return new CheckoutPreview.Request(scheduled, requestedDate, start, recipient, paymentMethod, couponCode,
+				couponAppliedBefore);
 	}
 
 	public static CheckoutPricingResultDto toDto(CheckoutPreview preview) {
@@ -77,7 +76,17 @@ final class CheckoutDtos {
 		return new CheckoutPricingResultDto(
 				CheckoutPricingResultDto.PricingResultEnum.fromValue(preview.pricingResult().name()),
 				preview.fingerprint(), preview.cartVersion(),
-				preview.lines().stream().map(CheckoutDtos::toDto).toList(), List.of(), null,
+				preview.lines().stream().map(CheckoutDtos::toDto).toList(),
+				preview.appliedPromotions()
+					.stream()
+					.map(one -> new CheckoutAppliedPromotionDto(one.promotionId(), one.name(),
+							CheckoutAppliedPromotionDto.ScopeEnum.fromValue(one.scope()), one.amount(), one.viaCoupon()))
+					.toList(),
+				(preview.coupon() != null) ? new CheckoutCouponDto(preview.coupon().code(),
+						CheckoutCouponDto.StatusEnum.fromValue(preview.coupon().status()),
+						(preview.coupon().reason() != null)
+								? CheckoutCouponDto.ReasonEnum.fromValue(preview.coupon().reason()) : null)
+						: null,
 				new CheckoutTotalsDto(totals.grossProductSubtotal(), totals.productDiscountTotal(),
 						totals.orderDiscountTotal(), totals.deliveryFee(), totals.deliveryDiscountTotal(),
 						totals.grandTotal()),

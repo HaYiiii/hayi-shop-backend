@@ -11,10 +11,13 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import vn.hayi.shop.cart.api.CheckoutPreview;
+import vn.hayi.shop.cart.api.CheckoutPreview.AppliedPromotion;
+import vn.hayi.shop.cart.api.CheckoutPreview.Coupon;
 import vn.hayi.shop.cart.api.CheckoutPreview.Issue;
 import vn.hayi.shop.cart.api.CheckoutPreview.Line;
 import vn.hayi.shop.cart.api.CheckoutPreview.PaymentOption;
@@ -41,6 +44,7 @@ import vn.hayi.shop.fulfillment.api.SlotQuery;
 import vn.hayi.shop.identity.api.CustomerContacts;
 import vn.hayi.shop.payment.api.PaymentMethodConfigs;
 import vn.hayi.shop.payment.api.PaymentMethodConfigs.PaymentQuote;
+import vn.hayi.shop.promotion.api.PromotionPricing;
 import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.shared.error.RuleViolationsException;
@@ -69,8 +73,20 @@ public class CheckoutPreviewService {
 
 	private final PaymentMethodConfigs paymentMethods;
 
+	private final PromotionPricing pricing;
+
+	/**
+	 * Off until Create Order gives the same discounts (BE #262): a preview must never show a total lower than the
+	 * Order placed from it (API 03, Decision BT2).
+	 */
+	private final boolean promotionsInCheckout;
+
 	CheckoutPreviewService(CartRepository carts, CatalogSelectionResolver resolver, PickupSlots slots,
-			CustomerProfiles customers, CustomerContacts contacts, PaymentMethodConfigs paymentMethods) {
+			CustomerProfiles customers, CustomerContacts contacts, PaymentMethodConfigs paymentMethods,
+			PromotionPricing pricing,
+			@Value("${hayi.promotion.checkout-enabled:false}") boolean promotionsInCheckout) {
+		this.pricing = pricing;
+		this.promotionsInCheckout = promotionsInCheckout;
 		this.carts = carts;
 		this.resolver = resolver;
 		this.slots = slots;
@@ -88,7 +104,21 @@ public class CheckoutPreviewService {
 	public CheckoutPreview preview(UUID userId, UUID branchId, Request request) {
 		CustomerProfiles.Summary profile = profile(userId);
 		Cart cart = this.carts.findActive(profile.customerId(), branchId).orElse(null);
-		return evaluate(cart, branchId, request, defaultRecipient(userId, profile)).preview();
+		List<Item> items = (cart != null) ? cart.getItems().stream().map(Item::of).toList() : List.of();
+		// Promotions apply in the preview (Decision BT) once Create Order takes them with its usage (BE #262).
+		return evaluate(profile.customerId(), (cart != null) ? cart.getId() : null,
+				(cart != null) ? cart.getVersion() : 0, items, branchId, request, defaultRecipient(userId, profile),
+				new Promotions(this.promotionsInCheckout, (cart != null) ? cart.getCouponCode() : null))
+			.preview();
+	}
+
+	/**
+	 * Whether to apply Promotions, and the Cart's coupon, used when the request names none (BT1).
+	 */
+	record Promotions(boolean apply, String cartCoupon) {
+
+		static final Promotions NONE = new Promotions(false, null);
+
 	}
 
 	/** Without a {@code recipient}, the Customer's profile name and login phone (API 03 §2). */
@@ -116,11 +146,20 @@ public class CheckoutPreviewService {
 
 	}
 
-	/** Prices {@code cart} (or no Cart) for {@code request}; the caller decides how the Cart was loaded. */
+	/**
+	 * Prices {@code cart} (or no Cart) for {@code request}, without Promotions (Create Order, until BE #262); the
+	 * caller decides how the Cart was loaded.
+	 */
 	Evaluation evaluate(Cart cart, UUID branchId, Request request, Recipient defaultRecipient) {
 		List<Item> items = (cart != null) ? cart.getItems().stream().map(Item::of).toList() : List.of();
 		return evaluate((cart != null) ? cart.getCustomerId() : null, (cart != null) ? cart.getId() : null,
-				(cart != null) ? cart.getVersion() : 0, items, branchId, request, defaultRecipient);
+				(cart != null) ? cart.getVersion() : 0, items, branchId, request, defaultRecipient, Promotions.NONE);
+	}
+
+	/** As {@link #evaluate(UUID, UUID, long, List, UUID, Request, Recipient, Promotions)}, without Promotions. */
+	Evaluation evaluate(UUID customerId, UUID cartId, long cartVersion, List<Item> items, UUID branchId,
+			Request request, Recipient defaultRecipient) {
+		return evaluate(customerId, cartId, cartVersion, items, branchId, request, defaultRecipient, Promotions.NONE);
 	}
 
 	/** The Customer profile of {@code userId}, else {@code CUSTOMER_PROFILE_NOT_FOUND}. */
@@ -142,7 +181,7 @@ public class CheckoutPreviewService {
 	 * @param defaultRecipient used when the request has no recipient
 	 */
 	Evaluation evaluate(UUID customerId, UUID cartId, long cartVersion, List<Item> items, UUID branchId,
-			Request request, Recipient defaultRecipient) {
+			Request request, Recipient defaultRecipient, Promotions promotions) {
 		int itemCount = items.stream().mapToInt(Item::quantity).sum();
 		List<Issue> issues = new ArrayList<>();
 		if (items.isEmpty()) {
@@ -172,7 +211,35 @@ public class CheckoutPreviewService {
 		CheckoutPreview.Fulfillment fulfillment = fulfillment(branchId, request, itemCount, issues);
 
 		long gross = lines.stream().map(Line::grossLineTotal).filter(Objects::nonNull).mapToLong(Long::longValue).sum();
-		CheckoutPreview.Totals totals = new CheckoutPreview.Totals(gross, 0, 0, 0, 0, gross);
+		List<AppliedPromotion> applied = List.of();
+		Coupon coupon = null;
+		long orderDiscount = 0;
+		String couponCode = (request.couponCode() != null) ? request.couponCode() : promotions.cartCoupon();
+		if (promotions.apply() && at != null) {
+			PromotionPricing.Result priced = this.pricing.price(new PromotionPricing.Basket(branchId, customerId, at,
+					"PICKUP", "INDIVIDUAL",
+					lines.stream()
+						.filter(line -> line.grossLineTotal() != null)
+						.map(line -> new PromotionPricing.Line(line.cartItemId(), line.grossLineTotal()))
+						.toList(),
+					couponCode));
+			applied = priced.applied()
+				.stream()
+				.map(one -> new AppliedPromotion(one.promotionId(), one.name(), one.scope(), one.amount(),
+						one.viaCoupon()))
+				.toList();
+			orderDiscount = priced.orderDiscountTotal();
+			lines = lines.stream().map(line -> discounted(line, priced.orderDiscountByRef())).toList();
+			if (priced.coupon() != null) {
+				coupon = new Coupon(priced.coupon().code(), priced.coupon().status().name(), priced.coupon().reason());
+				if (priced.coupon().reason() != null) {
+					// Lost since the previous preview → the total went up: not silently (BT2).
+					issues.add(new Issue(priced.coupon().reason(),
+							request.couponAppliedBefore() ? Severity.ACK_REQUIRED : Severity.INFO, null));
+				}
+			}
+		}
+		CheckoutPreview.Totals totals = new CheckoutPreview.Totals(gross, 0, orderDiscount, 0, 0, gross - orderDiscount);
 
 		// Payment computes what each method asks of this total, as it will when the Order is placed (Payment §9.6).
 		String method = (request.paymentMethod() != null) ? request.paymentMethod() : PAY_AT_STORE;
@@ -197,10 +264,21 @@ public class CheckoutPreviewService {
 				? PricingResult.BLOCKED
 				: issues.stream().anyMatch(issue -> issue.severity() == Severity.ACK_REQUIRED)
 						? PricingResult.REQUIRES_ACKNOWLEDGMENT : PricingResult.VALID;
-		String fingerprint = fingerprint(customerId, cartId, cartVersion, items, lines, totals, fulfillment, recipient,
-				payment, issues);
-		return new Evaluation(new CheckoutPreview(result, fingerprint, cartVersion, lines, totals, fulfillment,
-				recipient, payment, available, issues), resolved, items);
+		String fingerprint = fingerprint(customerId, cartId, cartVersion, items, lines, applied, coupon, totals,
+				fulfillment, recipient, payment, issues);
+		return new Evaluation(new CheckoutPreview(result, fingerprint, cartVersion, lines, applied, coupon, totals,
+				fulfillment, recipient, payment, available, issues), resolved, items);
+	}
+
+	/** The line with its share of the order discounts; a line without a price has none. */
+	private static Line discounted(Line line, Map<UUID, Long> shares) {
+		if (line.grossLineTotal() == null) {
+			return line;
+		}
+		long share = shares.getOrDefault(line.cartItemId(), 0L);
+		return new Line(line.cartItemId(), line.quantity(), line.unitPrice(), line.previousUnitPrice(),
+				line.priceChange(), line.grossLineTotal(), line.productDiscountAmount(), share,
+				line.grossLineTotal() - line.productDiscountAmount() - share, line.issues());
 	}
 
 	private static PaymentOption option(PaymentQuote quote) {
@@ -285,11 +363,12 @@ public class CheckoutPreviewService {
 	 * recipient name with {@code |} or a newline cannot collide (review of #128).
 	 */
 	private static String fingerprint(UUID customerId, UUID cartId, long cartVersion, List<Item> items,
-			List<Line> lines, CheckoutPreview.Totals totals, CheckoutPreview.Fulfillment fulfillment,
-			Recipient recipient, PaymentOption payment, List<Issue> issues) {
+			List<Line> lines, List<AppliedPromotion> applied, Coupon coupon, CheckoutPreview.Totals totals,
+			CheckoutPreview.Fulfillment fulfillment, Recipient recipient, PaymentOption payment, List<Issue> issues) {
 		// v4: what each line is, not only its ref, and whose order it is, so lines without a Cart (BE #142) cannot
 		// change, nor go to another Customer, unseen. v5: the chosen payment's rule, not only its method (BE #158).
-		Fingerprint fingerprint = Fingerprint.of("checkout-v5")
+		// v6: the Promotions applied, the coupon and each line's share (BE #260).
+		Fingerprint fingerprint = Fingerprint.of("checkout-v6")
 			.add(customerId)
 			.add(cartId)
 			.add(cartVersion)
@@ -304,9 +383,15 @@ public class CheckoutPreviewService {
 				.add(line.quantity())
 				.add(line.unitPrice())
 				.add(line.previousUnitPrice())
+				.add(line.orderDiscountAllocated())
 				.add(line.issues().size());
 			line.issues().forEach(issue -> fingerprint.add(issue.code()));
 		}
+		fingerprint.add(applied.size());
+		applied.forEach(one -> fingerprint.add(one.promotionId()).add(one.amount()).add(one.viaCoupon() ? "C" : "A"));
+		fingerprint.add((coupon != null) ? coupon.code() : null)
+			.add((coupon != null) ? coupon.status() : null)
+			.add((coupon != null) ? coupon.reason() : null);
 		fingerprint.add(totals.grossProductSubtotal())
 			.add(totals.productDiscountTotal())
 			.add(totals.orderDiscountTotal())
