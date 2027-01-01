@@ -20,4 +20,7 @@ public interface OrderStatuses {
 	/** The day the Order is for ({@code requestedDate}, Branch local date); empty for an unknown Order. */
 	Optional<LocalDate> requestedDateOf(UUID orderId);
 
+	/** The Order's code ({@code HY251012K7Q2M}), for a notice about it; empty for an unknown Order. */
+	Optional<String> codeOf(UUID orderId);
+
 }

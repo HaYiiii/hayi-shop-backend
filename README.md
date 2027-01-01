@@ -49,6 +49,15 @@ job `notification-quiet-hours-release` đưa chúng vào Notification Center và
 | `hayi.jobs.notification-quiet-hours-release.interval` | `1m` | Chu kỳ job; thông báo hiện trễ nhất khoảng một chu kỳ sau giờ kết thúc |
 | `hayi.jobs.notification-quiet-hours-release.initial-delay` | `1m` | Chờ sau khi app khởi động |
 
+Nhắc thanh toán (BE #229, Decision BM2, BM3): job `notification-payment-reminders` báo khách `PAYMENT_EXPIRING` khi mã QR
+còn 5 phút tới `expiresAt`, và báo Staff có `PAYMENT_VERIFY` tại chi nhánh `PAYMENT_REVIEW_REMINDER` khi chuyển khoản
+khách báo đã chờ 10 phút chưa ai xử lý (bỏ qua chuyển khoản báo quá 24 giờ). Mỗi giao dịch chỉ nhắc một lần.
+
+| Thuộc tính | Mặc định | Ý nghĩa |
+|---|---|---|
+| `hayi.jobs.notification-payment-reminders.interval` | `1m` | Chu kỳ job; lời nhắc trễ nhất khoảng một chu kỳ |
+| `hayi.jobs.notification-payment-reminders.initial-delay` | `1m` | Chờ sau khi app khởi động |
+
 Giới hạn upload của Customer (BE #173), vượt → `429 RATE_LIMITED` + `Retry-After`:
 
 | Thuộc tính | Mặc định | Ý nghĩa |

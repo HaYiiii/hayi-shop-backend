@@ -2,11 +2,15 @@ package vn.hayi.shop.notification.application;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import vn.hayi.shop.notification.domain.NotificationCategory;
 import vn.hayi.shop.platform.realtime.RealtimeHub;
@@ -34,6 +38,10 @@ public class NotificationWriter {
 			String deepLink) {
 	}
 
+	/** A stored notification: its id, and whether it is shown now (else quiet hours hold it). */
+	private record Created(UUID id, boolean showNow) {
+	}
+
 	private final NotificationStore store;
 
 	private final NotificationSettings settings;
@@ -42,11 +50,15 @@ public class NotificationWriter {
 
 	private final Clock clock;
 
-	NotificationWriter(NotificationStore store, NotificationSettings settings, RealtimeHub hub, Clock clock) {
+	private final TransactionTemplate transactions;
+
+	NotificationWriter(NotificationStore store, NotificationSettings settings, RealtimeHub hub, Clock clock,
+			PlatformTransactionManager transactionManager) {
 		this.store = store;
 		this.settings = settings;
 		this.hub = hub;
 		this.clock = clock;
+		this.transactions = new TransactionTemplate(transactionManager);
 	}
 
 	/**
@@ -58,6 +70,34 @@ public class NotificationWriter {
 	 * @throws IllegalStateException when the type has no ACTIVE template (the relay retries)
 	 */
 	public Optional<UUID> notify(NewNotification notification) {
+		Optional<Created> created = create(notification);
+		created.filter(Created::showNow).ifPresent(c -> signal(this.hub, notification.signal(), c.id(), notification.type()));
+		return created.map(Created::id);
+	}
+
+	/**
+	 * {@link #notify} for several recipients of one source, all or none: they are stored in one transaction and
+	 * signalled once it has committed, so a run that stops half-way leaves no recipient behind for the next one.
+	 * @return how many were created
+	 */
+	public int notifyAll(List<NewNotification> notifications) {
+		List<Runnable> signals = new ArrayList<>();
+		int[] count = { 0 };
+		this.transactions.executeWithoutResult(status -> {
+			for (NewNotification notification : notifications) {
+				create(notification).ifPresent(created -> {
+					count[0]++;
+					if (created.showNow()) {
+						signals.add(() -> signal(this.hub, notification.signal(), created.id(), notification.type()));
+					}
+				});
+			}
+		});
+		signals.forEach(Runnable::run);
+		return count[0];
+	}
+
+	private Optional<Created> create(NewNotification notification) {
 		Instant scheduledFor = null;
 		if (!NotificationCategory.isMandatory(notification.priorityClass())) {
 			UUID user = notification.recipientUserId();
@@ -69,11 +109,8 @@ public class NotificationWriter {
 				.flatMap(quiet -> quiet.releaseAt(Instant.now(this.clock), BranchTime.DEFAULT_ZONE))
 				.orElse(null);
 		}
-		Optional<UUID> created = this.store.create(notification, scheduledFor);
-		if (scheduledFor == null) {
-			created.ifPresent(id -> signal(this.hub, notification.signal(), id, notification.type()));
-		}
-		return created;
+		boolean showNow = scheduledFor == null;
+		return this.store.create(notification, scheduledFor).map(id -> new Created(id, showNow));
 	}
 
 	/** {@code notification.created} {@code {notificationId, type}} on the recipient's stream (API 15 §4). */
