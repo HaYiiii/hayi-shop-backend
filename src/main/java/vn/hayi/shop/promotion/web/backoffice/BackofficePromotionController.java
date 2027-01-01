@@ -11,7 +11,6 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -350,9 +349,10 @@ class BackofficePromotionController implements PromotionsApi {
 			String xCsrfToken, String idempotencyKey) {
 		PromotionAdminService.Actor actor = actor();
 		CouponCodeService.NewCodes request = newCodes(body);
-		// The Promotion is part of the request: the same key on another Promotion is a different request.
-		return this.idempotent.optional("COUPON_CODES_CREATE", idempotencyKey,
-				Map.of("promotionId", promotionId, "body", body), CouponCodeBatchDto.class,
+		// Outside a transaction: add() opens its own, to retry after a deadlock. The path is in the fingerprint,
+		// so the same key on another Promotion is another request.
+		return this.idempotent.optionalOutsideTransaction("COUPON_CODES_CREATE", idempotencyKey, body,
+				CouponCodeBatchDto.class,
 				() -> ResponseEntity.status(HttpStatus.CREATED)
 					.body(new CouponCodeBatchDto(this.coupons.add(promotionId, request, actor)
 						.stream()

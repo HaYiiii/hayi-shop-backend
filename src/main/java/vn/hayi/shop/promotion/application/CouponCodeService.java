@@ -13,10 +13,14 @@ import java.util.UUID;
 
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import vn.hayi.shop.audit.api.AuditEntry;
 import vn.hayi.shop.audit.api.AuditRecorder;
@@ -29,6 +33,7 @@ import vn.hayi.shop.promotion.domain.PromotionErrorCode;
 import vn.hayi.shop.promotion.domain.PromotionRepository;
 import vn.hayi.shop.promotion.domain.PromotionStatus;
 import vn.hayi.shop.shared.actor.ActorContext;
+import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.shared.error.RuleViolationsException;
 
@@ -46,13 +51,23 @@ public class CouponCodeService {
 
 	private final Clock clock;
 
+	/** Tries of {@link #add}: a deadlock or a code taken meanwhile, then the answer with the winner's codes seen. */
+	private static final int ATTEMPTS = 3;
+
 	private final CouponCodeGenerator generator = new CouponCodeGenerator(new SecureRandom());
 
-	CouponCodeService(CouponCodeRepository codes, PromotionRepository promotions, AuditRecorder audit, Clock clock) {
+	/** Each try of {@link #add} in its own transaction; READ_COMMITTED, so a retry sees codes committed meanwhile. */
+	private final TransactionTemplate transaction;
+
+	CouponCodeService(CouponCodeRepository codes, PromotionRepository promotions, AuditRecorder audit, Clock clock,
+			PlatformTransactionManager transactions) {
 		this.codes = codes;
 		this.promotions = promotions;
 		this.audit = audit;
 		this.clock = clock;
+		this.transaction = new TransactionTemplate(transactions);
+		this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+		this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
 	}
 
 	/** What to add: the codes typed in, or how many to generate. */
@@ -80,8 +95,34 @@ public class CouponCodeService {
 	 * Adds codes to a {@code COUPON} Promotion that is not archived. A typed code that another code already uses,
 	 * case ignored, fails the whole request with {@code 409 COUPON_CODE_TAKEN}; generated codes avoid them.
 	 */
-	@Transactional
 	public List<CouponCodeView> add(UUID promotionId, NewCodes request, PromotionAdminService.Actor actor) {
+		for (int attempt = 1;; attempt++) {
+			try {
+				return this.transaction.execute(status -> addOnce(promotionId, request, actor));
+			}
+			catch (PessimisticLockingFailureException ex) {
+				// Requests inserting the same codes deadlock on the unique key; the loser tries again, and then sees
+				// the winner's codes as taken.
+				if (attempt >= ATTEMPTS) {
+					throw new DomainException(CommonErrorCode.CONCURRENT_MODIFICATION,
+							"Coupon codes of promotion " + promotionId + " kept colliding: " + ex.getMessage());
+				}
+			}
+			catch (DataIntegrityViolationException ex) {
+				String message = NestedExceptionUtils.getMostSpecificCause(ex).getMessage();
+				if (message == null || !message.contains(CODE_UNIQUE_KEY)) {
+					throw ex;
+				}
+				// A concurrent request took a code after the check: the next try names it (typed) or avoids it.
+				if (attempt >= ATTEMPTS) {
+					throw new RuleViolationsException(PromotionErrorCode.COUPON_CODE_TAKEN,
+							List.of(new RuleViolationsException.Violation("codes", "TAKEN")));
+				}
+			}
+		}
+	}
+
+	private List<CouponCodeView> addOnce(UUID promotionId, NewCodes request, PromotionAdminService.Actor actor) {
 		Instant now = this.clock.instant();
 		Promotion promotion = findPromotion(promotionId);
 		if (!promotion.isCoupon()) {
@@ -99,18 +140,7 @@ public class CouponCodeService {
 					generate.prefix(), generate.length(), batch -> new HashSet<>(this.codes.findExisting(batch))));
 		};
 		List<CouponCode> issued = values.stream().map(code -> CouponCode.issue(promotionId, code, now)).toList();
-		try {
-			this.codes.saveAllAndFlush(issued);
-		}
-		catch (DataIntegrityViolationException ex) {
-			// A concurrent request took a code after the check; any other violation is a bug, not a conflict.
-			String message = NestedExceptionUtils.getMostSpecificCause(ex).getMessage();
-			if (message != null && message.contains(CODE_UNIQUE_KEY)) {
-				throw new RuleViolationsException(PromotionErrorCode.COUPON_CODE_TAKEN,
-						List.of(new RuleViolationsException.Violation("codes", "TAKEN")));
-			}
-			throw ex;
-		}
+		this.codes.saveAllAndFlush(issued);
 		Map<String, Object> after = new LinkedHashMap<>();
 		after.put("count", issued.size());
 		if (request instanceof NewCodes.Generate generate) {

@@ -4,8 +4,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -93,6 +101,50 @@ class BackofficeCouponCodeTest {
 		assertThat(JsonPath.<String>read(refused.getContentAsString(), "$.errors[0].code")).isEqualTo("TAKEN");
 		// Nothing of the request is added.
 		assertThat(JsonPath.<Integer>read(list(other, "").getContentAsString(), "$.page.totalItems")).isZero();
+	}
+
+	@Test
+	void concurrentRequestsWithSharedCodesInOppositeOrderGiveOneSuccessAndOneConflict() throws Exception {
+		for (int round = 0; round < 3; round++) {
+			String first = couponPromotion();
+			String second = couponPromotion();
+			List<String> codes = IntStream.range(0, 300).mapToObj(i -> unique("race")).toList();
+			List<String> reversed = new ArrayList<>(codes);
+			Collections.reverse(reversed);
+
+			CountDownLatch start = new CountDownLatch(1);
+			try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+				Future<MockHttpServletResponse> a = pool.submit(() -> {
+					start.await();
+					return add(first, codesJson(codes));
+				});
+				Future<MockHttpServletResponse> b = pool.submit(() -> {
+					start.await();
+					return add(second, codesJson(reversed));
+				});
+				start.countDown();
+				List<MockHttpServletResponse> answers = List.of(a.get(), b.get());
+
+				assertThat(answers).extracting(MockHttpServletResponse::getStatus)
+					.as(answers.get(0).getContentAsString() + " / " + answers.get(1).getContentAsString())
+					.containsExactlyInAnyOrder(201, 409);
+				MockHttpServletResponse refused = answers.stream().filter(r -> r.getStatus() == 409).findFirst()
+					.orElseThrow();
+				// The loser tried again and saw every code of the winner: each one is named.
+				assertThat(JsonPath.<String>read(refused.getContentAsString(), "$.code")).isEqualTo("COUPON_CODE_TAKEN");
+				assertThat(JsonPath.<List<String>>read(refused.getContentAsString(), "$.errors[*].code")).hasSize(300)
+					.containsOnly("TAKEN");
+			}
+			long stored = this.jdbc.sql("SELECT COUNT(*) FROM prm_coupon_code WHERE promotion_id IN (?, ?)")
+				.params(UuidBinary.toBytes(UUID.fromString(first)), UuidBinary.toBytes(UUID.fromString(second)))
+				.query(Long.class)
+				.single();
+			assertThat(stored).isEqualTo(300);
+		}
+	}
+
+	private static String codesJson(List<String> codes) {
+		return "{\"codes\": [" + codes.stream().map(c -> "\"" + c + "\"").collect(Collectors.joining(", ")) + "]}";
 	}
 
 	@Test

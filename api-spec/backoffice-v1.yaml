@@ -4808,7 +4808,9 @@ paths:
         nothing is added; the same code twice in `codes` → `400` (`DUPLICATE`). `generate` draws `count` distinct
         codes of `prefix` + `length` characters from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (no `0 O 1 I L`), avoiding codes
         already used. Only a `COUPON` Promotion has codes (`422 PROMOTION_INVALID_CONFIG`, `activationType`,
-        `NOT_COUPON`); an `ARCHIVED` one → `409 PROMOTION_INVALID_TRANSITION`. With the same `Idempotency-Key` a
+        `NOT_COUPON`); an `ARCHIVED` one → `409 PROMOTION_INVALID_TRANSITION`. Requests adding the same codes at once:
+        one wins, the other sees them as taken (`COUPON_CODE_TAKEN`); only if they keep colliding → `409
+        CONCURRENT_MODIFICATION`, safe to retry. With the same `Idempotency-Key` a
         repeat returns the first answer and adds nothing. Audited. Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
