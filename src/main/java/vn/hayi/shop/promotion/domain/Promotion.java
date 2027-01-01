@@ -18,8 +18,13 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import jakarta.persistence.Version;
+
+import org.springframework.data.domain.Persistable;
 
 import vn.hayi.shop.promotion.domain.PromotionConfig.ActivationType;
 import vn.hayi.shop.promotion.domain.PromotionConfig.Benefit;
@@ -43,7 +48,7 @@ import vn.hayi.shop.shared.id.UuidV7;
  */
 @Entity
 @Table(name = "prm_promotion")
-public class Promotion {
+public class Promotion implements Persistable<UUID> {
 
 	/** What an edit may still change once the Promotion was used: nothing that changes a price (API 11 §1). */
 	private static final Set<String> FIELDS_FREE_AFTER_USE = Set.of("name", "description");
@@ -124,6 +129,13 @@ public class Promotion {
 	@Version
 	private long version;
 
+	/**
+	 * The id is made here, so without this a save would merge: the copy it manages recreates {@code branchIds} and
+	 * moves the version past the one answered (BE #273).
+	 */
+	@Transient
+	private boolean isNew;
+
 	protected Promotion() {
 	}
 
@@ -135,6 +147,7 @@ public class Promotion {
 		config.requireValid();
 		Promotion promotion = new Promotion();
 		promotion.id = UuidV7.generate();
+		promotion.isNew = true;
 		promotion.status = PromotionStatus.DRAFT;
 		promotion.apply(config);
 		promotion.createdAt = now;
@@ -340,8 +353,20 @@ public class Promotion {
 		return this.activationType == ActivationType.COUPON;
 	}
 
+	@Override
 	public UUID getId() {
 		return this.id;
+	}
+
+	@Override
+	public boolean isNew() {
+		return this.isNew;
+	}
+
+	@PostPersist
+	@PostLoad
+	void markNotNew() {
+		this.isNew = false;
 	}
 
 	public String getCode() {
