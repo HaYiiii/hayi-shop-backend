@@ -283,6 +283,22 @@ public final class MergePatch {
 		return Change.set(reader.apply(child(key, value)));
 	}
 
+	/**
+	 * A nested object replaced as a whole, which cannot be {@code null}, handed over as is for the caller to bind
+	 * (e.g. to a generated DTO); its keys are not checked here.
+	 */
+	public Change<JsonNode> requiredObjectNode(String key) {
+		JsonNode value = read(key);
+		if (value == null) {
+			return Change.keep();
+		}
+		if (!value.isObject()) {
+			reject(key, value.isNull() ? "NOT_BLANK" : "INVALID_TYPE");
+			return Change.keep();
+		}
+		return Change.set(value);
+	}
+
 	/** A required number within {@code [min, max]}, for keys of a {@link #replacedObject} only. */
 	public BigDecimal requiredDecimal(String key, BigDecimal min, BigDecimal max) {
 		JsonNode value = read(key);
