@@ -39,4 +39,16 @@ class JdbcStaffAssignments implements StaffAssignments {
 			.set();
 	}
 
+	@Override
+	public Set<UUID> activeUserIdsAt(UUID branchId) {
+		LocalDate today = BranchTime.localDate(Instant.now(this.clock), BranchTime.DEFAULT_ZONE);
+		return this.jdbc.sql("""
+				SELECT DISTINCT s.user_id FROM stf_staff_branch_assignment a JOIN stf_staff_profile s ON s.id = a.staff_id
+				WHERE a.branch_id = ? AND s.status = 'ACTIVE' AND a.status = 'ACTIVE' AND a.effective_from <= ?
+				  AND (a.effective_to IS NULL OR a.effective_to >= ?)
+				""").params(toBytes(branchId), today, today)
+			.query((rs, n) -> UuidBinary.fromBytes(rs.getBytes(1)))
+			.set();
+	}
+
 }

@@ -84,6 +84,18 @@ class NotificationStore {
 		return Optional.of(id);
 	}
 
+	/** Whether a notification of {@code type} about that source exists, for any recipient. */
+	boolean exists(String type, String sourceType, UUID sourceId) {
+		return this.jdbc.sql("""
+				SELECT COUNT(*) FROM ntf_notification
+				WHERE source_type = :sourceType AND source_id = :sourceId AND notification_type = :type""")
+			.param("sourceType", sourceType)
+			.param("sourceId", UuidBinary.toBytes(sourceId))
+			.param("type", type)
+			.query(Long.class)
+			.single() > 0;
+	}
+
 	private Template activeTemplate(String type, String locale) {
 		return this.jdbc.sql("""
 				SELECT id, subject_template, body_template FROM ntf_notification_template

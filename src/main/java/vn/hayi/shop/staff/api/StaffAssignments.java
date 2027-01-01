@@ -13,4 +13,11 @@ public interface StaffAssignments {
 	 */
 	Set<UUID> activeBranchIds(UUID userId);
 
+	/**
+	 * The users with an {@code ACTIVE} StaffProfile and an {@code ACTIVE} assignment at {@code branchId} whose range
+	 * contains today ({@code Asia/Ho_Chi_Minh}): the same rule as {@link #activeBranchIds}, the other way round. For
+	 * resolving Staff recipients of a Branch (Notification §14.4).
+	 */
+	Set<UUID> activeUserIdsAt(UUID branchId);
+
 }

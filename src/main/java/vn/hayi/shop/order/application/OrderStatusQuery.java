@@ -32,4 +32,10 @@ class OrderStatusQuery implements OrderStatuses {
 		return this.orders.findById(orderId).map(Order::getSlotStart);
 	}
 
+	@Override
+	@Transactional(readOnly = true)
+	public Optional<String> codeOf(UUID orderId) {
+		return this.orders.findById(orderId).map(Order::getOrderCode);
+	}
+
 }
