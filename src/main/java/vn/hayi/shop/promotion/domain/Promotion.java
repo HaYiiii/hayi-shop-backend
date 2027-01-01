@@ -235,10 +235,14 @@ public class Promotion {
 		move(PromotionStatus.PAUSED, now);
 	}
 
-	/** {@code PAUSED → ACTIVE}; an expired Promotion stays expired. */
+	/**
+	 * {@code PAUSED → ACTIVE}, or {@code SCHEDULED} when an edit while paused moved {@code startsAt} into the future;
+	 * an expired Promotion stays expired.
+	 */
 	public void resume(Instant now) {
 		requireStatus(now, "resume", PromotionStatus.PAUSED);
-		move(PromotionStatus.ACTIVE, now);
+		move((this.startsAt != null && this.startsAt.isAfter(now)) ? PromotionStatus.SCHEDULED
+				: PromotionStatus.ACTIVE, now);
 	}
 
 	/** Any status but {@code ARCHIVED} → {@code ARCHIVED}, for good. */

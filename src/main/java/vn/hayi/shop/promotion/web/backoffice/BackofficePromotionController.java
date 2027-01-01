@@ -113,6 +113,11 @@ class BackofficePromotionController implements PromotionsApi {
 	public ResponseEntity<PromotionDto> createPromotion(PromotionCreateRequestDto body, String xCsrfToken,
 			String idempotencyKey) {
 		PromotionAdminService.Actor actor = actor();
+		List<InvalidFieldsException.Violation> nulls = new ArrayList<>();
+		requireListsWithoutNulls(body.getScope(), body.getStacking(), body.getEligibility(), nulls);
+		if (!nulls.isEmpty()) {
+			throw new InvalidFieldsException(nulls);
+		}
 		PromotionSettings config = new PromotionSettings(body.getCode().strip(), body.getName().strip(),
 				blankToNull(body.getDescription()), body.getActivationType().getValue(), body.getPriority(),
 				instant(body.getStartsAt()), instant(body.getEndsAt()), benefit(body.getBenefit()),
@@ -186,20 +191,23 @@ class BackofficePromotionController implements PromotionsApi {
 						PromotionCreateRequestDto.RiskPolicyEnum::getValue));
 		patch.validate();
 		List<InvalidFieldsException.Violation> violations = new ArrayList<>();
-		Change<Benefit> newBenefit = bind(benefit, "benefit", PromotionBenefitDto.class, violations)
-			.map(BackofficePromotionController::benefit);
-		Change<Scope> newScope = bind(scope, "scope", PromotionScopeDto.class, violations)
-			.map(BackofficePromotionController::scope);
-		Change<Stacking> newStacking = bind(stacking, "stacking", PromotionStackingDto.class, violations)
-			.map(BackofficePromotionController::stacking);
-		Change<Eligibility> newEligibility = bind(eligibility, "eligibility", PromotionEligibilityDto.class,
-				violations)
-			.map(BackofficePromotionController::eligibility);
-		Change<Limits> newLimits = bind(limits, "limits", PromotionLimitsDto.class, violations)
-			.map(BackofficePromotionController::limits);
+		Change<PromotionBenefitDto> benefitDto = bind(benefit, "benefit", PromotionBenefitDto.class, violations);
+		Change<PromotionScopeDto> scopeDto = bind(scope, "scope", PromotionScopeDto.class, violations);
+		Change<PromotionStackingDto> stackingDto = bind(stacking, "stacking", PromotionStackingDto.class,
+				violations);
+		Change<PromotionEligibilityDto> eligibilityDto = bind(eligibility, "eligibility",
+				PromotionEligibilityDto.class, violations);
+		Change<PromotionLimitsDto> limitsDto = bind(limits, "limits", PromotionLimitsDto.class, violations);
+		requireListsWithoutNulls(scopeDto.applyTo(null), stackingDto.applyTo(null), eligibilityDto.applyTo(null),
+				violations);
 		if (!violations.isEmpty()) {
 			throw new InvalidFieldsException(violations);
 		}
+		Change<Benefit> newBenefit = benefitDto.map(BackofficePromotionController::benefit);
+		Change<Scope> newScope = scopeDto.map(BackofficePromotionController::scope);
+		Change<Stacking> newStacking = stackingDto.map(BackofficePromotionController::stacking);
+		Change<Eligibility> newEligibility = eligibilityDto.map(BackofficePromotionController::eligibility);
+		Change<Limits> newLimits = limitsDto.map(BackofficePromotionController::limits);
 		return current -> new PromotionSettings(code.map(String::strip).applyTo(current.code()),
 				name.map(String::strip).applyTo(current.name()),
 				description.map(BackofficePromotionController::blankToNull).applyTo(current.description()),
@@ -234,6 +242,40 @@ class BackofficePromotionController implements PromotionsApi {
 			.toList();
 		violations.addAll(found);
 		return found.isEmpty() ? Change.set(dto) : Change.keep();
+	}
+
+	/**
+	 * A list sent as {@code null}, or with a {@code null} item, is refused ({@code NOT_NULL}); Bean Validation does
+	 * not check list items of the generated DTOs. A missing list is empty. {@code null} arguments are skipped.
+	 */
+	private static void requireListsWithoutNulls(PromotionScopeDto scope, PromotionStackingDto stacking,
+			PromotionEligibilityDto eligibility, List<InvalidFieldsException.Violation> violations) {
+		if (scope != null) {
+			requireWithoutNulls("scope.targets", scope.getTargets(), violations);
+		}
+		if (stacking != null) {
+			requireWithoutNulls("stacking.compatibleGroups", stacking.getCompatibleGroups(), violations);
+		}
+		if (eligibility != null) {
+			requireWithoutNulls("eligibility.branchIds", eligibility.getBranchIds(), violations);
+			requireWithoutNulls("eligibility.fulfillmentTypes", eligibility.getFulfillmentTypes(), violations);
+			requireWithoutNulls("eligibility.orderTypes", eligibility.getOrderTypes(), violations);
+			requireWithoutNulls("eligibility.weekdays", eligibility.getWeekdays(), violations);
+			requireWithoutNulls("eligibility.timeWindows", eligibility.getTimeWindows(), violations);
+		}
+	}
+
+	private static void requireWithoutNulls(String field, List<?> list,
+			List<InvalidFieldsException.Violation> violations) {
+		if (list == null) {
+			violations.add(new InvalidFieldsException.Violation(field, "NOT_NULL"));
+			return;
+		}
+		for (int i = 0; i < list.size(); i++) {
+			if (list.get(i) == null) {
+				violations.add(new InvalidFieldsException.Violation(field + "[" + i + "]", "NOT_NULL"));
+			}
+		}
 	}
 
 	private static String constraintCode(ConstraintViolation<?> violation) {

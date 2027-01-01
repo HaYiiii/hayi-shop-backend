@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -31,6 +32,12 @@ public record PromotionConfig(String code, String name, String description, Acti
 
 	/** Basis points: 10000 = 100% (API 11 §2). */
 	public static final long MAX_PERCENTAGE = 10_000;
+
+	/**
+	 * The largest VND amount a Promotion may name (1 billion), far above any order, so sums of amounts cannot
+	 * overflow a {@code long}.
+	 */
+	public static final long MAX_AMOUNT = 1_000_000_000;
 
 	public PromotionConfig {
 		eligibility = (eligibility != null) ? eligibility : Eligibility.NONE;
@@ -142,14 +149,15 @@ public record PromotionConfig(String code, String name, String description, Acti
 		public Eligibility {
 			// A set: sorted and without repeats, so the same Branches always compare equal.
 			branchIds = (branchIds != null) ? List.copyOf(new TreeSet<>(branchIds)) : List.of();
-			fulfillmentTypes = copy(fulfillmentTypes);
-			orderTypes = copy(orderTypes);
-			weekdays = copy(weekdays);
-			timeWindows = copy(timeWindows);
+			// Sets as well: a repeat adds nothing, so it is dropped, keeping the order sent.
+			fulfillmentTypes = distinct(fulfillmentTypes);
+			orderTypes = distinct(orderTypes);
+			weekdays = (weekdays != null) ? List.copyOf(new TreeSet<>(weekdays)) : List.of();
+			timeWindows = (timeWindows != null) ? List.copyOf(timeWindows) : List.of();
 		}
 
-		private static <T> List<T> copy(List<T> list) {
-			return (list != null) ? List.copyOf(list) : List.of();
+		private static <T> List<T> distinct(List<T> list) {
+			return (list != null) ? List.copyOf(new LinkedHashSet<>(list)) : List.of();
 		}
 
 	}
@@ -189,11 +197,12 @@ public record PromotionConfig(String code, String name, String description, Acti
 			violations.add(new Violation("benefit.type", "NOT_SUPPORTED"));
 			return;
 		}
-		long max = (this.benefit.type() == BenefitType.PERCENTAGE) ? MAX_PERCENTAGE : Long.MAX_VALUE;
+		long max = (this.benefit.type() == BenefitType.PERCENTAGE) ? MAX_PERCENTAGE : MAX_AMOUNT;
 		if (this.benefit.value() < 1 || this.benefit.value() > max) {
 			violations.add(new Violation("benefit.value", "OUT_OF_RANGE"));
 		}
-		if (this.benefit.maxDiscountAmount() != null && this.benefit.maxDiscountAmount() < 1) {
+		if (this.benefit.maxDiscountAmount() != null
+				&& (this.benefit.maxDiscountAmount() < 1 || this.benefit.maxDiscountAmount() > MAX_AMOUNT)) {
 			violations.add(new Violation("benefit.maxDiscountAmount", "OUT_OF_RANGE"));
 		}
 	}
@@ -227,7 +236,8 @@ public record PromotionConfig(String code, String name, String description, Acti
 				violations.add(new Violation("eligibility.timeWindows[" + i + "].end", "MUST_BE_AFTER_START"));
 			}
 		}
-		if (this.eligibility.minEligibleSubtotal() != null && this.eligibility.minEligibleSubtotal() < 0) {
+		Long minimum = this.eligibility.minEligibleSubtotal();
+		if (minimum != null && (minimum < 0 || minimum > MAX_AMOUNT)) {
 			violations.add(new Violation("eligibility.minEligibleSubtotal", "OUT_OF_RANGE"));
 		}
 	}

@@ -4569,11 +4569,14 @@ paths:
       description: |
         `PROMOTION_MANAGE` (API 11 §1). The payload of API 11 §2. What the engine cannot run, or does not run yet, is
         `422 PROMOTION_INVALID_CONFIG` with `errors[] { field, code }`: S11 runs `benefit.type` `PERCENTAGE` (1–10000
-        basis points) or `FIXED_AMOUNT` (VND ≥ 1) with `scope.type` `ORDER` and no `targets`; other types, a
+        basis points) or `FIXED_AMOUNT` (1–1,000,000,000 VND; the same cap for `maxDiscountAmount` and
+        `minEligibleSubtotal`) with `scope.type` `ORDER` and no `targets`; other types, a
         `limits.perBranch` or a `riskPolicy` other than `NONE` are `NOT_SUPPORTED` (S19). `endsAt` not after `startsAt`
         → `MUST_BE_AFTER_STARTS_AT`; `compatibleGroups` only and always with `STACKABLE_WITH_SELECTED_GROUPS`; a limit
         < 1, a weekday outside 1–7 (ISO, 1 = Monday) → `OUT_OF_RANGE`; a time window whose `end` is not after its
-        `start` → `MUST_BE_AFTER_START`. `code` already used (case ignored) → `409 PROMOTION_CODE_TAKEN`; an unknown
+        `start` → `MUST_BE_AFTER_START`. A list sent as `null` or with a `null` item → `400 VALIDATION_FAILED`
+        (`NOT_NULL`, e.g. `eligibility.weekdays[0]`); repeated weekdays, fulfillment and order types are kept once.
+        `code` already used (case ignored) → `409 PROMOTION_CODE_TAKEN`; an unknown
         `eligibility.branchIds` entry → `404 BRANCH_NOT_FOUND`. Audited. Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
@@ -4720,7 +4723,8 @@ paths:
       operationId: resumePromotion
       summary: Resume a PAUSED Promotion
       description: |
-        `PROMOTION_MANAGE` (API 11 §1). `PAUSED → ACTIVE`; otherwise, an expired one included, `409
+        `PROMOTION_MANAGE` (API 11 §1). `PAUSED → ACTIVE`, or `SCHEDULED` when an edit while paused moved `startsAt`
+        into the future; otherwise, an expired one included, `409
         PROMOTION_INVALID_TRANSITION`. Requires `If-Match: "v{n}"`. Audited. Requires `X-CSRF-Token`.
       parameters:
         - $ref: '#/components/parameters/IfMatch'

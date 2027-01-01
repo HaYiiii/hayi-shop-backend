@@ -170,6 +170,56 @@ class BackofficePromotionTest {
 	}
 
 	@Test
+	void aNullListOrListItemIsAValidationErrorOnCreateAndEdit() throws Exception {
+		String base = promotion(code(), "PERCENTAGE", 1000, null, null);
+		assertInvalid(create(base.replace("\"targets\": []", "\"targets\": null")), "scope.targets", "NOT_NULL");
+		assertInvalid(create(base.replace("\"targets\": []", "\"targets\": [null]")), "scope.targets[0]", "NOT_NULL");
+		assertInvalid(create(base.replace("\"group\": \"ORDER_DISCOUNT\"",
+				"\"group\": \"ORDER_DISCOUNT\", \"compatibleGroups\": [null]")), "stacking.compatibleGroups[0]",
+				"NOT_NULL");
+		for (String list : List.of("branchIds", "fulfillmentTypes", "orderTypes", "weekdays", "timeWindows")) {
+			assertInvalid(create(withExtra(base, "\"eligibility\": {\"%s\": [null]}".formatted(list))),
+					"eligibility." + list + "[0]", "NOT_NULL");
+		}
+
+		String id = id(create(promotion(code(), "PERCENTAGE", 1000, null, null)));
+		assertInvalid(edit(id, "\"v0\"", "{\"eligibility\": {\"weekdays\": [1, null]}}"), "eligibility.weekdays[1]",
+				"NOT_NULL");
+		assertInvalid(edit(id, "\"v0\"", "{\"scope\": {\"type\": \"ORDER\", \"targets\": null}}"), "scope.targets",
+				"NOT_NULL");
+		assertInvalid(edit(id, "\"v0\"", "{\"stacking\": {\"mode\": \"EXCLUSIVE\", \"group\": \"ORDER_DISCOUNT\", "
+				+ "\"compatibleGroups\": [null]}}"), "stacking.compatibleGroups[0]", "NOT_NULL");
+	}
+
+	@Test
+	void anAmountIsAtMostOneBillionAndWeekdaysAreASet() throws Exception {
+		assertInvalidConfig(create(promotion(code(), "FIXED_AMOUNT", Long.MAX_VALUE, null, null)), "benefit.value",
+				"OUT_OF_RANGE");
+		assertInvalidConfig(create(promotion(code(), "FIXED_AMOUNT", 1_000_000_001, null, null)), "benefit.value",
+				"OUT_OF_RANGE");
+		assertThat(create(promotion(code(), "FIXED_AMOUNT", 1_000_000_000, null, null)).getStatus()).isEqualTo(201);
+
+		String id = id(create(withExtra(promotion(code(), "PERCENTAGE", 1000, null, null),
+				"\"eligibility\": {\"weekdays\": [5, 1, 5, 1]}")));
+		assertThat(JsonPath.<List<Integer>>read(fetch(id).getContentAsString(), "$.eligibility.weekdays"))
+			.containsExactly(1, 5);
+	}
+
+	@Test
+	void resumingAfterTheStartWasMovedLaterWaitsForTheStart() throws Exception {
+		Instant later = this.clock.instant().plus(Duration.ofDays(2)).truncatedTo(ChronoUnit.SECONDS);
+		String id = id(create(promotion(code(), "PERCENTAGE", 1000, null, null)));
+		assertStatus(action(id, "schedule", "\"v0\""), "ACTIVE", "\"v1\"");
+		assertStatus(action(id, "pause", "\"v1\""), "PAUSED", "\"v2\"");
+		assertThat(edit(id, "\"v2\"", "{\"startsAt\": \"%s\"}".formatted(later)).getStatus()).isEqualTo(200);
+
+		assertStatus(action(id, "resume", "\"v3\""), "SCHEDULED", "\"v4\"");
+		assertThat(JsonPath.<String>read(fetch(id).getContentAsString(), "$.status")).isEqualTo("SCHEDULED");
+		assertThat(list("status=ACTIVE")).doesNotContain(id);
+		assertThat(list("status=SCHEDULED")).contains(id);
+	}
+
+	@Test
 	void compatibleGroupsGoOnlyWithSelectedGroupStacking() throws Exception {
 		String base = promotion(code(), "PERCENTAGE", 1000, null, null);
 		assertInvalidConfig(create(base.replace("\"mode\": \"EXCLUSIVE\"",
