@@ -85,7 +85,8 @@ import vn.hayi.shop.shared.time.BranchTime;
  * Catalog resolver and the slot calendar are fakes behind their {@code api} ports; their own behaviour is tested in
  * their modules.
  */
-@SpringBootTest
+// Promotions in checkout are on here; they stay off elsewhere until Create Order takes them (BE #262).
+@SpringBootTest(properties = "hayi.promotion.checkout-enabled=true")
 @AutoConfigureMockMvc
 @Import({ TestcontainersConfiguration.class, CheckoutPreviewTest.FakeSlotsConfiguration.class })
 class CheckoutPreviewTest {

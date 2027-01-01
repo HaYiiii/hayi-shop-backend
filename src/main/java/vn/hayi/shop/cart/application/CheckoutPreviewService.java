@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -74,10 +75,18 @@ public class CheckoutPreviewService {
 
 	private final PromotionPricing pricing;
 
+	/**
+	 * Off until Create Order gives the same discounts (BE #262): a preview must never show a total lower than the
+	 * Order placed from it (API 03, Decision BT2).
+	 */
+	private final boolean promotionsInCheckout;
+
 	CheckoutPreviewService(CartRepository carts, CatalogSelectionResolver resolver, PickupSlots slots,
 			CustomerProfiles customers, CustomerContacts contacts, PaymentMethodConfigs paymentMethods,
-			PromotionPricing pricing) {
+			PromotionPricing pricing,
+			@Value("${hayi.promotion.checkout-enabled:false}") boolean promotionsInCheckout) {
 		this.pricing = pricing;
+		this.promotionsInCheckout = promotionsInCheckout;
 		this.carts = carts;
 		this.resolver = resolver;
 		this.slots = slots;
@@ -96,10 +105,10 @@ public class CheckoutPreviewService {
 		CustomerProfiles.Summary profile = profile(userId);
 		Cart cart = this.carts.findActive(profile.customerId(), branchId).orElse(null);
 		List<Item> items = (cart != null) ? cart.getItems().stream().map(Item::of).toList() : List.of();
-		// Promotions apply in the preview (Decision BT); Create Order takes them with the usage it consumes (BE #262).
+		// Promotions apply in the preview (Decision BT) once Create Order takes them with its usage (BE #262).
 		return evaluate(profile.customerId(), (cart != null) ? cart.getId() : null,
 				(cart != null) ? cart.getVersion() : 0, items, branchId, request, defaultRecipient(userId, profile),
-				new Promotions(true, (cart != null) ? cart.getCouponCode() : null))
+				new Promotions(this.promotionsInCheckout, (cart != null) ? cart.getCouponCode() : null))
 			.preview();
 	}
 

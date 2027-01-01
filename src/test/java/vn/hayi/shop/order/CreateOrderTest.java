@@ -1,6 +1,7 @@
 package vn.hayi.shop.order;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 import java.time.Instant;
 import java.time.LocalTime;
@@ -15,12 +16,27 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 
 import com.jayway.jsonpath.JsonPath;
 import vn.hayi.shop.cart.api.CheckoutForOrders;
 import vn.hayi.shop.payment.PaymentConfigFixtures;
 import vn.hayi.shop.platform.persistence.UuidBinary;
+import vn.hayi.shop.promotion.domain.CouponCode;
+import vn.hayi.shop.promotion.domain.CouponCodeRepository;
+import vn.hayi.shop.promotion.domain.Promotion;
+import vn.hayi.shop.promotion.domain.PromotionConfig;
+import vn.hayi.shop.promotion.domain.PromotionConfig.ActivationType;
+import vn.hayi.shop.promotion.domain.PromotionConfig.Benefit;
+import vn.hayi.shop.promotion.domain.PromotionConfig.BenefitType;
+import vn.hayi.shop.promotion.domain.PromotionConfig.Eligibility;
+import vn.hayi.shop.promotion.domain.PromotionConfig.Scope;
+import vn.hayi.shop.promotion.domain.PromotionConfig.ScopeType;
+import vn.hayi.shop.promotion.domain.PromotionConfig.Stacking;
+import vn.hayi.shop.promotion.domain.PromotionConfig.StackingGroup;
+import vn.hayi.shop.promotion.domain.PromotionConfig.StackingMode;
+import vn.hayi.shop.promotion.domain.PromotionRepository;
 import vn.hayi.shop.shared.time.BranchTime;
 
 /**
@@ -31,6 +47,12 @@ class CreateOrderTest extends CustomerOrderTestSupport {
 
 	@Autowired
 	CheckoutForOrders checkoutForOrders;
+
+	@Autowired
+	PromotionRepository promotions;
+
+	@Autowired
+	CouponCodeRepository couponCodes;
 
 	@Test
 	void anOrderIsPendingWithItsPaymentOutboxEventAndTheCartConverted() throws Exception {
@@ -93,6 +115,44 @@ class CreateOrderTest extends CustomerOrderTestSupport {
 				+ " WHERE customer_id = (SELECT customer_id FROM ord_order WHERE id = UUID_TO_BIN(?))", orderId))
 			.containsEntry("status", "CONVERTED").containsEntry("converted", orderId);
 		assertThat(cartItems(this.customer, this.branch)).as("no ACTIVE Cart any more").isZero();
+	}
+
+	/**
+	 * Until Create Order gives Promotions (BE #262), the preview shows none either: the Order is never placed at a
+	 * total higher than the preview showed (API 03, Decision BT2).
+	 */
+	@Test
+	void thePreviewNeverShowsADiscountTheOrderDoesNotGive() throws Exception {
+		Instant now = this.clock.instant();
+		Promotion automatic = Promotion.draft(promotion(ActivationType.AUTOMATIC), now);
+		automatic.schedule(now);
+		this.promotions.save(automatic);
+		Promotion coupon = Promotion.draft(promotion(ActivationType.COUPON), now);
+		coupon.schedule(now);
+		this.promotions.save(coupon);
+		String code = "O" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase();
+		this.couponCodes.save(CouponCode.issue(coupon.getId(), code, now));
+		add(this.customer, this.branch, 2);
+		MockHttpServletResponse attached = perform(this.customer,
+				put("/api/customer/v1/branches/" + this.branch + "/cart/coupon").contentType(MediaType.APPLICATION_JSON)
+					.content("{\"couponCode\": \"%s\"}".formatted(code)));
+		assertThat(attached.getStatus()).as(attached.getContentAsString()).isEqualTo(200);
+
+		String preview = preview(this.customer, this.branch);
+		MockHttpServletResponse created = create(this.customer, order(this.branch, preview, null), UUID.randomUUID());
+
+		assertThat(JsonPath.<List<?>>read(preview, "$.appliedPromotions")).isEmpty();
+		assertThat(JsonPath.<Integer>read(preview, "$.totals.grandTotal")).isEqualTo(140000);
+		assertThat(created.getStatus()).as(created.getContentAsString()).isEqualTo(201);
+		assertThat(JsonPath.<Integer>read(created.getContentAsString(), "$.grandTotal"))
+			.isEqualTo(JsonPath.<Integer>read(preview, "$.totals.grandTotal"));
+	}
+
+	private PromotionConfig promotion(ActivationType activation) {
+		return new PromotionConfig("O" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(),
+				"Giảm 10%", null, activation, 0, null, null, new Benefit(BenefitType.PERCENTAGE, 1000, null),
+				new Scope(ScopeType.ORDER, null), new Stacking(StackingMode.STACKABLE, StackingGroup.ORDER_DISCOUNT, null),
+				new Eligibility(List.of(this.branch), null, null, null, null, null, false), null, null, null);
 	}
 
 	@Test
