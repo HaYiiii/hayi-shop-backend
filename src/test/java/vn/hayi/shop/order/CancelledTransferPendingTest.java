@@ -13,11 +13,13 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 
 import com.jayway.jsonpath.JsonPath;
 import vn.hayi.shop.identity.BackofficeAuth.Session;
+import vn.hayi.shop.notification.application.PaymentReminderService;
 import vn.hayi.shop.platform.persistence.UuidBinary;
 import vn.hayi.shop.shared.id.UuidV7;
 
@@ -28,6 +30,9 @@ import vn.hayi.shop.shared.id.UuidV7;
  * system Refund (BR3, G6), or reject it, which gives back nothing.
  */
 class CancelledTransferPendingTest extends CustomerOrderTestSupport {
+
+	@Autowired
+	PaymentReminderService reminders;
 
 	Session manager;
 
@@ -191,6 +196,17 @@ class CancelledTransferPendingTest extends CustomerOrderTestSupport {
 		assertThat(settlement()).as("nothing more to give back").isEqualTo("REFUNDED");
 		assertThat(refunds()).hasSize(1);
 		assertThat(queueLabels()).as("Decision BR5").containsExactly("CANCELLED_TRANSFER_PENDING");
+		this.clock.freezeAt(Instant.now().plus(Duration.ofMinutes(15)));
+		try {
+			this.reminders.run();
+		}
+		finally {
+			this.clock.reset();
+		}
+		assertThat(count("SELECT COUNT(*) FROM ntf_notification WHERE notification_type = 'PAYMENT_REVIEW_REMINDER'"
+				+ " AND source_id = ?", UuidBinary.toBytes(this.reported)))
+			.as("BR4 with BR5: the manager is reminded")
+			.isEqualTo(1);
 		MockHttpServletResponse verified = verify(this.reported, 20_000);
 		assertThat(verified.getStatus()).as(verified.getContentAsString()).isEqualTo(200);
 		assertThat(settlement()).isEqualTo("CANCELLED");
