@@ -206,6 +206,15 @@ public class BranchService implements BranchDirectory {
 
 	@Override
 	@Transactional(readOnly = true)
+	public List<BranchLabel> activeBranches() {
+		return this.branches.findByStatusOrderByBranchCode(BranchStatus.ACTIVE)
+			.stream()
+			.map(branch -> new BranchLabel(branch.getId(), branch.getName(), branch.getTimezone()))
+			.toList();
+	}
+
+	@Override
+	@Transactional(readOnly = true)
 	public void requireConfigurable(UUID branchId) {
 		find(branchId).requireNotClosed();
 	}
