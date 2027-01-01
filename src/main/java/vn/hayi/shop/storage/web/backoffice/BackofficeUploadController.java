@@ -25,10 +25,11 @@ import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.storage.application.UploadService;
 
 /**
- * Backoffice uploads (API 06 §1, Decision AF): images, and refund evidence since BE #186. The request schema limits
- * purpose, type, size and checksum format (AF1), so anything else is a {@code 400} before it reaches the service. The
- * permission follows the purpose, at any scope (API 06 §1.1, M1): images are catalog master data
- * ({@code CATALOG_MANAGE}); refund evidence is for who pays Refunds back ({@code REFUND_PROCESS}).
+ * Backoffice uploads (API 06 §1, Decision AF): images, refund evidence since BE #186 and expense receipts since BE
+ * #242. The request schema limits purpose, type, size and checksum format (AF1), so anything else is a {@code 400}
+ * before it reaches the service. The permission follows the purpose (API 06 §1.1, M1): images are catalog master data
+ * ({@code CATALOG_MANAGE}) and refund evidence is for who pays Refunds back ({@code REFUND_PROCESS}), both at any
+ * scope; an expense receipt needs {@code EXPENSE_MANAGE} store-wide (Decision BP2).
  */
 @RestController
 class BackofficeUploadController implements UploadsApi {

@@ -31,7 +31,7 @@ import vn.hayi.shop.storage.api.StoredObjectLinks;
  * <ul>
  * <li><b>Orphan File Cleanup</b>: an upload never finalized ({@code PENDING_UPLOAD} past {@code upload_expires_at} +
  * {@code hayi.storage.cleanup.orphan-threshold}, default 1 hour), one that {@code FAILED} that long ago, and an
- * {@code ACTIVE} object of a purpose with {@link StoredObjectLinks} (payment evidence) that nothing links
+ * {@code ACTIVE} object of a purpose with {@link StoredObjectLinks} (evidence, expense receipts) that nothing links
  * {@code hayi.storage.cleanup.unlinked-age} (default 7 days) after its finalize, in the private bucket only.</li>
  * <li><b>Storage Deletion Cleanup</b>: {@code ARCHIVED} (the business dropped its link, W7 / AG) for
  * {@code hayi.storage.cleanup.deletion-grace}, default 7 days, counted from {@code archived_at}.</li>
