@@ -131,7 +131,7 @@ class PaymentHoldAutoCancelTest extends CustomerOrderTestSupport {
 	}
 
 	@Test
-	void aReportedTransferStaffNeverVerifiedDoesNotSaveTheOrder() {
+	void aReportedTransferStaffNeverVerifiedDoesNotSaveTheOrder() throws Exception {
 		UUID reported = UuidV7.generate();
 		this.jdbc.sql("""
 				INSERT INTO pay_payment_transaction (id, payment_id, transaction_code, method, amount, status,
@@ -148,6 +148,18 @@ class PaymentHoldAutoCancelTest extends CustomerOrderTestSupport {
 
 		// Decision BJ3: only verified money counts; a report is not money (Payment §9.7).
 		assertThat(orderStatus()).isEqualTo("CANCELLED");
+
+		// Decision BR1, BR3: the job's cancel keeps the report, and Staff can still verify it into a Refund.
+		MockHttpServletResponse verified = perform(this.manager,
+				post(path() + "/transactions/" + reported + "/verify")
+					.header("Idempotency-Key", UUID.randomUUID().toString())
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("{\"receivedAmount\": 20000, \"providerReference\": \"FT-BJ3-" + reported + "\"}"));
+		assertThat(verified.getStatus()).as(verified.getContentAsString()).isEqualTo(200);
+		assertThat(settlement()).isEqualTo("CANCELLED");
+		assertThat(count("SELECT COUNT(*) FROM pay_refund WHERE payment_id = UUID_TO_BIN(?) AND status = 'REQUESTED'"
+				+ " AND amount = 20000 AND requested_by_user_id IS NULL", this.paymentId))
+			.isEqualTo(1);
 	}
 
 	@Test

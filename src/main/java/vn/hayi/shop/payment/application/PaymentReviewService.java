@@ -46,6 +46,13 @@ class PaymentReviewService implements PaymentReviews {
 	/** Neither cancelled nor refunded: money is still collected, so the collection labels apply (BH1, BK10). */
 	private static final String OPEN_FOR_COLLECTION = "p.settlement_status NOT IN ('CANCELLED', 'REFUNDED')";
 
+	/**
+	 * The Payment of a cancelled Order: {@code CANCELLED}, or {@code REFUNDED} after it (Decision BR5). Must match
+	 * {@code Facts.orderCancelled} with {@code Facts.closed}.
+	 */
+	private static final String ORDER_CANCELLED = "(p.settlement_status = 'CANCELLED'"
+			+ " OR (p.settlement_status = 'REFUNDED' AND p.cancelled_at IS NOT NULL))";
+
 	/** The SQL of each label; the queue shows a Payment when one holds. Must match {@link ReviewLabel#of}. */
 	private static final Map<ReviewLabel, String> LABEL_SQL = new LinkedHashMap<>();
 
@@ -64,6 +71,10 @@ class PaymentReviewService implements PaymentReviews {
 				+ " AND h.released_at IS NULL AND h.held_until > :now)");
 		// a cancelled or refunded Payment collects nothing more: only its refund labels hold (Decision BK10)
 		LABEL_SQL.replaceAll((label, sql) -> "(" + OPEN_FOR_COLLECTION + " AND " + sql + ")");
+		// the exception (Decision BR2): a reported transfer of a cancelled Order waits for Staff; its source is the
+		// PENDING_VERIFICATION one below
+		LABEL_SQL.put(ReviewLabel.CANCELLED_TRANSFER_PENDING, "(" + ORDER_CANCELLED + " AND EXISTS (SELECT 1"
+				+ " FROM pay_payment_transaction t WHERE t.payment_id = p.id AND t.status = 'CUSTOMER_REPORTED'))");
 		LABEL_SQL.put(ReviewLabel.REFUND_REQUESTED, "EXISTS (SELECT 1 FROM pay_refund r WHERE r.payment_id = p.id"
 				+ " AND r.status = 'REQUESTED' AND r.requested_by_user_id IS NULL)");
 		LABEL_SQL.put(ReviewLabel.REFUND_APPROVAL_REQUIRED, "EXISTS (SELECT 1 FROM pay_refund r"
@@ -142,6 +153,7 @@ class PaymentReviewService implements PaymentReviews {
 		List<Row> rows = this.jdbc.sql("""
 				SELECT p.id, p.order_id, p.payment_method, p.payable_amount, p.required_prepayment_amount,
 				  p.verified_net_paid_amount, p.settlement_status, p.workflow_state, p.payment_due_at,
+				  p.cancelled_at IS NOT NULL AS order_cancelled,
 				  EXISTS (SELECT 1 FROM pay_payment_transaction t WHERE t.payment_id = p.id
 				    AND t.status = 'CUSTOMER_REPORTED') AS has_reported,
 				  EXISTS (SELECT 1 FROM pay_payment_transaction t WHERE t.payment_id = p.id
@@ -190,7 +202,7 @@ class PaymentReviewService implements PaymentReviews {
 				payment.getPaidAmount() - payment.getRefundedAmount(), payment.getPaymentDueAt(),
 				attempts.stream().anyMatch(t -> t.getStatus() == TransactionStatus.CUSTOMER_REPORTED),
 				attempts.stream().anyMatch(t -> t.getStatus() == TransactionStatus.SUCCEEDED),
-				!active.isEmpty(), openRefunds);
+				!active.isEmpty(), openRefunds, payment.isOrderCancelled());
 		long open = refunds.stream().filter(r -> r.getStatus().isOpen()).mapToLong(Refund::getAmount).sum();
 		return new StaffPayment(payment.getId(), payment.getOrderId(), payment.getBranchId(),
 				payment.getPaymentMethod().name(), payment.getPrepaymentRequirement(), payment.getPayableAmount(),
@@ -341,7 +353,8 @@ class PaymentReviewService implements PaymentReviews {
 						rs.getLong("verified_net_paid_amount"), instant(rs, "payment_due_at"),
 						rs.getBoolean("has_reported"), rs.getBoolean("has_verified"), rs.getBoolean("has_hold"),
 						new ReviewLabel.OpenRefunds(rs.getBoolean("has_system_refund"),
-								rs.getBoolean("has_staff_refund"), rs.getBoolean("has_refund_in_progress"))));
+								rs.getBoolean("has_staff_refund"), rs.getBoolean("has_refund_in_progress")),
+							"CANCELLED".equals(rs.getString("settlement_status")) || rs.getBoolean("order_cancelled")));
 	}
 
 	private static Instant instant(ResultSet rs, String column) throws SQLException {

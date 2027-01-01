@@ -47,7 +47,7 @@ class PaymentReminderQueries implements PaymentReminders {
 				SELECT t.id, t.payment_id, p.order_id, p.branch_id, t.amount, t.customer_reported_at
 				FROM pay_payment_transaction t JOIN pay_payment p ON p.id = t.payment_id
 				WHERE t.status = 'CUSTOMER_REPORTED' AND t.customer_reported_at >= ? AND t.customer_reported_at <= ?
-				  AND p.settlement_status NOT IN ('CANCELLED', 'REFUNDED')
+				  AND (p.settlement_status <> 'REFUNDED' OR p.cancelled_at IS NOT NULL)
 				ORDER BY t.customer_reported_at
 				""").params(utc(from), utc(until))
 			.query((rs, n) -> new WaitingTransfer(UuidBinary.fromBytes(rs.getBytes(1)),

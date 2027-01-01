@@ -57,10 +57,13 @@ class PaymentSettlementService implements PaymentSettlements {
 
 	private final Clock clock;
 
+	private final PaymentRefundService refunds;
+
 	private final RandomGenerator random = new SecureRandom();
 
 	PaymentSettlementService(PaymentRepository payments, PaymentTransactionRepository transactions,
-			AuditRecorder audit, OutboxWriter outbox, Clock clock) {
+			AuditRecorder audit, OutboxWriter outbox, Clock clock, PaymentRefundService refunds) {
+		this.refunds = refunds;
 		this.payments = payments;
 		this.transactions = transactions;
 		this.audit = audit;
@@ -88,12 +91,33 @@ class PaymentSettlementService implements PaymentSettlements {
 		}
 		// Before the change: the query flushes, and must not find this transaction's own new reference.
 		requireUnusedReference(PaymentMethod.MANUAL_QR_TRANSFER, reference);
+		boolean late = payment.isOrderCancelled();
+		if (late) {
+			requireReported(transaction);
+		}
 		transaction.verify(input.receivedAmount(), reference, actor.userId(), now);
 		save(transaction);
-		payment.received(input.receivedAmount(), stillReported(paymentId, transactionId), now);
+		if (late) {
+			payment.receivedAfterCancel(input.receivedAmount(), stillReported(paymentId, transactionId), now);
+		}
+		else {
+			payment.received(input.receivedAmount(), stillReported(paymentId, transactionId), now);
+		}
 		finish(payment, "PAYMENT_VERIFY", before, transactionId, from, transaction, input.note(), actor, now,
 				Map.of("receivedAmount", input.receivedAmount(), "expectedAmount", transaction.getAmount(),
 						"providerReference", reference));
+		if (late) {
+			// Decision BR3: the Order is cancelled, so the money goes back as in G6 (system Refund REQUESTED).
+			this.refunds.requestForLateTransfer(payment, input.receivedAmount(), now);
+		}
+	}
+
+	/** Decision BR3: on a cancelled Payment only a transfer the Customer reported can still be settled. */
+	private static void requireReported(PaymentTransaction transaction) {
+		if (transaction.getStatus() != TransactionStatus.CUSTOMER_REPORTED) {
+			throw new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_INVALID_STATE, "Transaction "
+					+ transaction.getId() + " is " + transaction.getStatus() + " on a cancelled Payment");
+		}
 	}
 
 	@Override
@@ -104,9 +128,18 @@ class PaymentSettlementService implements PaymentSettlements {
 		Map<String, Object> before = snapshot(payment);
 		PaymentTransaction transaction = transaction(paymentId, transactionId);
 		String from = transaction.getStatus().name();
+		boolean late = payment.isOrderCancelled();
+		if (late) {
+			requireReported(transaction);
+		}
 		transaction.reject(reason, now);
 		save(transaction);
-		payment.transfersSettled(stillReported(paymentId, transactionId), now);
+		if (late) {
+			payment.transfersSettledAfterCancel(stillReported(paymentId, transactionId), now);
+		}
+		else {
+			payment.transfersSettled(stillReported(paymentId, transactionId), now);
+		}
 		finish(payment, "PAYMENT_REJECT", before, transactionId, from, transaction, reason, actor, now, Map.of());
 	}
 

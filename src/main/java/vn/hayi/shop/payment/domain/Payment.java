@@ -120,6 +120,13 @@ public class Payment {
 	 * @return whether it was cancelled now (not before)
 	 */
 	public boolean cancelForOrder(Instant now) {
+		if (this.settlementStatus == SettlementStatus.REFUNDED && this.cancelledAt == null) {
+			// Decision BR5: everything was given back before the cancel; the status and the Refunds stay, but the
+			// Payment now belongs to a cancelled Order, so a transfer still reported can be settled.
+			this.cancelledAt = now;
+			this.updatedAt = now;
+			return false;
+		}
 		if (this.settlementStatus == SettlementStatus.CANCELLED || this.settlementStatus == SettlementStatus.REFUNDED) {
 			return false;
 		}
@@ -195,6 +202,57 @@ public class Payment {
 		this.settlementStatus = (net >= this.payableAmount) ? SettlementStatus.PAID
 				: (net > 0) ? SettlementStatus.PARTIALLY_PAID : SettlementStatus.UNPAID;
 		transfersSettled(stillReported, now);
+	}
+
+	/**
+	 * Decision BR3: a transfer the Customer reported before the Order was cancelled is verified late: money that came
+	 * is still money (BD1), so {@code amount} adds to {@code paidAmount}, the Payment stays {@code CANCELLED}, and the
+	 * caller requests its Refund (G6). The workflow state follows what still waits for Staff.
+	 * @param stillReported another {@code CUSTOMER_REPORTED} transaction still waits for Staff
+	 * @throws DomainException {@code PAYMENT_TRANSACTION_INVALID_STATE} when the Payment is not {@code CANCELLED}
+	 */
+	public void receivedAfterCancel(long amount, boolean stillReported, Instant now) {
+		if (amount <= 0) {
+			throw new IllegalArgumentException("A receipt is positive: " + amount);
+		}
+		requireCancelled();
+		this.paidAmount = Math.addExact(this.paidAmount, amount);
+		// Decision BR5: a REFUNDED Payment holds money again, so it is back to CANCELLED until its new Refund completes.
+		this.settlementStatus = SettlementStatus.CANCELLED;
+		transfersSettledAfterCancel(stillReported, now);
+	}
+
+	public Instant getCancelledAt() {
+		return this.cancelledAt;
+	}
+
+	/**
+	 * Decision BR3: Staff settled (verified or rejected) a reported transfer of a cancelled Order; nothing else changes.
+	 * @param stillReported another {@code CUSTOMER_REPORTED} transaction still waits for Staff
+	 * @throws DomainException {@code PAYMENT_TRANSACTION_INVALID_STATE} when the Payment is not {@code CANCELLED}
+	 */
+	public void transfersSettledAfterCancel(boolean stillReported, Instant now) {
+		requireCancelled();
+		this.reviewRequiredAt = null;
+		this.reviewExpiresAt = null;
+		this.workflowState = stillReported ? PENDING_VERIFICATION : NONE;
+		this.updatedAt = now;
+	}
+
+	/**
+	 * The Order was cancelled (Decision BR3, BR5): the Payment is {@code CANCELLED}, or {@code REFUNDED} once the
+	 * Refunds of that cancel completed.
+	 */
+	public boolean isOrderCancelled() {
+		return this.settlementStatus == SettlementStatus.CANCELLED
+				|| (this.settlementStatus == SettlementStatus.REFUNDED && this.cancelledAt != null);
+	}
+
+	private void requireCancelled() {
+		if (!isOrderCancelled()) {
+			throw new DomainException(PaymentErrorCode.PAYMENT_TRANSACTION_INVALID_STATE,
+					"Payment " + this.id + " is " + this.settlementStatus + ", not of a cancelled Order");
+		}
 	}
 
 	/**

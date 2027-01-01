@@ -226,7 +226,12 @@ public class BranchPaymentReviews {
 	private Settled settled(UUID branchId, UUID paymentId) {
 		BranchPayment found = payment(branchId, paymentId);
 		// The same answer the confirm guard gives (Order §7.11–§7.12).
-		boolean eligible = this.obligations.prepaymentEligibility(found.payment().orderId()).eligible();
+		// A cancelled Order is never confirmed, whatever a late verify brought in (Decision BR3).
+		boolean cancelled = this.orders.findById(found.payment().orderId())
+			.map(order -> order.getStatus() == vn.hayi.shop.order.domain.OrderStatus.CANCELLED)
+			.orElse(false);
+		boolean eligible = !cancelled && !"CANCELLED".equals(found.payment().settlementStatus())
+				&& this.obligations.prepaymentEligibility(found.payment().orderId()).eligible();
 		return new Settled(found, eligible);
 	}
 
