@@ -66,6 +66,62 @@ class SoldOutDigestTest extends BranchMenuTestSupport {
 	}
 
 	@Test
+	void aStoppedItemTakenOffTheMenuIsNeitherCountedNorReopened() throws Exception {
+		staffAt(this.branch, "MANAGER");
+		Product unlisted = listedProduct(25000);
+		Product reopened = listedProduct(25000);
+		Product stillPaused = listedProduct(25000);
+		seedListing(unlisted.id(), "SOLD_OUT");
+		seedListing(reopened.id(), "SOLD_OUT");
+		seedListing(stillPaused.id(), "PAUSED");
+		at(9, 0);
+		assertThat(notices().getFirst()).containsEntry("body_rendered",
+				"3 món đang hết hoặc tạm ngưng, 0 món đã mở lại từ lần trước.");
+
+		unlist(unlisted.id());
+		seedListing(reopened.id(), "AVAILABLE");
+		at(21, 0);
+
+		assertThat(notices().getLast()).as("Decision BQ5: only an item still on sale reopens")
+			.containsEntry("body_rendered", "1 món đang hết hoặc tạm ngưng, 1 món đã mở lại từ lần trước.");
+	}
+
+	@Test
+	void aBranchWhoseDigestFailsDoesNotStopTheOtherBranches() throws Exception {
+		String other = branch(true);
+		staffAt(other, "MANAGER");
+		staffAt(this.branch, "MANAGER");
+		seedListing(listedProduct(25000).id(), "PAUSED");
+		// the other Branch has its own stop, listed there
+		String home = this.branch;
+		this.branch = other;
+		try {
+			seedListing(listedProduct(25000).id(), "PAUSED");
+		}
+		finally {
+			this.branch = home;
+		}
+		String first = this.jdbc.sql("""
+				SELECT BIN_TO_UUID(id) FROM brn_branch WHERE id IN (UUID_TO_BIN(?), UUID_TO_BIN(?))
+				ORDER BY branch_code LIMIT 1""").params(this.branch, other).query(String.class).single();
+		// an unreadable previous digest for whichever of the two runs first
+		this.jdbc.sql("""
+				INSERT INTO ntf_sold_out_digest (id, branch_id, digest_date, digest_slot, stopped_targets, sold_out_count,
+				  reopened_count, created_at)
+				VALUES (UUID_TO_BIN(UUID()), UUID_TO_BIN(?), ?, '21:00', '{"broken": true}', 0, 0, UTC_TIMESTAMP(6))""")
+			.params(first, DAY.minusDays(1))
+			.update();
+		String second = first.equals(this.branch) ? other : this.branch;
+
+		at(9, 0);
+
+		assertThat(this.jdbc.sql("SELECT COUNT(*) FROM ntf_notification WHERE notification_type = 'SOLD_OUT_DIGEST'"
+				+ " AND source_id = UUID_TO_BIN(?)").param(second).query(Long.class).single())
+			.as("the Branch after the failing one still gets its digest")
+			.isEqualTo(1);
+	}
+
+	@Test
 	void aBranchWithNothingStoppedTellsNoOneButKeepsTheDigestForTheNextCount() throws Exception {
 		staffAt(this.branch, "MANAGER");
 
