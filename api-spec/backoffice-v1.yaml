@@ -60,6 +60,8 @@ tags:
     description: Refunds of a Payment — request, approval, processing (API 05 §3.4, Payment §9.9)
   - name: Expenses
     description: The shop's expense ledger, Owner and Admin only (Expense §16B, API 18, Decision BO, BP)
+  - name: Promotions
+    description: Promotion config and lifecycle (API 11, Promotion §10)
 security:
   - accessCookie: []
 paths:
@@ -4515,6 +4517,250 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /promotions:
+    get:
+      tags: [Promotions]
+      operationId: listPromotions
+      summary: Promotions, newest first
+      description: |
+        `PROMOTION_VIEW` (API 11 §1). Offset paging (API README §5). `status` is the one seen now: `EXPIRED` and the
+        `ACTIVE` of a `SCHEDULED` Promotion whose `startsAt` has come are derived from the window. `branchId` keeps the
+        Promotions that apply there, those for every Branch included. `activeAt` keeps those running at that instant
+        (`SCHEDULED` or `ACTIVE`, inside the window; `PAUSED` is not running).
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/PromotionStatus' }
+        - name: activationType
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/PromotionActivationType' }
+        - name: branchId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+        - name: activeAt
+          in: query
+          required: false
+          schema: { type: string, format: date-time }
+        - name: page
+          in: query
+          required: false
+          description: 0-based; at most 10000 (API README §5), larger → `400`.
+          schema: { type: integer, format: int32, minimum: 0, maximum: 10000, default: 0 }
+        - name: size
+          in: query
+          required: false
+          schema: { type: integer, format: int32, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: One page of Promotions.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PromotionPage' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Promotions]
+      operationId: createPromotion
+      summary: Create a DRAFT Promotion
+      description: |
+        `PROMOTION_MANAGE` (API 11 §1). The payload of API 11 §2. What the engine cannot run, or does not run yet, is
+        `422 PROMOTION_INVALID_CONFIG` with `errors[] { field, code }`: S11 runs `benefit.type` `PERCENTAGE` (1–10000
+        basis points) or `FIXED_AMOUNT` (1–1,000,000,000 VND; the same cap for `maxDiscountAmount` and
+        `minEligibleSubtotal`) with `scope.type` `ORDER` and no `targets`; other types, a
+        `limits.perBranch` or a `riskPolicy` other than `NONE` are `NOT_SUPPORTED` (S19). `endsAt` not after `startsAt`
+        → `MUST_BE_AFTER_STARTS_AT`; `compatibleGroups` only and always with `STACKABLE_WITH_SELECTED_GROUPS`; a limit
+        < 1, a weekday outside 1–7 (ISO, 1 = Monday) → `OUT_OF_RANGE`; a time window whose `end` is not after its
+        `start` → `MUST_BE_AFTER_START`. A list sent as `null` or with a `null` item → `400 VALIDATION_FAILED`
+        (`NOT_NULL`, e.g. `eligibility.weekdays[0]`); repeated weekdays, fulfillment and order types are kept once.
+        `code` already used (case ignored) → `409 PROMOTION_CODE_TAKEN`; an unknown
+        `eligibility.branchIds` entry → `404 BRANCH_NOT_FOUND`. Audited. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PromotionCreateRequest' }
+      responses:
+        '201':
+          description: The new DRAFT.
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Location:
+              description: URL of the new Promotion.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Promotion' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/PromotionConflict' }
+        '422': { $ref: '#/components/responses/PromotionConfigInvalid' }
+  /promotions/{promotionId}:
+    parameters:
+      - name: promotionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Promotions]
+      operationId: getPromotion
+      summary: One Promotion with its usage
+      description: |
+        `PROMOTION_VIEW` (API 11 §1). Unknown → `404 PROMOTION_NOT_FOUND`.
+      responses:
+        '200':
+          description: The Promotion.
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Promotion' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Promotions]
+      operationId: updatePromotion
+      summary: Edit a DRAFT, SCHEDULED or PAUSED Promotion
+      description: |
+        `PROMOTION_MANAGE` (API 11 §1). JSON Merge Patch with the rules of create; the nested objects (`benefit`,
+        `scope`, `stacking`, `eligibility`, `limits`) are replaced as a whole. `ACTIVE`, `EXPIRED` or `ARCHIVED` → `409
+        PROMOTION_INVALID_TRANSITION`. Once used (`usage.lockedByUsage`), only `name`, `description` and a later
+        `endsAt` may change; anything else → `409 PROMOTION_LOCKED_BY_USAGE`. Outside `DRAFT`, an `endsAt` that has
+        passed → `422 PROMOTION_INVALID_CONFIG` (`endsAt`, `ALREADY_ENDED`). Requires `If-Match: "v{n}"` (missing →
+        `428`, stale → `412`). Changed fields are audited with old and new values; a patch that changes nothing keeps
+        the version. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: { $ref: '#/components/schemas/PromotionPatch' }
+      responses:
+        '200':
+          description: The Promotion after the edit.
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Promotion' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/PromotionConflict' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '422': { $ref: '#/components/responses/PromotionConfigInvalid' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+  /promotions/{promotionId}/schedule:
+    parameters:
+      - name: promotionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Promotions]
+      operationId: schedulePromotion
+      summary: Schedule a DRAFT
+      description: |
+        `PROMOTION_MANAGE` (API 11 §1). `DRAFT → SCHEDULED`, or `ACTIVE` at once when `startsAt` is empty or has come.
+        Not `DRAFT` → `409 PROMOTION_INVALID_TRANSITION`; `endsAt` already passed → `422 PROMOTION_INVALID_CONFIG`
+        (`endsAt`, `ALREADY_ENDED`). Requires `If-Match: "v{n}"`. Audited. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200': { $ref: '#/components/responses/PromotionMoved' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/PromotionConflict' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '422': { $ref: '#/components/responses/PromotionConfigInvalid' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+  /promotions/{promotionId}/pause:
+    parameters:
+      - name: promotionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Promotions]
+      operationId: pausePromotion
+      summary: Pause an ACTIVE Promotion
+      description: |
+        `PROMOTION_MANAGE` (API 11 §1). `ACTIVE → PAUSED`; otherwise `409 PROMOTION_INVALID_TRANSITION`. Requires
+        `If-Match: "v{n}"`. Audited. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200': { $ref: '#/components/responses/PromotionMoved' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/PromotionConflict' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+  /promotions/{promotionId}/resume:
+    parameters:
+      - name: promotionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Promotions]
+      operationId: resumePromotion
+      summary: Resume a PAUSED Promotion
+      description: |
+        `PROMOTION_MANAGE` (API 11 §1). `PAUSED → ACTIVE`, or `SCHEDULED` when an edit while paused moved `startsAt`
+        into the future; otherwise, an expired one included, `409
+        PROMOTION_INVALID_TRANSITION`. Requires `If-Match: "v{n}"`. Audited. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200': { $ref: '#/components/responses/PromotionMoved' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/PromotionConflict' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+  /promotions/{promotionId}/archive:
+    parameters:
+      - name: promotionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Promotions]
+      operationId: archivePromotion
+      summary: Archive a Promotion for good
+      description: |
+        `PROMOTION_MANAGE` (API 11 §1). Any status but `ARCHIVED` → `ARCHIVED`; already archived → `409
+        PROMOTION_INVALID_TRANSITION`. Requires `If-Match: "v{n}"`. Audited. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200': { $ref: '#/components/responses/PromotionMoved' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/PromotionConflict' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
 components:
   securitySchemes:
     accessCookie:
@@ -6221,6 +6467,173 @@ components:
           type: array
           items: { $ref: '#/components/schemas/Expense' }
         page: { $ref: './components/common.yaml#/components/schemas/OffsetPage' }
+    PromotionStatus:
+      type: string
+      enum: [DRAFT, SCHEDULED, ACTIVE, PAUSED, EXPIRED, ARCHIVED]
+      description: Promotion §10.3. `EXPIRED` is derived from `endsAt`, never set by an action.
+    PromotionActivationType:
+      type: string
+      enum: [AUTOMATIC, COUPON]
+    PromotionStackingGroup:
+      type: string
+      enum: [PRODUCT_DISCOUNT, ORDER_DISCOUNT, DELIVERY_DISCOUNT, LOYALTY_REWARD]
+    PromotionBenefit:
+      type: object
+      required: [type, value]
+      properties:
+        type: { type: string, enum: [PERCENTAGE, FIXED_AMOUNT, FREE_DELIVERY, FIXED_DELIVERY_DISCOUNT] }
+        value:
+          type: integer
+          format: int64
+          description: '`PERCENTAGE`: basis points (1000 = 10%); otherwise VND.'
+        maxDiscountAmount: { type: [integer, 'null'], format: int64, description: VND cap. }
+    PromotionTarget:
+      type: object
+      required: [type, id]
+      properties:
+        type: { type: string, enum: [PRODUCT, VARIANT, CATEGORY, COLLECTION] }
+        id: { type: string, format: uuid }
+        excluded: { type: boolean, default: false }
+    PromotionScope:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string, enum: [ORDER, PRODUCT, VARIANT, CATEGORY, COLLECTION, DELIVERY_FEE] }
+        targets:
+          type: array
+          maxItems: 500
+          items: { $ref: '#/components/schemas/PromotionTarget' }
+    PromotionStacking:
+      type: object
+      required: [mode, group]
+      properties:
+        mode: { type: string, enum: [EXCLUSIVE, STACKABLE, STACKABLE_WITH_SELECTED_GROUPS] }
+        group: { $ref: '#/components/schemas/PromotionStackingGroup' }
+        compatibleGroups:
+          type: array
+          items: { $ref: '#/components/schemas/PromotionStackingGroup' }
+    PromotionTimeWindow:
+      type: object
+      required: [start, end]
+      description: Local time in `Asia/Ho_Chi_Minh`; `start` inclusive, `end` exclusive and after `start`.
+      properties:
+        start: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', example: '07:00' }
+        end: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', example: '11:00' }
+    PromotionEligibility:
+      type: object
+      description: An empty list does not restrict; `branchIds` empty = every Branch (API 11 §2).
+      properties:
+        branchIds:
+          type: array
+          maxItems: 200
+          items: { type: string, format: uuid }
+        fulfillmentTypes:
+          type: array
+          items: { type: string, enum: [PICKUP, DELIVERY] }
+        orderTypes:
+          type: array
+          items: { type: string, enum: [INDIVIDUAL, GROUP] }
+        weekdays:
+          type: array
+          description: ISO, 1 = Monday.
+          items: { type: integer, format: int32 }
+        timeWindows:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/PromotionTimeWindow' }
+        minEligibleSubtotal:
+          type: [integer, 'null']
+          format: int64
+          description: VND, eligible Gross Product Subtotal before discounts, delivery excluded (Promotion §10.6).
+        firstOrderOnly: { type: boolean, default: false }
+    PromotionLimits:
+      type: object
+      description: '`null` = no limit.'
+      properties:
+        total: { type: [integer, 'null'], format: int32 }
+        perCustomer: { type: [integer, 'null'], format: int32 }
+        daily: { type: [integer, 'null'], format: int32 }
+        perBranch: { type: [integer, 'null'], format: int32, description: Not supported before S19. }
+    PromotionCreateRequest:
+      type: object
+      required: [code, name, activationType, benefit, scope, stacking]
+      properties:
+        code: { type: string, minLength: 1, maxLength: 64, description: 'Internal code, unique with case ignored.' }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        description: { type: [string, 'null'], maxLength: 1000 }
+        activationType: { $ref: '#/components/schemas/PromotionActivationType' }
+        priority: { type: integer, format: int32, default: 0 }
+        startsAt: { type: [string, 'null'], format: date-time }
+        endsAt: { type: [string, 'null'], format: date-time }
+        benefit: { $ref: '#/components/schemas/PromotionBenefit' }
+        scope: { $ref: '#/components/schemas/PromotionScope' }
+        stacking: { $ref: '#/components/schemas/PromotionStacking' }
+        eligibility: { $ref: '#/components/schemas/PromotionEligibility' }
+        limits: { $ref: '#/components/schemas/PromotionLimits' }
+        cancellationUsagePolicy: { type: string, enum: [RESTORE_USAGE, KEEP_USAGE], default: RESTORE_USAGE }
+        riskPolicy: { type: string, enum: [NONE, REQUIRE_VERIFICATION, REVIEW_REQUIRED], default: NONE }
+    PromotionPatch:
+      type: object
+      additionalProperties: false
+      description: |
+        JSON Merge Patch of a Promotion. Missing key = unchanged. `null` clears `description`, `startsAt` and
+        `endsAt`; the other keys cannot be `null`. A nested object replaces the current one as a whole.
+      properties:
+        code: { type: string, minLength: 1, maxLength: 64 }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        description: { type: [string, 'null'], maxLength: 1000 }
+        activationType: { $ref: '#/components/schemas/PromotionActivationType' }
+        priority: { type: integer, format: int32 }
+        startsAt: { type: [string, 'null'], format: date-time }
+        endsAt: { type: [string, 'null'], format: date-time }
+        benefit: { $ref: '#/components/schemas/PromotionBenefit' }
+        scope: { $ref: '#/components/schemas/PromotionScope' }
+        stacking: { $ref: '#/components/schemas/PromotionStacking' }
+        eligibility: { $ref: '#/components/schemas/PromotionEligibility' }
+        limits: { $ref: '#/components/schemas/PromotionLimits' }
+        cancellationUsagePolicy: { type: string, enum: [RESTORE_USAGE, KEEP_USAGE] }
+        riskPolicy: { type: string, enum: [NONE, REQUIRE_VERIFICATION, REVIEW_REQUIRED] }
+    PromotionUsage:
+      type: object
+      required: [usedCount, lockedByUsage]
+      properties:
+        usedCount: { type: integer, format: int64, description: 'Orders that consumed it, less the restored ones.' }
+        lockedByUsage:
+          type: boolean
+          description: Consumed at least once; only name, description and a later `endsAt` can still change.
+    Promotion:
+      type: object
+      required: [promotionId, code, name, description, activationType, status, priority, startsAt, endsAt, benefit,
+        scope, stacking, eligibility, limits, cancellationUsagePolicy, riskPolicy, usage, createdAt, updatedAt, version]
+      properties:
+        promotionId: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        description: { type: [string, 'null'] }
+        activationType: { $ref: '#/components/schemas/PromotionActivationType' }
+        status: { $ref: '#/components/schemas/PromotionStatus' }
+        priority: { type: integer, format: int32 }
+        startsAt: { type: [string, 'null'], format: date-time }
+        endsAt: { type: [string, 'null'], format: date-time }
+        benefit: { $ref: '#/components/schemas/PromotionBenefit' }
+        scope: { $ref: '#/components/schemas/PromotionScope' }
+        stacking: { $ref: '#/components/schemas/PromotionStacking' }
+        eligibility: { $ref: '#/components/schemas/PromotionEligibility' }
+        limits: { $ref: '#/components/schemas/PromotionLimits' }
+        cancellationUsagePolicy: { type: string, enum: [RESTORE_USAGE, KEEP_USAGE] }
+        riskPolicy: { type: string, enum: [NONE, REQUIRE_VERIFICATION, REVIEW_REQUIRED] }
+        usage: { $ref: '#/components/schemas/PromotionUsage' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { type: integer, format: int64 }
+    PromotionPage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Promotion' }
+        page: { $ref: './components/common.yaml#/components/schemas/OffsetPage' }
     CategoryStatus:
       type: string
       enum: [ACTIVE, ARCHIVED]
@@ -7225,6 +7638,23 @@ components:
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
+    PromotionConflict:
+      description: '`PROMOTION_CODE_TAKEN`, `PROMOTION_INVALID_TRANSITION` or `PROMOTION_LOCKED_BY_USAGE`'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    PromotionConfigInvalid:
+      description: '`PROMOTION_INVALID_CONFIG` with `errors[] { field, code }` (API 11 §2)'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    PromotionMoved:
+      description: The Promotion after the action.
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Promotion' }
     BusinessRuleViolated:
       description: '`AUTH_PASSWORD_POLICY_VIOLATION`'
       content:

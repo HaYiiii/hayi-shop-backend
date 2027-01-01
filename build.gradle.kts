@@ -108,6 +108,7 @@ val openApiGenerateTasks = openApiSurfaces.map { surface ->
 			"CollectionPatch" to "tools.jackson.databind.JsonNode",
 			"CustomerProfilePatch" to "tools.jackson.databind.JsonNode",
 			"ExpensePatch" to "tools.jackson.databind.JsonNode",
+			"PromotionPatch" to "tools.jackson.databind.JsonNode",
 			"TagPatch" to "tools.jackson.databind.JsonNode",
 			"OptionGroupPatch" to "tools.jackson.databind.JsonNode",
 			"OptionItemPatch" to "tools.jackson.databind.JsonNode",
