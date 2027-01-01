@@ -8,6 +8,8 @@ public enum PromotionErrorCode implements ErrorCode {
 
 	PROMOTION_NOT_FOUND(ErrorKind.NOT_FOUND),
 	PROMOTION_CODE_TAKEN(ErrorKind.CONFLICT),
+	/** With {@code errors[]}: the coupon codes sent that another code already uses, case ignored. */
+	COUPON_CODE_TAKEN(ErrorKind.CONFLICT),
 	/** With {@code errors[]}: a config the engine cannot run, or not supported yet (API 11 §2). */
 	PROMOTION_INVALID_CONFIG(ErrorKind.BUSINESS_RULE),
 	/** The lifecycle does not allow the action, or an edit, in the current status (API 11 §1). */

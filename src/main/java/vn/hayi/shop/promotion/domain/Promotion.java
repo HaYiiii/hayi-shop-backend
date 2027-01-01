@@ -335,6 +335,11 @@ public class Promotion {
 		this.riskPolicy = config.riskPolicy();
 	}
 
+	/** Only a {@code COUPON} Promotion is activated by codes (Promotion §10.2). */
+	public boolean isCoupon() {
+		return this.activationType == ActivationType.COUPON;
+	}
+
 	public UUID getId() {
 		return this.id;
 	}

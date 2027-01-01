@@ -4761,6 +4761,104 @@ paths:
         '409': { $ref: '#/components/responses/PromotionConflict' }
         '412': { $ref: '#/components/responses/VersionConflict' }
         '428': { $ref: '#/components/responses/PreconditionRequired' }
+  /promotions/{promotionId}/coupon-codes:
+    parameters:
+      - name: promotionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Promotions]
+      operationId: listCouponCodes
+      summary: The coupon codes of a Promotion, oldest first
+      description: |
+        `PROMOTION_VIEW` (API 11 §1). Offset paging (API README §5). Unknown Promotion → `404 PROMOTION_NOT_FOUND`.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/CouponCodeStatus' }
+        - name: page
+          in: query
+          required: false
+          description: 0-based; at most 10000 (API README §5), larger → `400`.
+          schema: { type: integer, format: int32, minimum: 0, maximum: 10000, default: 0 }
+        - name: size
+          in: query
+          required: false
+          schema: { type: integer, format: int32, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: One page of codes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CouponCodePage' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Promotions]
+      operationId: createCouponCodes
+      summary: Add coupon codes, typed in or generated
+      description: |
+        `PROMOTION_MANAGE` (API 11 §1). Exactly one of `codes` and `generate` (both or neither → `400
+        VALIDATION_FAILED`). Codes are stored in upper case and are unique across every Promotion with case ignored:
+        a typed code already used → `409 COUPON_CODE_TAKEN` with `errors[] { field: "codes[i]", code: TAKEN }` and
+        nothing is added; the same code twice in `codes` → `400` (`DUPLICATE`). `generate` draws `count` distinct
+        codes of `prefix` + `length` characters from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (no `0 O 1 I L`), avoiding codes
+        already used. Only a `COUPON` Promotion has codes (`422 PROMOTION_INVALID_CONFIG`, `activationType`,
+        `NOT_COUPON`); an `ARCHIVED` one → `409 PROMOTION_INVALID_TRANSITION`. With the same `Idempotency-Key` a
+        repeat returns the first answer and adds nothing. Audited. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CouponCodeCreateRequest' }
+      responses:
+        '201':
+          description: The codes added.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CouponCodeBatch' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/PromotionConflict' }
+        '422': { $ref: '#/components/responses/PromotionConfigInvalid' }
+  /promotions/{promotionId}/coupon-codes/{codeId}/disable:
+    parameters:
+      - name: promotionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: codeId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Promotions]
+      operationId: disableCouponCode
+      summary: Disable a coupon code
+      description: |
+        `PROMOTION_MANAGE` (API 11 §1). The code no longer activates the Promotion. Idempotent: disabling a disabled
+        code returns it unchanged and is not audited again. A code of another Promotion, or unknown → `404
+        PROMOTION_NOT_FOUND`. Audited. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: The disabled code.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CouponCode' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
 components:
   securitySchemes:
     accessCookie:
@@ -6634,6 +6732,55 @@ components:
           type: array
           items: { $ref: '#/components/schemas/Promotion' }
         page: { $ref: './components/common.yaml#/components/schemas/OffsetPage' }
+    CouponCodeStatus:
+      type: string
+      enum: [ACTIVE, DISABLED, EXHAUSTED]
+    CouponCodeGenerate:
+      type: object
+      required: [count, length]
+      properties:
+        count: { type: integer, format: int32, minimum: 1, maximum: 5000 }
+        prefix: { type: string, pattern: '^[A-Za-z0-9]{0,16}$', default: '' }
+        length: { type: integer, format: int32, minimum: 6, maximum: 16, description: Random characters after the prefix. }
+    CouponCodeCreateRequest:
+      type: object
+      description: Exactly one of `codes` (not empty) and `generate`.
+      properties:
+        codes:
+          type: array
+          maxItems: 500
+          items: { type: string, pattern: '^[A-Za-z0-9_-]{3,64}$' }
+        generate: { $ref: '#/components/schemas/CouponCodeGenerate' }
+    CouponCode:
+      type: object
+      required: [codeId, promotionId, code, status, assignedCustomerId, maxRedemptions, redeemedCount, validUntil,
+        createdAt, updatedAt]
+      properties:
+        codeId: { type: string, format: uuid }
+        promotionId: { type: string, format: uuid }
+        code: { type: string, description: Upper case. }
+        status: { $ref: '#/components/schemas/CouponCodeStatus' }
+        assignedCustomerId: { type: [string, 'null'], format: uuid, description: 'A personal voucher (Loyalty, S16).' }
+        maxRedemptions: { type: [integer, 'null'], format: int32 }
+        redeemedCount: { type: integer, format: int32 }
+        validUntil: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CouponCodeBatch:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CouponCode' }
+    CouponCodePage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CouponCode' }
+        page: { $ref: './components/common.yaml#/components/schemas/OffsetPage' }
     CategoryStatus:
       type: string
       enum: [ACTIVE, ARCHIVED]
@@ -7639,7 +7786,9 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
     PromotionConflict:
-      description: '`PROMOTION_CODE_TAKEN`, `PROMOTION_INVALID_TRANSITION` or `PROMOTION_LOCKED_BY_USAGE`'
+      description: |
+        `PROMOTION_CODE_TAKEN`, `COUPON_CODE_TAKEN` (with `errors[]`), `PROMOTION_INVALID_TRANSITION` or
+        `PROMOTION_LOCKED_BY_USAGE`
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
