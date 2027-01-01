@@ -18,11 +18,16 @@ public interface CouponCodeRepository extends JpaRepository<CouponCode, UUID> {
 
 	Optional<CouponCode> findByIdAndPromotionId(UUID id, UUID promotionId);
 
-	/** Oldest first, as created; a {@code null} status does not restrict. */
+	/**
+	 * Oldest first, as created; a {@code null} status or pattern does not restrict. {@code codePattern} is a LIKE
+	 * pattern with {@code \} as escape character.
+	 */
 	@Query(value = "select c from CouponCode c where c.promotionId = :promotionId"
-			+ " and (:status is null or c.status = :status) order by c.createdAt, c.id",
+			+ " and (:status is null or c.status = :status)"
+			+ " and (:codePattern is null or c.code like :codePattern escape '\\') order by c.createdAt, c.id",
 			countQuery = "select count(c) from CouponCode c where c.promotionId = :promotionId"
-					+ " and (:status is null or c.status = :status)")
-	Page<CouponCode> search(UUID promotionId, CouponCode.Status status, Pageable pageable);
+					+ " and (:status is null or c.status = :status)"
+					+ " and (:codePattern is null or c.code like :codePattern escape '\\')")
+	Page<CouponCode> search(UUID promotionId, CouponCode.Status status, String codePattern, Pageable pageable);
 
 }
