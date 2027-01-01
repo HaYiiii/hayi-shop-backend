@@ -63,11 +63,11 @@ class ExpenseEntryTest {
 
 	private static ExpenseEntry entry() {
 		return ExpenseEntry.manual(LocalDate.of(2027, 1, 5), ExpenseCategory.OTHER, 1000, null, "Nơi mua", null,
-				UUID.randomUUID(), NOW);
+				null, UUID.randomUUID(), NOW);
 	}
 
 	private static ExpenseEntry.Changes changes(Change<Long> amount, Change<String> vendorName) {
-		return new ExpenseEntry.Changes(Change.keep(), Change.keep(), amount, Change.keep(), vendorName,
+		return new ExpenseEntry.Changes(Change.keep(), Change.keep(), amount, Change.keep(), vendorName, Change.keep(),
 				Change.keep());
 	}
 

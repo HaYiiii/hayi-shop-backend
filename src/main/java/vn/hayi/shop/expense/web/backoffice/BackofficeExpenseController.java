@@ -14,6 +14,7 @@ import java.util.stream.Collectors;
 
 import jakarta.servlet.http.HttpServletRequest;
 
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -31,6 +32,7 @@ import vn.hayi.shop.platform.web.InvalidFieldsException;
 import vn.hayi.shop.platform.web.MergePatch;
 import vn.hayi.shop.platform.web.VersionTags;
 import vn.hayi.shop.platform.web.spec.backoffice.api.ExpensesApi;
+import vn.hayi.shop.platform.web.spec.backoffice.model.DownloadLinkDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.ExpenseCategoryAmountDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.ExpenseCategoryDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.ExpenseSummaryDto;
@@ -137,6 +139,15 @@ class BackofficeExpenseController implements ExpensesApi {
 			throw invalid("reason", "NOT_BLANK");
 		}
 		return withETag(this.expenses.voidExpense(expenseId, body.getReason(), expected, actor()));
+	}
+
+	@Override
+	@RequiresPermission(value = Permission.EXPENSE_VIEW, storeWide = true)
+	public ResponseEntity<DownloadLinkDto> getExpenseReceipt(UUID expenseId) {
+		ExpenseService.ReceiptLink link = this.expenses.receipt(expenseId);
+		return ResponseEntity.ok()
+			.cacheControl(CacheControl.noStore())
+			.body(new DownloadLinkDto(link.url().toString(), utc(link.expiresAt())));
 	}
 
 	/** Field limits follow ERD 17 and the {@code ExpensePatch} schema; anything else in the body is refused. */

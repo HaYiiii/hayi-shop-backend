@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -85,6 +86,12 @@ public class UploadService {
 		return new UploadIntent(object.getId(), put.url().toString(), put.headers(), object.getUploadExpiresAt(),
 				uploadPurpose.maxSizeBytes(),
 				uploadPurpose.allowedTypes().stream().map(FileType::mimeType).toList());
+	}
+
+	/** The purpose of an upload, for a permission that depends on it; empty when there is no such upload. */
+	@Transactional(readOnly = true)
+	public Optional<String> purposeOf(UUID storedObjectId) {
+		return this.objects.findById(storedObjectId).map(object -> object.getPurpose().name());
 	}
 
 	/**
