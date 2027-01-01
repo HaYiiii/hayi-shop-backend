@@ -5,6 +5,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
@@ -20,6 +21,7 @@ import tools.jackson.databind.JsonNode;
 
 import vn.hayi.shop.expense.application.ExpenseService;
 import vn.hayi.shop.expense.application.ExpenseService.ExpenseView;
+import vn.hayi.shop.expense.application.ExpenseSummaryService;
 import vn.hayi.shop.platform.idempotency.IdempotentCommands;
 import vn.hayi.shop.platform.security.AuthenticatedSession;
 import vn.hayi.shop.platform.security.ClientInfo;
@@ -29,7 +31,9 @@ import vn.hayi.shop.platform.web.InvalidFieldsException;
 import vn.hayi.shop.platform.web.MergePatch;
 import vn.hayi.shop.platform.web.VersionTags;
 import vn.hayi.shop.platform.web.spec.backoffice.api.ExpensesApi;
+import vn.hayi.shop.platform.web.spec.backoffice.model.ExpenseCategoryAmountDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.ExpenseCategoryDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.ExpenseSummaryDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.ExpenseCreateRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.ExpenseDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.ExpensePageDto;
@@ -54,8 +58,11 @@ class BackofficeExpenseController implements ExpensesApi {
 
 	private final Clock clock;
 
-	BackofficeExpenseController(ExpenseService expenses, IdempotentCommands idempotent, HttpServletRequest request,
-			Clock clock) {
+	private final ExpenseSummaryService summaries;
+
+	BackofficeExpenseController(ExpenseService expenses, ExpenseSummaryService summaries,
+			IdempotentCommands idempotent, HttpServletRequest request, Clock clock) {
+		this.summaries = summaries;
 		this.expenses = expenses;
 		this.idempotent = idempotent;
 		this.request = request;
@@ -74,6 +81,20 @@ class BackofficeExpenseController implements ExpensesApi {
 		return ResponseEntity.ok(new ExpensePageDto(
 				found.items().stream().map(BackofficeExpenseController::toDto).toList(), new ProductPagePageDto(
 						found.number(), found.size(), found.totalElements(), found.totalPages())));
+	}
+
+	@Override
+	@RequiresPermission(value = Permission.EXPENSE_VIEW, storeWide = true)
+	public ResponseEntity<ExpenseSummaryDto> getExpenseSummary(String month, UUID branchId) {
+		ExpenseSummaryService.Summary summary = this.summaries.monthly(YearMonth.parse(month), branchId);
+		return ResponseEntity.ok(new ExpenseSummaryDto(summary.month().toString(), summary.cashCollected(),
+				summary.refunded(), summary.income(), summary.expenseTotal(),
+				summary.byCategory()
+					.stream()
+					.map(total -> new ExpenseCategoryAmountDto(ExpenseCategoryDto.fromValue(total.category()),
+							total.amount()))
+					.toList(),
+				summary.net()));
 	}
 
 	@Override
