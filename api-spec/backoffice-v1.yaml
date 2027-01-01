@@ -18,6 +18,8 @@ servers:
 tags:
   - name: Notifications
     description: The signed-in Staff user's Notification Center (API 15 §1, Notification §14.7)
+  - name: NotificationSettings
+    description: The signed-in user's notification settings and quiet hours (API 15 §2, Notification §14.5–14.6)
   - name: Auth
     description: Backoffice login, MFA, step-up, session, CSRF and the caller's access (API 01-security §5–6, §8, Decision K, L, M)
   - name: Branches
@@ -2305,12 +2307,13 @@ paths:
     post:
       tags: [Uploads]
       operationId: createUpload
-      summary: Ask for a pre-signed URL to upload one image or refund evidence
+      summary: Ask for a pre-signed URL to upload one image, refund evidence or expense receipt
       description: |
-        The permission follows the purpose (API 06 §1.1, BE #186), at any Branch: `PRODUCT_IMAGE` /
-        `CATEGORY_IMAGE` → `CATALOG_MANAGE`; `REFUND_EVIDENCE` (private, for a Refund's `complete`) →
-        `REFUND_PROCESS`; holding neither, or not the one the purpose needs → `403 PERMISSION_DENIED`. A declared
-        type outside the purpose's list (images: jpeg/png/webp; refund evidence: also pdf → else `contentType`
+        The permission follows the purpose (API 06 §1.1): `PRODUCT_IMAGE` / `CATEGORY_IMAGE` → `CATALOG_MANAGE` and
+        `REFUND_EVIDENCE` (private, for a Refund's `complete`) → `REFUND_PROCESS`, both at any Branch (BE #186);
+        `EXPENSE_RECEIPT` (private, for an expense) → `EXPENSE_MANAGE` store-wide (Decision BP2, BE #242). Not holding
+        the one the purpose needs → `403 PERMISSION_DENIED`. A declared
+        type outside the purpose's list (images: jpeg/png/webp; evidence and receipts: also pdf → else `contentType`
         `NOT_ALLOWED`), more than 5 MB or a malformed checksum → `400` (Decision AF1). Returns the `PUT` to send the bytes to, valid 10
         minutes, with the headers it was signed with, then call `finalize`. Requires `X-CSRF-Token`.
       parameters:
@@ -2340,8 +2343,8 @@ paths:
       operationId: finalizeUpload
       summary: Check the uploaded bytes and make the file usable
       description: |
-        `CATALOG_MANAGE` or `REFUND_PROCESS`; only the user who asked for the upload (else `403`). A PDF (refund
-        evidence) has no `width` / `height`. The server reads the object (Decision
+        `CATALOG_MANAGE`, `REFUND_PROCESS` or `EXPENSE_MANAGE`; only the user who asked for the upload (else `403`), and
+        an `EXPENSE_RECEIPT` needs `EXPENSE_MANAGE` store-wide again. A PDF has no `width` / `height`. The server reads the object (Decision
         AF2): missing → `422 UPLOAD_NOT_FOUND_IN_STORAGE` (upload, then finalize again); over 5 MB →
         `422 UPLOAD_TOO_LARGE`; real type not jpeg/png/webp or not the declared one → `422 UPLOAD_MIME_MISMATCH`;
         SHA-256 differs → `422 UPLOAD_CHECKSUM_MISMATCH` (these three end the intent). Readable size → `ACTIVE` with
@@ -3078,6 +3081,56 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /me/notification-settings:
+    get:
+      tags: [NotificationSettings]
+      operationId: getMyStaffNotificationSettings
+      summary: The signed-in Staff user's notification settings
+      description: |
+        API 15 §2: locale, quiet hours and one preference per category × channel; the same settings as the user's
+        Customer side, since they belong to the user. A user who never saved any gets the defaults (every category on,
+        no quiet hours) at version 0. No permission needed.
+      responses:
+        '200':
+          description: The settings.
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    put:
+      tags: [NotificationSettings]
+      operationId: updateMyStaffNotificationSettings
+      summary: Save the signed-in Staff user's notification settings
+      description: |
+        API 15 §2, Notification §14.5–14.6. Replaces locale and quiet hours (`null` = none); each listed preference
+        sets that category × channel, unlisted ones keep their value. Quiet hours may cross midnight (start after
+        end), in `Asia/Ho_Chi_Minh` time; start = end → `400`. Turning off a mandatory category →
+        `422 NOTIFICATION_PREFERENCE_MANDATORY`. Requires `If-Match` (missing → `428`, stale → `412`) and
+        `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotificationSettingsUpdate' }
+      responses:
+        '200':
+          description: The settings after the save.
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationSettings' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '412': { $ref: '#/components/responses/VersionConflict' }
+        '422': { $ref: '#/components/responses/BusinessRuleViolated' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
   /notifications:
     get:
       tags: [Notifications]
@@ -4307,6 +4360,35 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/ExpenseRuleViolated' }
+  /expenses/summary:
+    get:
+      tags: [Expenses]
+      operationId: getExpenseSummary
+      summary: A month's money in and out
+      description: |
+        `EXPENSE_VIEW`, store-wide (Decision BP2). A cash flow of the month in `Asia/Ho_Chi_Minh`, not accounting
+        profit (Expense §16B.6): `cashCollected` is what arrived in confirmed payments (Report §15.2), `refunded` the
+        Refunds completed in the month (§15.4), `income = cashCollected − refunded`; `expenseTotal` and `byCategory`
+        are the `ACTIVE` expenses by `paidOn`; `net = income − expenseTotal`. With `branchId`, only that Branch's
+        payments and expenses count: shop-wide expenses are not allocated. A category without expenses is left out.
+      parameters:
+        - name: month
+          in: query
+          required: true
+          schema: { type: string, pattern: '^(19|2[0-9])[0-9]{2}-(0[1-9]|1[0-2])$' }
+          example: '2027-01'
+        - name: branchId
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The totals.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExpenseSummary' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /expenses/{expenseId}:
     parameters:
       - name: expenseId
@@ -4401,6 +4483,30 @@ paths:
         '409': { $ref: '#/components/responses/ExpenseConflict' }
         '412': { $ref: '#/components/responses/VersionConflict' }
         '428': { $ref: '#/components/responses/PreconditionRequired' }
+  /expenses/{expenseId}/receipt:
+    parameters:
+      - name: expenseId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Expenses]
+      operationId: getExpenseReceipt
+      summary: A short-lived link to the receipt of an expense
+      description: |
+        `EXPENSE_VIEW`, store-wide (Decision BP2, API 06 §2). A signed `GET` of the private `EXPENSE_RECEIPT` object,
+        valid 5 minutes; ask again for a new one. A voided expense keeps its receipt. Unknown expense → `404
+        EXPENSE_NOT_FOUND`; no receipt, or it is no longer usable → `404 EXPENSE_RECEIPT_NOT_FOUND`.
+        `Cache-Control: no-store`.
+      responses:
+        '200':
+          description: The link.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DownloadLink' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
 components:
   securitySchemes:
     accessCookie:
@@ -4566,6 +4672,69 @@ components:
       description: '`"v{version}"` of the resource (API README §8).'
       schema: { type: string }
   schemas:
+    NotificationCategory:
+      type: string
+      enum: [ORDER_UPDATES, PAYMENT, DIGEST, PROMOTION]
+      description: |
+        What a preference turns on or off (API 15 §2). `ORDER_UPDATES` and `PAYMENT` carry the mandatory classes
+        (§14.5) and cannot be turned off.
+    NotificationChannel:
+      type: string
+      enum: [IN_APP]
+      description: The channel of a preference; only the in-app Notification Center so far.
+    QuietHours:
+      type: object
+      description: |
+        `HH:mm` in `Asia/Ho_Chi_Minh` time, end exclusive; may cross midnight (`22:00`–`07:00`). Non-critical
+        notifications created inside wait until `end`; the critical classes never wait (§14.6).
+      required: [start, end]
+      properties:
+        start: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        end: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+    NotificationPreference:
+      type: object
+      required: [category, channel, enabled, mandatory]
+      properties:
+        category: { $ref: '#/components/schemas/NotificationCategory' }
+        channel: { $ref: '#/components/schemas/NotificationChannel' }
+        enabled: { type: boolean }
+        mandatory: { type: boolean, description: Cannot be turned off (§14.5). }
+    NotificationSettings:
+      type: object
+      description: The signed-in user's notification settings (API 15 §2), one preference per category × channel.
+      required: [locale, quietHours, preferences]
+      properties:
+        locale: { type: string, enum: [vi-VN] }
+        quietHours:
+          oneOf:
+            - { $ref: '#/components/schemas/QuietHours' }
+            - { type: 'null' }
+        preferences:
+          type: array
+          items: { $ref: '#/components/schemas/NotificationPreference' }
+    NotificationPreferenceUpdate:
+      type: object
+      required: [category, channel, enabled]
+      properties:
+        category: { $ref: '#/components/schemas/NotificationCategory' }
+        channel: { $ref: '#/components/schemas/NotificationChannel' }
+        enabled: { type: boolean }
+    NotificationSettingsUpdate:
+      type: object
+      description: |
+        A full replace of locale and quiet hours: a missing `quietHours` counts as `null` (no quiet hours), as
+        the saved ones are replaced either way. Send the current value (from GET) to keep it.
+      required: [locale, preferences]
+      properties:
+        locale: { type: string, enum: [vi-VN] }
+        quietHours:
+          oneOf:
+            - { $ref: '#/components/schemas/QuietHours' }
+            - { type: 'null' }
+        preferences:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/NotificationPreferenceUpdate' }
     NotificationState:
       type: string
       enum: [UNREAD, READ, ARCHIVED]
@@ -5536,12 +5705,14 @@ components:
         version: { type: integer, format: int64 }
     UploadPurpose:
       type: string
-      enum: [PRODUCT_IMAGE, CATEGORY_IMAGE, REFUND_EVIDENCE]
-      description: What the file is for (Decision AF1; `REFUND_EVIDENCE` since BE #186, private).
+      enum: [PRODUCT_IMAGE, CATEGORY_IMAGE, REFUND_EVIDENCE, EXPENSE_RECEIPT]
+      description: |
+        What the file is for (Decision AF1; `REFUND_EVIDENCE` since BE #186 and `EXPENSE_RECEIPT` since BE #242, both
+        private).
     UploadMimeType:
       type: string
       enum: [image/jpeg, image/png, image/webp, application/pdf]
-      description: '`application/pdf` only for `REFUND_EVIDENCE` (API 06 §1).'
+      description: '`application/pdf` only for `REFUND_EVIDENCE` and `EXPENSE_RECEIPT` (API 06 §1).'
     StaffAssignmentInput:
       type: object
       required: [branchId, assignmentType, effectiveFrom]
@@ -6014,6 +6185,26 @@ components:
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
         version: { type: integer, format: int64 }
+    ExpenseCategoryAmount:
+      type: object
+      required: [category, amount]
+      properties:
+        category: { $ref: '#/components/schemas/ExpenseCategory' }
+        amount: { type: integer, format: int64 }
+    ExpenseSummary:
+      type: object
+      description: API 18 §2. VND.
+      required: [month, cashCollected, refunded, income, expenseTotal, byCategory, net]
+      properties:
+        month: { type: string }
+        cashCollected: { type: integer, format: int64 }
+        refunded: { type: integer, format: int64 }
+        income: { type: integer, format: int64 }
+        expenseTotal: { type: integer, format: int64 }
+        byCategory:
+          type: array
+          items: { $ref: '#/components/schemas/ExpenseCategoryAmount' }
+        net: { type: integer, format: int64 }
     ExpensePage:
       type: object
       required: [items, page]

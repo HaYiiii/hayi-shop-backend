@@ -1,5 +1,6 @@
 package vn.hayi.shop.expense.application;
 
+import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -26,6 +27,8 @@ import vn.hayi.shop.shared.actor.ActorContext;
 import vn.hayi.shop.shared.concurrency.ExpectedVersion;
 import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.shared.patch.Change;
+import vn.hayi.shop.storage.api.StoredObjectInfo;
+import vn.hayi.shop.storage.api.StoredObjects;
 
 /** Records and reads the shop's expenses (Expense §16B, API 18 §1); a change is audited in the same transaction. */
 @Service
@@ -39,7 +42,11 @@ public class ExpenseService {
 
 	private final Clock clock;
 
-	ExpenseService(ExpenseEntryRepository expenses, BranchDirectory branches, AuditRecorder audit, Clock clock) {
+	private final StoredObjects storedObjects;
+
+	ExpenseService(ExpenseEntryRepository expenses, BranchDirectory branches, AuditRecorder audit, Clock clock,
+			StoredObjects storedObjects) {
+		this.storedObjects = storedObjects;
 		this.expenses = expenses;
 		this.branches = branches;
 		this.audit = audit;
@@ -60,6 +67,9 @@ public class ExpenseService {
 			Change<UUID> branchId, Change<String> vendorName, Change<String> note, Change<UUID> receiptObjectId) {
 	}
 
+	public record ReceiptLink(URI url, Instant expiresAt) {
+	}
+
 	/** A {@code null} field does not restrict; {@code from} and {@code to} are inclusive. */
 	public record Filter(LocalDate from, LocalDate to, String category, UUID branchId, String status) {
 	}
@@ -78,10 +88,12 @@ public class ExpenseService {
 		if (request.branchId() != null) {
 			this.branches.requireExists(request.branchId());
 		}
-		refuseReceipt(request.receiptObjectId());
+		if (request.receiptObjectId() != null) {
+			requireUsableReceipt(request.receiptObjectId());
+		}
 		ExpenseEntry entry = this.expenses.saveAndFlush(ExpenseEntry.manual(request.paidOn(),
 				ExpenseCategory.valueOf(request.category()), request.amount(), request.branchId(),
-				request.vendorName(), request.note(), actor.userId(), now));
+				request.vendorName(), request.note(), request.receiptObjectId(), actor.userId(), now));
 		record(actor, "EXPENSE_CREATE", entry, null, values(entry), null);
 		return view(entry);
 	}
@@ -98,10 +110,14 @@ public class ExpenseService {
 		if (branchId != null && !branchId.equals(entry.getBranchId())) {
 			this.branches.requireExists(branchId);
 		}
-		refuseReceipt(patch.receiptObjectId().applyTo(entry.getReceiptObjectId()));
+		// Only a newly sent receipt is checked: the stored one must not block an edit of the other fields.
+		UUID receiptObjectId = patch.receiptObjectId().applyTo(entry.getReceiptObjectId());
+		if (receiptObjectId != null && !receiptObjectId.equals(entry.getReceiptObjectId())) {
+			requireUsableReceipt(receiptObjectId);
+		}
 		ExpenseEntry.Diff diff = entry.edit(new ExpenseEntry.Changes(patch.paidOn(),
 				patch.category().map(ExpenseCategory::valueOf), patch.amount(), patch.branchId(), patch.vendorName(),
-				patch.note()), this.clock.instant());
+				patch.note(), patch.receiptObjectId()), this.clock.instant());
 		if (diff.isEmpty()) {
 			return view(entry);
 		}
@@ -133,11 +149,34 @@ public class ExpenseService {
 			.orElseThrow(() -> new DomainException(ExpenseErrorCode.EXPENSE_NOT_FOUND, "No expense " + expenseId));
 	}
 
-	/** No receipt can be uploaded yet, so no id names one (BE #242). */
-	private static void refuseReceipt(UUID receiptObjectId) {
-		if (receiptObjectId != null) {
-			throw new DomainException(ExpenseErrorCode.EXPENSE_RECEIPT_NOT_FOUND, "Unknown receipt " + receiptObjectId);
+	/** A signed link to the receipt, valid at most 5 minutes (API 06 §2). */
+	@Transactional(readOnly = true)
+	public ReceiptLink receipt(UUID expenseId) {
+		UUID receiptObjectId = find(expenseId).getReceiptObjectId();
+		if (receiptObjectId == null) {
+			throw new DomainException(ExpenseErrorCode.EXPENSE_RECEIPT_NOT_FOUND, "No receipt on " + expenseId);
 		}
+		return this.storedObjects.downloadLink(receiptObjectId)
+			.map(link -> new ReceiptLink(link.url(), link.expiresAt()))
+			.orElseThrow(() -> unknownReceipt(receiptObjectId));
+	}
+
+	/**
+	 * An {@code ACTIVE} {@code EXPENSE_RECEIPT}, under a shared lock until the link commits, so the cleanup of
+	 * unreferenced receipts cannot remove it in between.
+	 */
+	private void requireUsableReceipt(UUID receiptObjectId) {
+		boolean usable = this.storedObjects.findForUse(receiptObjectId)
+			.filter(info -> info.purpose() == StoredObjectInfo.Purpose.EXPENSE_RECEIPT)
+			.filter(StoredObjectInfo::isActive)
+			.isPresent();
+		if (!usable) {
+			throw unknownReceipt(receiptObjectId);
+		}
+	}
+
+	private static DomainException unknownReceipt(UUID receiptObjectId) {
+		return new DomainException(ExpenseErrorCode.EXPENSE_RECEIPT_NOT_FOUND, "Unknown receipt " + receiptObjectId);
 	}
 
 	private void record(Actor actor, String action, ExpenseEntry entry, Map<String, ?> before, Map<String, ?> after,
@@ -169,6 +208,7 @@ public class ExpenseService {
 		values.put("branchId", entry.getBranchId());
 		values.put("vendorName", entry.getVendorName());
 		values.put("note", entry.getNote());
+		values.put("receiptObjectId", entry.getReceiptObjectId());
 		return values;
 	}
 

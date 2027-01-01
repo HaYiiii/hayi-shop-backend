@@ -41,6 +41,14 @@ Hết hàng có hạn (BE #217, API 08 §3): job `sold-out-reopen` mở lại m�
 | `hayi.jobs.sold-out-reopen.interval` | `1m` | Chu kỳ job; món mở lại trễ nhất khoảng một chu kỳ sau `until` |
 | `hayi.jobs.sold-out-reopen.initial-delay` | `1m` | Chờ sau khi app khởi động |
 
+Giờ yên lặng (BE #228, Notification §14.6): thông báo không khẩn tạo trong giờ yên lặng của người nhận chờ tới hết giờ;
+job `notification-quiet-hours-release` đưa chúng vào Notification Center và báo lên stream SSE.
+
+| Thuộc tính | Mặc định | Ý nghĩa |
+|---|---|---|
+| `hayi.jobs.notification-quiet-hours-release.interval` | `1m` | Chu kỳ job; thông báo hiện trễ nhất khoảng một chu kỳ sau giờ kết thúc |
+| `hayi.jobs.notification-quiet-hours-release.initial-delay` | `1m` | Chờ sau khi app khởi động |
+
 Nhắc thanh toán (BE #229, Decision BM2, BM3): job `notification-payment-reminders` báo khách `PAYMENT_EXPIRING` khi mã QR
 còn 5 phút tới `expiresAt`, và báo Staff có `PAYMENT_VERIFY` tại chi nhánh `PAYMENT_REVIEW_REMINDER` khi chuyển khoản
 khách báo đã chờ 10 phút chưa ai xử lý (bỏ qua chuyển khoản báo quá 24 giờ). Mỗi giao dịch chỉ nhắc một lần.
