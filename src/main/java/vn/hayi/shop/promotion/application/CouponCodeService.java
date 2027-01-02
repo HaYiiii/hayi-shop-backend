@@ -141,9 +141,10 @@ public class CouponCodeService {
 					generate.prefix(), generate.length(), batch -> new HashSet<>(this.codes.findExisting(batch))));
 		};
 		List<CouponCode> issued = values.stream().map(code -> CouponCode.issue(promotionId, code, now)).toList();
-		// Inserted in code order, so two requests sharing codes take their unique-key locks in the same order: the
+		// Inserted in the unique key's order, so two requests sharing codes take their locks in the same order: the
 		// later one waits for the first and then fails on the duplicate, instead of both deadlocking (BE #275).
-		this.codes.saveAllAndFlush(issued.stream().sorted(Comparator.comparing(CouponCode::getCode)).toList());
+		this.codes.saveAllAndFlush(
+				issued.stream().sorted(Comparator.comparing(CouponCode::getCode, CouponCode.INDEX_ORDER)).toList());
 		Map<String, Object> after = new LinkedHashMap<>();
 		after.put("count", issued.size());
 		if (request instanceof NewCodes.Generate generate) {

@@ -1,6 +1,7 @@
 package vn.hayi.shop.promotion.domain;
 
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -80,6 +81,31 @@ public class CouponCode implements Persistable<UUID> {
 		coupon.updatedAt = now;
 		coupon.isNew = true;
 		return coupon;
+	}
+
+	/**
+	 * The order of the unique key on stored codes ({@code utf8mb4_0900_ai_ci}, ERD 10): {@code _}, then {@code -}, then
+	 * digits, then letters, a shorter prefix first. Java's own String order differs on {@code _} and {@code -}.
+	 * Inserting a batch in this order takes its unique-key locks in the same order as any other batch, so two
+	 * requests sharing codes cannot deadlock (BE #275). Only for normalized codes ({@code [A-Z0-9_-]}).
+	 */
+	public static final Comparator<String> INDEX_ORDER = (left, right) -> {
+		int shared = Math.min(left.length(), right.length());
+		for (int i = 0; i < shared; i++) {
+			int byRank = Integer.compare(rank(left.charAt(i)), rank(right.charAt(i)));
+			if (byRank != 0) {
+				return byRank;
+			}
+		}
+		return Integer.compare(left.length(), right.length());
+	};
+
+	private static int rank(char c) {
+		return switch (c) {
+			case '_' -> 0;
+			case '-' -> 1;
+			default -> (c >= '0' && c <= '9') ? 2 + (c - '0') : 12 + c;
+		};
 	}
 
 	/** The stored form of a code: upper case (ERD 10). */
