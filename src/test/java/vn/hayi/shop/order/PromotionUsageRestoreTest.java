@@ -184,7 +184,7 @@ class PromotionUsageRestoreTest extends CustomerOrderTestSupport {
 		assertThat(JsonPath.<List<Boolean>>read(body, "$.items[*].restorable")).containsExactly(false, false);
 		assertThat(JsonPath.<List<String>>read(body, "$.items[*].order.orderCode"))
 			.containsOnly(JsonPath.<String>read(created.getContentAsString(), "$.orderCode"));
-		assertThat(JsonPath.<String>read(body, "$.items[0].customer.phoneMasked")).contains("*")
+		assertThat(JsonPath.<String>read(body, "$.items[0].recipientPhoneMasked")).contains("*")
 			.doesNotContain(this.customer.phone().substring(3));
 		assertThat(JsonPath.<String>read(body, "$.items[0].restoredBy.userId")).isEqualTo(admin.toString());
 		assertThat(JsonPath.<Integer>read(body, "$.page.totalItems")).isEqualTo(2);

@@ -72,7 +72,7 @@ public class PromotionUsageLog {
 	 * @param restorable a {@code CONSUME} with no {@code RESTORE} yet
 	 */
 	public record Entry(UUID usageId, Instant occurredAt, String action, String source, long discountAmount,
-			String couponCode, UUID orderId, String orderCode, String customerName, String customerPhoneMasked,
+			String couponCode, UUID orderId, String orderCode, String recipientName, String recipientPhoneMasked,
 			UUID branchId, String branchName, UUID restoredById, String restoredByName, String reason,
 			boolean restorable) {
 	}

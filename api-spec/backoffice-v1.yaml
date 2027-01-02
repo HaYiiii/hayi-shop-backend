@@ -6690,8 +6690,8 @@ components:
     PromotionUsageEntry:
       type: object
       description: One row of the usage log (API 11 §1.2).
-      required: [usageId, occurredAt, action, source, discountAmount, couponCode, order, customer, branch, restoredBy,
-        reason, restorable]
+      required: [usageId, occurredAt, action, source, discountAmount, couponCode, order, recipientName,
+        recipientPhoneMasked, branch, restoredBy, reason, restorable]
       properties:
         usageId: { type: string, format: uuid }
         occurredAt: { type: string, format: date-time }
@@ -6708,13 +6708,12 @@ components:
           properties:
             orderId: { type: string, format: uuid }
             orderCode: { type: [string, 'null'] }
-        customer:
-          type: object
-          description: The Order's recipient as placed; the phone is always masked.
-          required: [name, phoneMasked]
-          properties:
-            name: { type: [string, 'null'] }
-            phoneMasked: { type: [string, 'null'] }
+        recipientName:
+          type: [string, 'null']
+          description: |
+            The Order's recipient as placed, as API 04 shows it. Not the Customer account: the use and the
+            per-customer limit belong to the account, which can differ from the recipient.
+        recipientPhoneMasked: { type: [string, 'null'], description: The recipient's phone, always masked. }
         branch:
           type: object
           required: [branchId, name]

@@ -42,7 +42,6 @@ import vn.hayi.shop.platform.web.MergePatch;
 import vn.hayi.shop.platform.web.VersionTags;
 import vn.hayi.shop.platform.web.spec.backoffice.api.PromotionsApi;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionUsageEntryBranchDto;
-import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionUsageEntryCustomerDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionUsageEntryDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionUsageEntryOrderDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionUsageEntryRestoredByDto;
@@ -173,7 +172,7 @@ class BackofficePromotionController implements PromotionsApi {
 				(entry.source() != null) ? PromotionUsageEntryDto.SourceEnum.fromValue(entry.source()) : null,
 				entry.discountAmount(), entry.couponCode(),
 				new PromotionUsageEntryOrderDto(entry.orderId(), entry.orderCode()),
-				new PromotionUsageEntryCustomerDto(entry.customerName(), entry.customerPhoneMasked()),
+				entry.recipientName(), entry.recipientPhoneMasked(),
 				new PromotionUsageEntryBranchDto(entry.branchId(), entry.branchName()),
 				(entry.restoredById() != null)
 						? new PromotionUsageEntryRestoredByDto(entry.restoredById(), entry.restoredByName()) : null,
