@@ -1,7 +1,6 @@
 package vn.hayi.shop.promotion.infrastructure;
 
-import java.sql.Timestamp;
-import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -52,26 +51,30 @@ class JdbcPromotionUsages implements PromotionUsages {
 	}
 
 	@Override
-	public Counts counts(UUID promotionId, UUID customerId, UUID branchId, Instant dayStart, Instant dayEnd) {
+	public Counts counts(UUID promotionId, UUID customerId, UUID branchId, LocalDate day) {
+		// The rows PromotionUsage moves; a missing row is 0 uses.
 		return this.jdbc.sql("""
-				SELECT COALESCE(SUM(CASE usage_action WHEN 'CONSUME' THEN 1 ELSE -1 END), 0) AS total,
-				       COALESCE(SUM(CASE WHEN customer_id = :customer
-				                         THEN CASE usage_action WHEN 'CONSUME' THEN 1 ELSE -1 END END), 0) AS by_customer,
-				       COALESCE(SUM(CASE WHEN branch_id = :branch
-				                         THEN CASE usage_action WHEN 'CONSUME' THEN 1 ELSE -1 END END), 0) AS at_branch,
-				       COALESCE(SUM(CASE WHEN occurred_at >= :dayStart AND occurred_at < :dayEnd
-				                         THEN CASE usage_action WHEN 'CONSUME' THEN 1 ELSE -1 END END), 0) AS on_day
-				FROM prm_promotion_usage
+				SELECT COALESCE(SUM(CASE WHEN counter_scope = 'TOTAL' THEN used_count END), 0) AS total,
+				       COALESCE(SUM(CASE WHEN counter_scope = 'CUSTOMER' AND scope_key = :customer
+				                         THEN used_count END), 0) AS by_customer,
+				       COALESCE(SUM(CASE WHEN counter_scope = 'BRANCH' AND scope_key = :branch THEN used_count END), 0)
+				         AS at_branch,
+				       COALESCE(SUM(CASE WHEN counter_scope = 'DAILY' AND scope_key = :day THEN used_count END), 0)
+				         AS on_day
+				FROM prm_usage_counter
 				WHERE promotion_id = :promotion
 				""")
 			.param("promotion", UuidBinary.toBytes(promotionId))
-			.param("customer", (customerId != null) ? UuidBinary.toBytes(customerId) : null)
-			.param("branch", UuidBinary.toBytes(branchId))
-			.param("dayStart", Timestamp.from(dayStart))
-			.param("dayEnd", Timestamp.from(dayEnd))
+			.param("customer", (customerId != null) ? hex(customerId) : "")
+			.param("branch", hex(branchId))
+			.param("day", day.toString())
 			.query((rs, n) -> new Counts(rs.getLong("total"), rs.getLong("by_customer"), rs.getLong("at_branch"),
 					rs.getLong("on_day")))
 			.single();
+	}
+
+	private static String hex(UUID id) {
+		return id.toString().replace("-", "");
 	}
 
 }

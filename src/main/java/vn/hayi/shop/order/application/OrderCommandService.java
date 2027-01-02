@@ -23,6 +23,7 @@ import vn.hayi.shop.order.domain.OrderStatus;
 import vn.hayi.shop.payment.api.PaymentObligations;
 import vn.hayi.shop.payment.api.PaymentObligations.PrepaymentEligibility;
 import vn.hayi.shop.platform.outbox.OutboxWriter;
+import vn.hayi.shop.promotion.api.PromotionUsage;
 import vn.hayi.shop.shared.actor.ActorContext;
 import vn.hayi.shop.shared.concurrency.ExpectedVersion;
 import vn.hayi.shop.shared.error.CommonErrorCode;
@@ -53,10 +54,13 @@ public class OrderCommandService {
 
 	private final Clock clock;
 
+	private final PromotionUsage usage;
+
 	private final PreparationChecklists checklists;
 
 	OrderCommandService(OrderRepository orders, PaymentObligations payments, SlotClaims slots, OutboxWriter outbox,
-			AuditRecorder audit, Clock clock, PreparationChecklists checklists) {
+			AuditRecorder audit, Clock clock, PreparationChecklists checklists, PromotionUsage usage) {
+		this.usage = usage;
 		this.orders = orders;
 		this.payments = payments;
 		this.slots = slots;
@@ -168,6 +172,7 @@ public class OrderCommandService {
 		this.orders.saveAndFlush(order);
 		if (command == Command.CANCEL) {
 			this.slots.releaseForCancellation(order.getCapacityClaimId(), orderId);
+			this.usage.restoreForCancellation(orderId, now);
 			this.payments.cancelForOrder(orderId);
 			this.outbox.append(CancelOrderService.ORDER_CANCELLED, "order", "Order", orderId,
 					new OrderCancelled(orderId, order.getOrderCode(), order.getCustomerId(), branchId, from.name(),

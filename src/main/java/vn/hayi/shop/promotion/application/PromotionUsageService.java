@@ -86,6 +86,97 @@ class PromotionUsageService implements PromotionUsage {
 		}
 	}
 
+	@Override
+	@Transactional(propagation = Propagation.MANDATORY)
+	public void restoreForCancellation(UUID orderId, Instant now) {
+		for (Consumed consumed : consumedBy(orderId, null)) {
+			lock(consumed.promotionId());
+			Promotion promotion = this.promotions.findById(consumed.promotionId()).orElseThrow();
+			if (promotion.config().cancellationUsagePolicy() == PromotionConfig.CancellationUsagePolicy.RESTORE_USAGE) {
+				restore(consumed, now);
+			}
+		}
+	}
+
+	/**
+	 * What an Order consumed: one row per Promotion ({@code promotionId} {@code null} = every one), sorted by Promotion
+	 * id like {@link #consume}'s locks.
+	 */
+	List<Consumed> consumedBy(UUID orderId, UUID promotionId) {
+		return this.jdbc.sql("""
+				SELECT promotion_id, coupon_code_id, order_id, customer_id, branch_id, discount_amount, occurred_at
+				FROM prm_promotion_usage
+				WHERE order_id = :order AND usage_action = 'CONSUME' AND (:promotion IS NULL OR promotion_id = :promotion)
+				ORDER BY promotion_id""")
+			.param("order", UuidBinary.toBytes(orderId))
+			.param("promotion", (promotionId != null) ? UuidBinary.toBytes(promotionId) : null)
+			.query((rs, n) -> new Consumed(UuidBinary.fromBytes(rs.getBytes("promotion_id")),
+					(rs.getBytes("coupon_code_id") != null) ? UuidBinary.fromBytes(rs.getBytes("coupon_code_id")) : null,
+					UuidBinary.fromBytes(rs.getBytes("order_id")), UuidBinary.fromBytes(rs.getBytes("customer_id")),
+					UuidBinary.fromBytes(rs.getBytes("branch_id")), rs.getLong("discount_amount"),
+					rs.getTimestamp("occurred_at").toInstant()))
+			.list();
+	}
+
+	/** One use an Order consumed. */
+	record Consumed(UUID promotionId, UUID couponCodeId, UUID orderId, UUID customerId, UUID branchId,
+			long discountAmount, Instant consumedAt) {
+	}
+
+	/**
+	 * Gives {@code consumed} back, the Promotion's row already locked: a {@code RESTORE} row (unique per Promotion and
+	 * Order, so a second restore inserts nothing and changes nothing), then each counter it moved and its coupon.
+	 * @return {@code false} when it was already restored
+	 */
+	boolean restore(Consumed consumed, Instant now) {
+		int inserted = this.jdbc.sql("""
+				INSERT IGNORE INTO prm_promotion_usage (id, promotion_id, coupon_code_id, order_id, customer_id,
+				  branch_id, usage_action, discount_amount, occurred_at)
+				VALUES (:id, :promotion, :code, :order, :customer, :branch, 'RESTORE', :amount, :at)""")
+			.param("id", UuidBinary.toBytes(UuidV7.generate()))
+			.param("promotion", UuidBinary.toBytes(consumed.promotionId()))
+			.param("code", (consumed.couponCodeId() != null) ? UuidBinary.toBytes(consumed.couponCodeId()) : null)
+			.param("order", UuidBinary.toBytes(consumed.orderId()))
+			.param("customer", UuidBinary.toBytes(consumed.customerId()))
+			.param("branch", UuidBinary.toBytes(consumed.branchId()))
+			.param("amount", consumed.discountAmount())
+			.param("at", now)
+			.update();
+		if (inserted == 0) {
+			return false;
+		}
+		// The counters consume moved: a limit's row exists only when it had the limit, and limits are locked once a
+		// Promotion has usage, so each existing row is one the Order moved. The daily one goes back on its own day.
+		String day = LocalDate.ofInstant(consumed.consumedAt(), BranchTime.DEFAULT_ZONE).toString();
+		List<Counter> counters = List.of(new Counter("TOTAL", "*", null), new Counter("DAILY", day, null),
+				new Counter("BRANCH", hex(consumed.branchId()), null),
+				new Counter("CUSTOMER", hex(consumed.customerId()), null));
+		for (Counter counter : counters) {
+			this.jdbc.sql("""
+					UPDATE prm_usage_counter SET used_count = used_count - 1, updated_at = :now, version = version + 1
+					WHERE promotion_id = :promotion AND counter_scope = :scope AND scope_key = :key AND used_count > 0""")
+				.param("now", now)
+				.param("promotion", UuidBinary.toBytes(consumed.promotionId()))
+				.param("scope", counter.scope())
+				.param("key", counter.key())
+				.update();
+		}
+		if (consumed.couponCodeId() != null) {
+			this.jdbc.sql("""
+					UPDATE prm_coupon_code
+					-- Left to right again: the status reads the count before it moves; DISABLED stays DISABLED.
+					SET status = CASE WHEN status = 'EXHAUSTED'
+					                       AND (max_redemptions IS NULL OR redeemed_count - 1 < max_redemptions)
+					                  THEN 'ACTIVE' ELSE status END,
+					    redeemed_count = redeemed_count - 1, updated_at = :now, version = version + 1
+					WHERE id = :id AND redeemed_count > 0""")
+				.param("now", now)
+				.param("id", UuidBinary.toBytes(consumed.couponCodeId()))
+				.update();
+		}
+		return true;
+	}
+
 	private void lock(UUID promotionId) {
 		boolean found = this.jdbc.sql("SELECT id FROM prm_promotion WHERE id = ? FOR UPDATE")
 			.param(UuidBinary.toBytes(promotionId))

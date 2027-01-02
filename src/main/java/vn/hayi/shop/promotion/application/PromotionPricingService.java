@@ -196,10 +196,8 @@ class PromotionPricingService implements PromotionPricing {
 			return true;
 		}
 		LocalDate today = LocalDate.ofInstant(request.orderedAt(), BranchTime.DEFAULT_ZONE);
-		Instant dayStart = today.atStartOfDay(BranchTime.DEFAULT_ZONE).toInstant();
-		Instant dayEnd = today.plusDays(1).atStartOfDay(BranchTime.DEFAULT_ZONE).toInstant();
 		PromotionUsages.Counts counts = this.usages.counts(promotion.getId(), request.customerId(), request.branchId(),
-				dayStart, dayEnd);
+				today);
 		return (limits.total() == null || counts.total() < limits.total())
 				&& (limits.perCustomer() == null || request.customerId() == null
 						|| counts.byCustomer() < limits.perCustomer())

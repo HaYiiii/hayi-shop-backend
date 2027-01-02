@@ -864,6 +864,18 @@ class CheckoutPreviewTest {
 					UuidBinary.toBytes(UuidV7.generate()), UuidBinary.toBytes(UuidV7.generate()),
 					UuidBinary.toBytes(this.branch), Instant.now())
 			.update();
+		// And the counters Create Order moves with it (the preview reads those, BE #263).
+		String day = java.time.LocalDate.ofInstant(Instant.now(), java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toString();
+		for (String[] counter : new String[][] { { "TOTAL", "*" }, { "DAILY", day },
+				{ "BRANCH", this.branch.toString().replace("-", "") } }) {
+			this.jdbc.sql("""
+					INSERT INTO prm_usage_counter (id, promotion_id, counter_scope, scope_key, used_count, updated_at)
+					VALUES (?, ?, ?, ?, 1, ?) ON DUPLICATE KEY UPDATE used_count = used_count + 1
+					""")
+				.params(UuidBinary.toBytes(UuidV7.generate()), UuidBinary.toBytes(promotion), counter[0], counter[1],
+						Instant.now())
+				.update();
+		}
 	}
 
 	private long usages(UUID promotion) {

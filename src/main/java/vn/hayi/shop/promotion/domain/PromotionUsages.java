@@ -1,6 +1,6 @@
 package vn.hayi.shop.promotion.domain;
 
-import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -20,13 +20,14 @@ public interface PromotionUsages {
 	Map<UUID, Summary> summaries(Collection<UUID> promotionIds);
 
 	/**
-	 * Net uses (consumed minus restored): all, by one Customer, at one Branch, and between {@code dayStart} and
-	 * {@code dayEnd}.
+	 * Net uses (consumed minus restored) on the limit counters an Order moves: all, by one Customer, at one Branch,
+	 * and on one day. The preview reads the same rows Create Order moves, so the two never disagree (BE #263).
 	 */
 	record Counts(long total, long byCustomer, long atBranch, long onDay) {
 	}
 
-	Counts counts(UUID promotionId, UUID customerId, UUID branchId, Instant dayStart, Instant dayEnd);
+	/** @param day the order day in {@code Asia/Ho_Chi_Minh} (BU1) */
+	Counts counts(UUID promotionId, UUID customerId, UUID branchId, LocalDate day);
 
 	default Summary summary(UUID promotionId) {
 		return summaries(List.of(promotionId)).get(promotionId);
