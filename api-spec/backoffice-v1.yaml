@@ -4897,6 +4897,84 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /promotions/{promotionId}/usages:
+    parameters:
+      - name: promotionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Promotions]
+      operationId: listPromotionUsages
+      summary: The Promotion's consume / restore log
+      description: |
+        `PROMOTION_VIEW` (API 11 §1.2). Newest first, offset paged (API README §5). `restorable` marks a `CONSUME`
+        with no `RESTORE` yet. A caller with `PROMOTION_VIEW` at some Branches only (MANAGER, STAFF) gets only those
+        Branches' rows, and the page counts only them; an `orderId` of another Branch → an empty page (API README
+        §3.1). Unknown Promotion → `404 PROMOTION_NOT_FOUND`.
+      parameters:
+        - name: orderId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+        - name: page
+          in: query
+          required: false
+          description: 0-based; at most 10000 (API README §5), larger → `400`.
+          schema: { type: integer, format: int32, minimum: 0, maximum: 10000, default: 0 }
+        - name: size
+          in: query
+          required: false
+          schema: { type: integer, format: int32, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: One page of the log.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PromotionUsagePage' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /promotions/{promotionId}/usages/{orderId}/restore:
+    parameters:
+      - name: promotionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: orderId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Promotions]
+      operationId: restorePromotionUsage
+      summary: Give an Order's use of the Promotion back by hand
+      description: |
+        `PROMOTION_OVERRIDE` with a fresh step-up (API 11 §1.2, API 01 §7.4): without it → `403 STEP_UP_REQUIRED`.
+        Gives the use back whatever the `cancellationUsagePolicy` or the Order's status (the Order does not change):
+        the counters (the daily one on the day the Order consumed it) and the coupon redemption. Audited
+        (`PROMOTION_USAGE_RESTORE`). Idempotent: already restored (by hand or by the cancel) → `200` with that entry,
+        nothing changes. Blank `reason` → `422 PROMOTION_REASON_REQUIRED`; no `CONSUME` of the Order for this Promotion
+        → `404 PROMOTION_USAGE_NOT_FOUND`. Requires `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PromotionUsageRestoreRequest' }
+      responses:
+        '200':
+          description: The RESTORE entry.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PromotionUsageEntry' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/PromotionReasonRequired' }
 components:
   securitySchemes:
     accessCookie:
@@ -6603,6 +6681,61 @@ components:
           type: array
           items: { $ref: '#/components/schemas/Expense' }
         page: { $ref: './components/common.yaml#/components/schemas/OffsetPage' }
+    PromotionUsagePage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/PromotionUsageEntry' }
+        page: { $ref: './components/common.yaml#/components/schemas/OffsetPage' }
+    PromotionUsageEntry:
+      type: object
+      description: One row of the usage log (API 11 §1.2).
+      required: [usageId, occurredAt, action, source, discountAmount, couponCode, order, recipientName,
+        recipientPhoneMasked, branch, restoredBy, reason, restorable]
+      properties:
+        usageId: { type: string, format: uuid }
+        occurredAt: { type: string, format: date-time }
+        action: { type: string, enum: [CONSUME, RESTORE] }
+        source:
+          type: [string, 'null']
+          enum: [ORDER_CANCEL, MANUAL, null]
+          description: '`RESTORE` only: by the Order''s cancellation or by hand; `null` on `CONSUME`.'
+        discountAmount: { type: integer, format: int64, description: VND the Order got from the Promotion. }
+        couponCode: { type: [string, 'null'] }
+        order:
+          type: object
+          required: [orderId, orderCode]
+          properties:
+            orderId: { type: string, format: uuid }
+            orderCode: { type: [string, 'null'] }
+        recipientName:
+          type: [string, 'null']
+          description: |
+            The Order's recipient as placed, as API 04 shows it. Not the Customer account: the use and the
+            per-customer limit belong to the account, which can differ from the recipient.
+        recipientPhoneMasked: { type: [string, 'null'], description: 'The recipient''s phone, always masked.' }
+        branch:
+          type: object
+          required: [branchId, name]
+          properties:
+            branchId: { type: string, format: uuid }
+            name: { type: [string, 'null'] }
+        restoredBy:
+          type: [object, 'null']
+          description: A manual `RESTORE` only.
+          required: [userId, name]
+          properties:
+            userId: { type: string, format: uuid }
+            name: { type: [string, 'null'] }
+        reason: { type: [string, 'null'], description: A manual `RESTORE` only. }
+        restorable: { type: boolean, description: 'A `CONSUME` with no `RESTORE` yet.' }
+    PromotionUsageRestoreRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, maxLength: 500 }
     PromotionStatus:
       type: string
       enum: [DRAFT, SCHEDULED, ACTIVE, PAUSED, EXPIRED, ARCHIVED]
@@ -7933,6 +8066,11 @@ components:
       description: |
         `PROMOTION_CODE_TAKEN`, `COUPON_CODE_TAKEN` (with `errors[]`), `PROMOTION_INVALID_TRANSITION` or
         `PROMOTION_LOCKED_BY_USAGE`
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    PromotionReasonRequired:
+      description: '`PROMOTION_REASON_REQUIRED`: a manual restore needs a reason (API 11 §1.2)'
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }

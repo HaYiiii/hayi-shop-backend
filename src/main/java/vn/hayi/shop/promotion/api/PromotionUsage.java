@@ -19,4 +19,12 @@ public interface PromotionUsage {
 	 */
 	void consume(UUID orderId, UUID customerId, UUID branchId, Instant orderedAt, List<PromotionPricing.Applied> applied);
 
+	/**
+	 * Gives back what a cancelled Order consumed (T5, Promotion §10.9), in the caller's transaction: each Promotion
+	 * whose {@code cancellationUsagePolicy} is {@code RESTORE_USAGE} gets its use and its coupon redemption back, on
+	 * the counters the Order moved (the daily one on the day it was placed); {@code KEEP_USAGE} keeps them. Idempotent:
+	 * a use already restored is not restored again.
+	 */
+	void restoreForCancellation(UUID orderId, Instant now);
+
 }

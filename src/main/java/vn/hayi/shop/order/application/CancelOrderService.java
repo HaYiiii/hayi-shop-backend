@@ -20,6 +20,7 @@ import vn.hayi.shop.order.domain.OrderRepository;
 import vn.hayi.shop.order.domain.OrderStatus;
 import vn.hayi.shop.payment.api.PaymentObligations;
 import vn.hayi.shop.platform.outbox.OutboxWriter;
+import vn.hayi.shop.promotion.api.PromotionUsage;
 import vn.hayi.shop.shared.actor.ActorContext;
 import vn.hayi.shop.shared.concurrency.ExpectedVersion;
 import vn.hayi.shop.shared.error.DomainException;
@@ -49,8 +50,11 @@ public class CancelOrderService {
 
 	private final Clock clock;
 
+	private final PromotionUsage usage;
+
 	CancelOrderService(OrderRepository orders, CustomerProfiles customers, SlotClaims slots,
-			PaymentObligations payments, OutboxWriter outbox, AuditRecorder audit, Clock clock) {
+			PaymentObligations payments, OutboxWriter outbox, AuditRecorder audit, Clock clock, PromotionUsage usage) {
+		this.usage = usage;
 		this.orders = orders;
 		this.customers = customers;
 		this.slots = slots;
@@ -81,6 +85,8 @@ public class CancelOrderService {
 		// inserts its Order, so the two never wait on each other in a cycle.
 		this.orders.saveAndFlush(order);
 		this.slots.releaseForCancellation(order.getCapacityClaimId(), orderId);
+		// T5: each Promotion's use comes back by its cancellation policy; after the slot, as T1 locks them (BE #263).
+		this.usage.restoreForCancellation(orderId, now);
 		this.payments.cancelForOrder(orderId);
 		this.outbox.append(ORDER_CANCELLED, "order", "Order", orderId, new OrderCancelled(orderId,
 				order.getOrderCode(), order.getCustomerId(), order.getBranchId(), from, reasonCode, "CUSTOMER", now));
@@ -139,6 +145,8 @@ public class CancelOrderService {
 		}
 		this.orders.saveAndFlush(order);
 		this.slots.releaseForCancellation(order.getCapacityClaimId(), orderId);
+		// T5: each Promotion's use comes back by its cancellation policy; after the slot, as T1 locks them (BE #263).
+		this.usage.restoreForCancellation(orderId, now);
 		this.payments.cancelForOrder(orderId);
 		this.outbox.append(ORDER_CANCELLED, "order", "Order", orderId, new OrderCancelled(orderId,
 				order.getOrderCode(), order.getCustomerId(), order.getBranchId(), from, reasonCode, "JOB", now));

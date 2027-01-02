@@ -36,10 +36,17 @@ import vn.hayi.shop.platform.security.Permission;
 import vn.hayi.shop.platform.security.PermissionEvaluator;
 import vn.hayi.shop.platform.security.PermissionScope;
 import vn.hayi.shop.platform.security.RequiresPermission;
+import vn.hayi.shop.platform.security.RequiresStepUp;
 import vn.hayi.shop.platform.web.InvalidFieldsException;
 import vn.hayi.shop.platform.web.MergePatch;
 import vn.hayi.shop.platform.web.VersionTags;
 import vn.hayi.shop.platform.web.spec.backoffice.api.PromotionsApi;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionUsageEntryBranchDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionUsageEntryDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionUsageEntryOrderDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionUsageEntryRestoredByDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionUsagePageDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionUsageRestoreRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.CouponCodeBatchDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.CouponCodeCreateRequestDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.CouponCodeDto;
@@ -68,6 +75,7 @@ import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionTargetDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionTimeWindowDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionUsageDto;
 import vn.hayi.shop.promotion.api.PromotionPricing;
+import vn.hayi.shop.promotion.application.PromotionUsageLog;
 import vn.hayi.shop.promotion.application.CouponCodeService;
 import vn.hayi.shop.promotion.application.PromotionAdminService;
 import vn.hayi.shop.promotion.application.PromotionAdminService.PromotionView;
@@ -106,9 +114,12 @@ class BackofficePromotionController implements PromotionsApi {
 
 	private final PermissionEvaluator permissions;
 
+	private final PromotionUsageLog usages;
+
 	BackofficePromotionController(PromotionAdminService promotions, IdempotentCommands idempotent,
 			HttpServletRequest request, JsonMapper json, Validator validator, CouponCodeService coupons,
-			PromotionSimulationService simulations, PermissionEvaluator permissions) {
+			PromotionSimulationService simulations, PermissionEvaluator permissions, PromotionUsageLog usages) {
+		this.usages = usages;
 		this.promotions = promotions;
 		this.simulations = simulations;
 		this.permissions = permissions;
@@ -131,6 +142,44 @@ class BackofficePromotionController implements PromotionsApi {
 		return ResponseEntity.ok(new PromotionPageDto(
 				found.items().stream().map(BackofficePromotionController::toDto).toList(), new ProductPagePageDto(
 						found.number(), found.size(), found.totalElements(), found.totalPages())));
+	}
+
+	@Override
+	@RequiresPermission(Permission.PROMOTION_VIEW)
+	public ResponseEntity<PromotionUsagePageDto> listPromotionUsages(UUID promotionId, UUID orderId, Integer page,
+			Integer size) {
+		// The log names recipients and Orders: a Branch role sees only its Branches' rows (API README §3.1).
+		PermissionScope scope = this.permissions.scopeOf(AuthenticatedSession.require().userId(),
+				Permission.PROMOTION_VIEW);
+		PromotionUsageLog.Page found = this.usages.list(promotionId, orderId,
+				scope.everyBranch() ? null : scope.branchIds(), (page != null) ? page : 0, (size != null) ? size : 20);
+		return ResponseEntity.ok(new PromotionUsagePageDto(
+				found.items().stream().map(BackofficePromotionController::toDto).toList(), new ProductPagePageDto(
+						found.number(), found.size(), found.totalElements(), found.totalPages())));
+	}
+
+	@Override
+	@RequiresPermission(Permission.PROMOTION_OVERRIDE)
+	@RequiresStepUp
+	public ResponseEntity<PromotionUsageEntryDto> restorePromotionUsage(UUID promotionId, UUID orderId,
+			PromotionUsageRestoreRequestDto body, String xCsrfToken) {
+		ClientInfo client = ClientInfo.from(this.request);
+		return ResponseEntity.ok(toDto(this.usages.restore(promotionId, orderId, body.getReason(),
+				new PromotionUsageLog.Actor(AuthenticatedSession.require().userId(), client.ipAddress(),
+						client.userAgent()))));
+	}
+
+	private static PromotionUsageEntryDto toDto(PromotionUsageLog.Entry entry) {
+		return new PromotionUsageEntryDto(entry.usageId(), entry.occurredAt().atOffset(ZoneOffset.UTC),
+				PromotionUsageEntryDto.ActionEnum.fromValue(entry.action()),
+				(entry.source() != null) ? PromotionUsageEntryDto.SourceEnum.fromValue(entry.source()) : null,
+				entry.discountAmount(), entry.couponCode(),
+				new PromotionUsageEntryOrderDto(entry.orderId(), entry.orderCode()),
+				entry.recipientName(), entry.recipientPhoneMasked(),
+				new PromotionUsageEntryBranchDto(entry.branchId(), entry.branchName()),
+				(entry.restoredById() != null)
+						? new PromotionUsageEntryRestoredByDto(entry.restoredById(), entry.restoredByName()) : null,
+				entry.reason(), entry.restorable());
 	}
 
 	@Override
