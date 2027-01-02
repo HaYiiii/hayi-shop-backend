@@ -148,7 +148,13 @@ class BackofficePromotionTest {
 		assertInvalidConfig(create(promotion(code(), "PERCENTAGE", 1000, "2027-01-01T00:00:00Z",
 				"2027-01-01T00:00:00Z")), "endsAt", "MUST_BE_AFTER_STARTS_AT");
 		assertInvalidConfig(create(promotion(code(), "PERCENTAGE", 1000, null, null)
-			.replace("\"ORDER\"", "\"PRODUCT\"")), "scope.type", "NOT_SUPPORTED");
+			.replace("\"ORDER\"", "\"VARIANT\"")), "scope.type", "NOT_SUPPORTED");
+		assertInvalidConfig(create(promotion(code(), "PERCENTAGE", 1000, null, null)
+			.replace("\"ORDER\"", "\"PRODUCT\"")), "scope.targets", "NOT_BLANK");
+		assertInvalidConfig(create(promotion(code(), "PERCENTAGE", 1000, null, null)
+			.replace("{\"type\": \"ORDER\", \"targets\": []}",
+					"{\"type\": \"PRODUCT\", \"targets\": [{\"type\": \"VARIANT\", \"id\": \"%s\"}]}"
+						.formatted(UUID.randomUUID()))), "scope.targets", "NOT_SUPPORTED");
 		assertInvalidConfig(create(promotion(code(), "PERCENTAGE", 1000, null, null)
 			.replace("\"targets\": []", "\"targets\": [{\"type\": \"PRODUCT\", \"id\": \"%s\"}]"
 				.formatted(UUID.randomUUID()))), "scope.targets", "NOT_ALLOWED");
@@ -167,6 +173,24 @@ class BackofficePromotionTest {
 		assertProblem(both, 422, "PROMOTION_INVALID_CONFIG");
 		assertThat(JsonPath.<List<String>>read(both.getContentAsString(), "$.errors[*].field"))
 			.containsExactlyInAnyOrder("benefit.type", "endsAt");
+	}
+
+	@Test
+	void aProductOrCategoryScopeKeepsItsTargetsAndExclusions() throws Exception {
+		UUID category = UUID.randomUUID();
+		UUID product = UUID.randomUUID();
+		String created = id(create(promotion(code(), "PERCENTAGE", 1000, null, null)
+			.replace("{\"type\": \"ORDER\", \"targets\": []}", """
+					{"type": "CATEGORY", "targets": [{"type": "CATEGORY", "id": "%s"},
+					 {"type": "PRODUCT", "id": "%s", "excluded": true}]}""".formatted(category, product))));
+
+		String body = fetch(created).getContentAsString();
+
+		assertThat(JsonPath.<String>read(body, "$.scope.type")).isEqualTo("CATEGORY");
+		assertThat(JsonPath.<List<String>>read(body, "$.scope.targets[?(@.excluded == true)].id"))
+			.containsExactly(product.toString());
+		assertThat(JsonPath.<List<String>>read(body, "$.scope.targets[?(@.excluded == false)].id"))
+			.containsExactly(category.toString());
 	}
 
 	@Test
@@ -363,7 +387,7 @@ class BackofficePromotionTest {
 
 		assertInvalidConfig(edit(id, "\"v0\"", "{\"benefit\": {\"type\": \"PERCENTAGE\", \"value\": 20000}}"),
 				"benefit.value", "OUT_OF_RANGE");
-		assertInvalidConfig(edit(id, "\"v0\"", "{\"scope\": {\"type\": \"CATEGORY\"}}"), "scope.type",
+		assertInvalidConfig(edit(id, "\"v0\"", "{\"scope\": {\"type\": \"COLLECTION\"}}"), "scope.type",
 				"NOT_SUPPORTED");
 		assertInvalid(edit(id, "\"v0\"", "{\"status\": \"ACTIVE\"}"), "status", "NOT_ALLOWED");
 		assertInvalid(edit(id, "\"v0\"", "{\"benefit\": null}"), "benefit", "NOT_BLANK");

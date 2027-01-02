@@ -1,17 +1,20 @@
 package vn.hayi.shop.promotion.application;
 
-import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import vn.hayi.shop.catalog.api.ProductCategories;
 import vn.hayi.shop.promotion.api.PromotionPricing;
+import vn.hayi.shop.promotion.api.PromotionPricing.Line;
 import vn.hayi.shop.promotion.domain.CouponCode;
 import vn.hayi.shop.promotion.domain.CouponCodeRepository;
 import vn.hayi.shop.promotion.domain.Promotion;
@@ -19,7 +22,6 @@ import vn.hayi.shop.promotion.domain.PromotionCalculator;
 import vn.hayi.shop.promotion.domain.PromotionCalculator.Candidate;
 import vn.hayi.shop.promotion.domain.PromotionConfig;
 import vn.hayi.shop.promotion.domain.PromotionConfig.ActivationType;
-import vn.hayi.shop.promotion.domain.PromotionConfig.ScopeType;
 import vn.hayi.shop.promotion.domain.PromotionRepository;
 import vn.hayi.shop.promotion.domain.PromotionStatus;
 import vn.hayi.shop.promotion.domain.PromotionUsages;
@@ -47,28 +49,36 @@ class PromotionPricingService implements PromotionPricing {
 
 	private final PromotionUsages usages;
 
-	private final Clock clock;
+	private final ProductCategories categories;
 
 	PromotionPricingService(PromotionRepository promotions, CouponCodeRepository codes, PromotionUsages usages,
-			Clock clock) {
+			ProductCategories categories) {
 		this.promotions = promotions;
 		this.codes = codes;
 		this.usages = usages;
-		this.clock = clock;
+		this.categories = categories;
 	}
 
 	@Override
 	@Transactional(readOnly = true)
 	public Result price(Basket request) {
+		Map<UUID, Set<UUID>> categories = this.categories
+			.categoriesOf(request.lines().stream().map(Line::productId).toList());
 		PromotionCalculator.Basket basket = new PromotionCalculator.Basket(request.branchId(),
-				ZonedDateTime.ofInstant(request.at(), BranchTime.DEFAULT_ZONE),
+				ZonedDateTime.ofInstant(request.orderedAt(), BranchTime.DEFAULT_ZONE),
+				ZonedDateTime.ofInstant(request.slotAt(), BranchTime.DEFAULT_ZONE),
 				PromotionConfig.FulfillmentType.valueOf(request.fulfillmentType()),
 				PromotionConfig.OrderType.valueOf(request.orderType()),
-				request.lines().stream().map(line -> new PromotionCalculator.Line(line.ref(), line.grossLineTotal())).toList());
+				request.lines()
+					.stream()
+					.map(line -> new PromotionCalculator.Line(line.ref(), line.productId(),
+							categories.getOrDefault(line.productId(), Set.of()), line.quantity(), line.unitPrice(),
+							line.grossLineTotal()))
+					.toList());
 
 		List<Candidate> candidates = new ArrayList<>();
-		for (Promotion promotion : this.promotions.findByStatusInAndActivationTypeAndScopeType(RUNNING,
-				ActivationType.AUTOMATIC, ScopeType.ORDER)) {
+		for (Promotion promotion : this.promotions.findByStatusInAndActivationType(RUNNING,
+				ActivationType.AUTOMATIC)) {
 			PromotionConfig config = promotion.config();
 			if (PromotionCalculator.eligible(config, basket) && withinLimits(promotion, config, request)) {
 				candidates.add(new Candidate(promotion.getId(), config, false));
@@ -84,7 +94,7 @@ class PromotionPricingService implements PromotionPricing {
 					: null;
 			if (found == null || found.getStatus() == CouponCode.Status.DISABLED || promotion == null
 					|| !promotion.isCoupon() || !RUNNING.contains(promotion.getStoredStatus())
-					|| (found.getValidUntil() != null && !found.getValidUntil().isAfter(request.at()))
+					|| (found.getValidUntil() != null && !found.getValidUntil().isAfter(request.orderedAt()))
 					|| (found.getAssignedCustomerId() != null
 							&& !found.getAssignedCustomerId().equals(request.customerId()))) {
 				// Unknown, disabled, expired, another Customer's personal code, or its Promotion does not run:
@@ -97,7 +107,7 @@ class PromotionPricingService implements PromotionPricing {
 			}
 			else {
 				PromotionConfig config = promotion.config();
-				if (config.scope().type() != ScopeType.ORDER || !PromotionCalculator.eligible(config, basket)) {
+				if (!PromotionCalculator.eligible(config, basket)) {
 					couponProblem = COUPON_NOT_ELIGIBLE;
 				}
 				else if (!withinLimits(promotion, config, request)) {
@@ -113,26 +123,26 @@ class PromotionPricingService implements PromotionPricing {
 		PromotionCalculator.Outcome outcome = PromotionCalculator.apply(candidates, basket);
 		List<Applied> applied = outcome.applied()
 			.stream()
-			.map(one -> new Applied(one.candidate().promotionId(), one.candidate().config().name(), ScopeType.ORDER.name(),
-					one.amount(), one.candidate().viaCoupon()))
+			.map(one -> new Applied(one.candidate().promotionId(), one.candidate().config().name(),
+					one.candidate().config().scope().type().name(), one.amount(), one.candidate().viaCoupon()))
 			.toList();
 		Coupon coupon = null;
 		if (code != null) {
 			if (couponProblem == null) {
 				Candidate candidate = couponCandidate;
 				boolean used = outcome.applied().stream().anyMatch(one -> one.candidate() == candidate);
-				// Eligible, but it could not stack with what applied first, or there was nothing left to take off.
+				// Eligible, but not in the best set (stacking, BU2), or there was nothing left to take off.
 				couponProblem = used ? null : COUPON_NOT_ELIGIBLE;
 			}
 			coupon = new Coupon(code, (couponProblem == null) ? CouponStatus.APPLIED : CouponStatus.NOT_APPLIED,
 					couponProblem);
 		}
-		return new Result(applied, outcome.allocation(), coupon);
+		return new Result(applied, outcome.productDiscounts(), outcome.orderDiscounts(), coupon);
 	}
 
 	/**
-	 * {@code total}, {@code perCustomer}, {@code perBranch} and {@code daily} (the day in {@code Asia/Ho_Chi_Minh},
-	 * today: usage is consumed when the Order is placed) against the net usage so far (BT4).
+	 * {@code total}, {@code perCustomer}, {@code perBranch} and {@code daily} (the order day in
+	 * {@code Asia/Ho_Chi_Minh}, Decision BU1) against the net usage so far (BT4).
 	 */
 	private boolean withinLimits(Promotion promotion, PromotionConfig config, Basket request) {
 		PromotionConfig.Limits limits = config.limits();
@@ -140,7 +150,7 @@ class PromotionPricingService implements PromotionPricing {
 				&& limits.daily() == null) {
 			return true;
 		}
-		LocalDate today = LocalDate.ofInstant(this.clock.instant(), BranchTime.DEFAULT_ZONE);
+		LocalDate today = LocalDate.ofInstant(request.orderedAt(), BranchTime.DEFAULT_ZONE);
 		Instant dayStart = today.atStartOfDay(BranchTime.DEFAULT_ZONE).toInstant();
 		Instant dayEnd = today.plusDays(1).atStartOfDay(BranchTime.DEFAULT_ZONE).toInstant();
 		PromotionUsages.Counts counts = this.usages.counts(promotion.getId(), request.customerId(), request.branchId(),

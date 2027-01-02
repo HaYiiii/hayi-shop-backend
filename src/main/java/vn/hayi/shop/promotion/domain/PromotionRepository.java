@@ -13,7 +13,7 @@ public interface PromotionRepository extends JpaRepository<Promotion, UUID>, Jpa
 	boolean existsByCodeIgnoreCase(String code);
 
 	/** By stored status: the window is the caller's to check. */
-	List<Promotion> findByStatusInAndActivationTypeAndScopeType(Collection<PromotionStatus> statuses,
-			PromotionConfig.ActivationType activationType, PromotionConfig.ScopeType scopeType);
+	List<Promotion> findByStatusInAndActivationType(Collection<PromotionStatus> statuses,
+			PromotionConfig.ActivationType activationType);
 
 }

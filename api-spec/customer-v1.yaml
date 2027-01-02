@@ -1598,7 +1598,7 @@ components:
       properties:
         promotionId: { type: string, format: uuid }
         name: { type: string }
-        scope: { type: string, enum: [ORDER] }
+        scope: { type: string, enum: [ORDER, PRODUCT, CATEGORY] }
         amount: { type: integer, format: int64, description: VND taken off. }
         viaCoupon: { type: boolean }
     CheckoutCoupon:

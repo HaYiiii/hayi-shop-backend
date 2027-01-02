@@ -44,7 +44,12 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import com.jayway.jsonpath.JsonPath;
+import vn.hayi.shop.MutableClock;
+import vn.hayi.shop.MutableClockConfiguration;
 import vn.hayi.shop.TestcontainersConfiguration;
+import vn.hayi.shop.identity.BackofficeAuth;
+import vn.hayi.shop.identity.BackofficeAuth.Session;
+import vn.hayi.shop.identity.IdentityFixtures;
 import vn.hayi.shop.catalog.api.CatalogSelectionResolver;
 import vn.hayi.shop.catalog.api.CatalogSelectionResolver.Availability;
 import vn.hayi.shop.catalog.api.CatalogSelectionResolver.Issue;
@@ -74,6 +79,7 @@ import vn.hayi.shop.promotion.domain.PromotionConfig.ScopeType;
 import vn.hayi.shop.promotion.domain.PromotionConfig.Stacking;
 import vn.hayi.shop.promotion.domain.PromotionConfig.StackingGroup;
 import vn.hayi.shop.promotion.domain.PromotionConfig.StackingMode;
+import vn.hayi.shop.promotion.domain.PromotionConfig.TargetType;
 import vn.hayi.shop.promotion.domain.PromotionRepository;
 import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.RuleViolationsException;
@@ -88,7 +94,8 @@ import vn.hayi.shop.shared.time.BranchTime;
 // Promotions in checkout are on here; they stay off elsewhere until Create Order takes them (BE #262).
 @SpringBootTest(properties = "hayi.promotion.checkout-enabled=true")
 @AutoConfigureMockMvc
-@Import({ TestcontainersConfiguration.class, CheckoutPreviewTest.FakeSlotsConfiguration.class })
+@Import({ TestcontainersConfiguration.class, CheckoutPreviewTest.FakeSlotsConfiguration.class,
+		MutableClockConfiguration.class, IdentityFixtures.class })
 class CheckoutPreviewTest {
 
 	private static final AtomicInteger NEXT = new AtomicInteger();
@@ -115,6 +122,12 @@ class CheckoutPreviewTest {
 
 	@Autowired
 	FakeSlots slots;
+
+	@Autowired
+	IdentityFixtures fixtures;
+
+	@Autowired
+	MutableClock clock;
 
 	/**
 	 * The slot calendar for this test, in front of the real resolver (which other Fulfillment beans need as itself).
@@ -451,6 +464,163 @@ class CheckoutPreviewTest {
 	}
 
 	@Test
+	void aProductDiscountComesFirstAndTheOrderDiscountTakesWhatIsLeft() throws Exception {
+		add(2);
+		UUID tea = UuidV7.generate();
+		this.prices.put(tea, 30000L);
+		this.variants.put(tea, UuidV7.generate());
+		add(tea, 1);
+		PromotionConfig order = config(ActivationType.AUTOMATIC, percent(1000), StackingMode.STACKABLE, 0,
+				Eligibility.NONE, Limits.NONE);
+		running(order);
+		UUID onLatte = running(new PromotionConfig(order.code() + "P", "Giảm latte", null, ActivationType.AUTOMATIC,
+				0, null, null, fixed(5000),
+				new Scope(ScopeType.PRODUCT, List.of(new PromotionConfig.Target(TargetType.PRODUCT, this.latte, false))),
+				new Stacking(StackingMode.STACKABLE, StackingGroup.PRODUCT_DISCOUNT, null), order.eligibility(),
+				Limits.NONE, null, null));
+
+		String body = preview(scheduled("09:30")).getContentAsString();
+
+		// 5,000 off each latte (10,000), then 10% of the 120,000 left (Decision BU3, BU6).
+		assertThat(JsonPath.<String>read(body, "$.appliedPromotions[0].promotionId")).isEqualTo(onLatte.toString());
+		assertThat(JsonPath.<String>read(body, "$.appliedPromotions[0].scope")).isEqualTo("PRODUCT");
+		assertThat(JsonPath.<Integer>read(body, "$.totals.productDiscountTotal")).isEqualTo(10000);
+		assertThat(JsonPath.<Integer>read(body, "$.totals.orderDiscountTotal")).isEqualTo(12000);
+		assertThat(JsonPath.<Integer>read(body, "$.totals.grandTotal")).isEqualTo(108000);
+		assertThat(JsonPath.<List<Integer>>read(body, "$.lines[*].productDiscountAmount"))
+			.containsExactlyInAnyOrder(10000, 0);
+		assertThat(JsonPath.<List<Integer>>read(body, "$.lines[*].netLineTotal")).containsExactlyInAnyOrder(81000,
+				27000);
+	}
+
+	@Test
+	void simulateGivesWhatThePreviewGivesWithoutConsumingAndKeepsToTheStaffsBranches() throws Exception {
+		add(2);
+		UUID tea = UuidV7.generate();
+		this.prices.put(tea, 30000L);
+		this.variants.put(tea, UuidV7.generate());
+		add(tea, 1);
+		PromotionConfig order = config(ActivationType.AUTOMATIC, percent(1000), StackingMode.STACKABLE, 0,
+				Eligibility.NONE, Limits.NONE);
+		UUID orderPromotion = running(order);
+		running(new PromotionConfig(order.code() + "P", "Giảm latte", null, ActivationType.AUTOMATIC, 0, null, null,
+				fixed(5000),
+				new Scope(ScopeType.PRODUCT, List.of(new PromotionConfig.Target(TargetType.PRODUCT, this.latte, false))),
+				new Stacking(StackingMode.STACKABLE, StackingGroup.PRODUCT_DISCOUNT, null), order.eligibility(),
+				Limits.NONE, null, null));
+		String preview = preview(scheduled("09:30")).getContentAsString();
+		String simulate = """
+				{"branchId": "%s", "lines": [{"productId": "%s", "quantity": 2}, {"productId": "%s", "quantity": 1},
+				 {"productId": "%s", "quantity": 1}],
+				 "fulfillment": {"type": "PICKUP", "requestedDate": "%s", "slotStart": "09:30"}}
+				""".formatted(this.branch, this.latte, tea, UuidV7.generate(), DAY);
+		BackofficeAuth backoffice = new BackofficeAuth(this.mvc, this.clock);
+		Session admin = this.fixtures.openSession(this.fixtures.storeAdmin(IdentityFixtures.uniqueEmail()));
+
+		MockHttpServletResponse simulated = backoffice.perform(post("/api/backoffice/v1/promotions/simulate")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content(simulate), admin, true);
+
+		assertThat(simulated.getStatus()).as(simulated.getContentAsString()).isEqualTo(200);
+		String body = simulated.getContentAsString();
+		assertThat(JsonPath.<List<Object>>read(body, "$.appliedPromotions"))
+			.isEqualTo(JsonPath.<List<Object>>read(preview, "$.appliedPromotions"));
+		assertThat(JsonPath.<Integer>read(body, "$.totals.productDiscountTotal"))
+			.isEqualTo(JsonPath.<Integer>read(preview, "$.totals.productDiscountTotal"));
+		assertThat(JsonPath.<Integer>read(body, "$.totals.orderDiscountTotal"))
+			.isEqualTo(JsonPath.<Integer>read(preview, "$.totals.orderDiscountTotal"));
+		assertThat(JsonPath.<Integer>read(body, "$.totals.total"))
+			.isEqualTo(JsonPath.<Integer>read(preview, "$.totals.grandTotal"));
+		assertThat(JsonPath.<List<Integer>>read(body, "$.lines[0:2].netLineTotal"))
+			.containsExactly(81000, 27000);
+		// A line the Catalog cannot price is shown with its issue and takes nothing.
+		assertThat(JsonPath.<Object>read(body, "$.lines[2].unitPrice")).isNull();
+		assertThat(JsonPath.<List<String>>read(body, "$.lines[2].issues")).containsExactly("PRODUCT_NOT_FOUND");
+		assertThat(usages(orderPromotion)).isZero();
+
+		// A Branch outside the staff member's scope is refused.
+		MockHttpServletResponse other = backoffice.perform(post("/api/backoffice/v1/branches")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("""
+					{"branchCode": "%s", "name": "HaYi Khác", "address": {"line": "1 Lê Lợi", "province": "TP.HCM"}}
+					""".formatted(("S-" + UuidV7.generate().toString().substring(24)).toUpperCase())), admin, true);
+		assertThat(other.getStatus()).as(other.getContentAsString()).isEqualTo(201);
+		UUID user = this.fixtures.branchStaff();
+		this.fixtures.assignToBranch(user, UUID.fromString(JsonPath.read(other.getContentAsString(), "$.branchId")),
+				"MANAGER");
+		MockHttpServletResponse outside = backoffice.perform(post("/api/backoffice/v1/promotions/simulate")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content(simulate), this.fixtures.openSession(user), true);
+		assertThat(outside.getStatus()).as(outside.getContentAsString()).isEqualTo(403);
+		assertThat(JsonPath.<String>read(outside.getContentAsString(), "$.code")).isEqualTo("BRANCH_SCOPE_DENIED");
+	}
+
+	@Test
+	void simulateRefusesNullLinesAndOptionItems() throws Exception {
+		BackofficeAuth backoffice = new BackofficeAuth(this.mvc, this.clock);
+		Session admin = this.fixtures.openSession(this.fixtures.storeAdmin(IdentityFixtures.uniqueEmail()));
+		String fulfillment = "\"fulfillment\": {\"type\": \"PICKUP\", \"requestedDate\": \"%s\", \"slotStart\": \"09:30\"}"
+			.formatted(DAY);
+
+		MockHttpServletResponse nullLine = backoffice.perform(post("/api/backoffice/v1/promotions/simulate")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"branchId\": \"%s\", \"lines\": [null], %s}".formatted(this.branch, fulfillment)), admin,
+				true);
+		MockHttpServletResponse nullItem = backoffice.perform(post("/api/backoffice/v1/promotions/simulate")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"branchId\": \"%s\", \"lines\": [{\"productId\": \"%s\", \"quantity\": 1, \"optionItemIds\": [null]}], %s}"
+				.formatted(this.branch, this.latte, fulfillment)), admin, true);
+
+		assertThat(nullLine.getStatus()).as(nullLine.getContentAsString()).isEqualTo(400);
+		assertThat(JsonPath.<List<String>>read(nullLine.getContentAsString(), "$.errors[*].field"))
+			.containsExactly("lines[0]");
+		assertThat(nullItem.getStatus()).as(nullItem.getContentAsString()).isEqualTo(400);
+		assertThat(JsonPath.<List<String>>read(nullItem.getContentAsString(), "$.errors[*].field"))
+			.containsExactly("lines[0].optionItemIds[0]");
+	}
+
+	@Test
+	void theDailyLimitCountsTheDayTheOrderIsPlaced() throws Exception {
+		UUID daily = running(config(ActivationType.AUTOMATIC, fixed(5000), StackingMode.STACKABLE, 0,
+				Eligibility.NONE, new Limits(null, null, 1, null)));
+		consumed(daily);
+		BackofficeAuth backoffice = new BackofficeAuth(this.mvc, this.clock);
+		Session admin = this.fixtures.openSession(this.fixtures.storeAdmin(IdentityFixtures.uniqueEmail()));
+		String simulate = """
+				{"branchId": "%s", "lines": [{"productId": "%s", "quantity": 1}],
+				 "fulfillment": {"type": "PICKUP", "requestedDate": "%s", "slotStart": "09:30"}, "at": %s}""";
+
+		String today = backoffice.perform(post("/api/backoffice/v1/promotions/simulate")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content(simulate.formatted(this.branch, this.latte, DAY, "null")), admin, true)
+			.getContentAsString();
+		String later = backoffice.perform(post("/api/backoffice/v1/promotions/simulate")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content(simulate.formatted(this.branch, this.latte, DAY,
+					"\"" + Instant.now().plus(java.time.Duration.ofDays(2)) + "\"")), admin, true)
+			.getContentAsString();
+
+		// Used up today; an order placed two days later counts its own day (Decision BU1).
+		assertThat(JsonPath.<Integer>read(today, "$.totals.orderDiscountTotal")).as(today).isZero();
+		assertThat(JsonPath.<Integer>read(later, "$.totals.orderDiscountTotal")).as(later).isEqualTo(5000);
+	}
+
+	@Test
+	void theWindowGoesByWhenTheOrderIsPlacedNotByTheSlot() throws Exception {
+		add(1);
+		PromotionConfig base = config(ActivationType.AUTOMATIC, fixed(5000), StackingMode.STACKABLE, 0,
+				Eligibility.NONE, Limits.NONE);
+		// Ends in an hour: the slot is tomorrow, but the order is placed now (Decision BU1).
+		running(new PromotionConfig(base.code(), base.name(), null, ActivationType.AUTOMATIC, 0, null,
+				Instant.now().plusSeconds(3600), base.benefit(), base.scope(), base.stacking(), base.eligibility(),
+				Limits.NONE, null, null));
+
+		String body = preview(scheduled("09:30")).getContentAsString();
+
+		assertThat(JsonPath.<Integer>read(body, "$.totals.orderDiscountTotal")).isEqualTo(5000);
+	}
+
+	@Test
 	void aPromotionOfAnotherBranchOrAPausedOneIsNotTaken() throws Exception {
 		add(1);
 		running(config(ActivationType.AUTOMATIC, fixed(5000), StackingMode.STACKABLE, 0,
@@ -523,7 +693,7 @@ class CheckoutPreviewTest {
 	}
 
 	@Test
-	void aCouponOverItsLimitOrBeatenByAnExclusivePromotionDoesNotApply() throws Exception {
+	void aCouponOverItsLimitOrBeatenByALargerExclusivePromotionDoesNotApply() throws Exception {
 		add(2);
 		UUID limited = running(config(ActivationType.COUPON, fixed(20000), StackingMode.STACKABLE, 0,
 				Eligibility.NONE, new Limits(1, null, null, null)));
@@ -536,13 +706,14 @@ class CheckoutPreviewTest {
 		UUID coupon = running(config(ActivationType.COUPON, fixed(20000), StackingMode.STACKABLE, 0,
 				Eligibility.NONE, Limits.NONE));
 		String code = coupon(coupon);
-		running(config(ActivationType.AUTOMATIC, fixed(5000), StackingMode.EXCLUSIVE, 9,
+		// The exclusive one takes more than the coupon: the best set is it alone (Decision BU2).
+		running(config(ActivationType.AUTOMATIC, fixed(30000), StackingMode.EXCLUSIVE, 0,
 				new Eligibility(List.of(this.branch), null, null, null, null, null, false), Limits.NONE));
 
 		String beaten = preview(withCoupon(code, false)).getContentAsString();
 		assertThat(JsonPath.<String>read(beaten, "$.coupon.reason")).isEqualTo("COUPON_NOT_ELIGIBLE");
 		assertThat(JsonPath.<Boolean>read(beaten, "$.appliedPromotions[0].viaCoupon")).isFalse();
-		assertThat(JsonPath.<Integer>read(beaten, "$.totals.grandTotal")).isEqualTo(95000);
+		assertThat(JsonPath.<Integer>read(beaten, "$.totals.grandTotal")).isEqualTo(70000);
 	}
 
 	@Test
