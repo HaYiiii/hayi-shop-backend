@@ -3,6 +3,7 @@ package vn.hayi.shop.promotion.application;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
@@ -46,9 +47,10 @@ class PromotionUsageService implements PromotionUsage {
 	public void consume(UUID orderId, UUID customerId, UUID branchId, Instant orderedAt,
 			List<PromotionPricing.Applied> applied) {
 		String day = LocalDate.ofInstant(orderedAt, BranchTime.DEFAULT_ZONE).toString();
-		// Sorted by Promotion id, so two Orders lock the same Promotions in the same order.
+		// Sorted by Promotion id as MySQL orders BINARY(16) (unsigned bytes), the order a cancel's restore locks them
+		// in too, so no two transactions lock the same Promotions in opposite orders.
 		List<PromotionPricing.Applied> sorted = applied.stream()
-			.sorted(Comparator.comparing(PromotionPricing.Applied::promotionId))
+			.sorted(Comparator.comparing(one -> UuidBinary.toBytes(one.promotionId()), Arrays::compareUnsigned))
 			.toList();
 		for (PromotionPricing.Applied one : sorted) {
 			// The Promotion's row lock serializes its usage: without it two Orders inserting the same new counter row

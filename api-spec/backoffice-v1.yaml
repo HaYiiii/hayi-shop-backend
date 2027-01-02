@@ -6713,7 +6713,7 @@ components:
           description: |
             The Order's recipient as placed, as API 04 shows it. Not the Customer account: the use and the
             per-customer limit belong to the account, which can differ from the recipient.
-        recipientPhoneMasked: { type: [string, 'null'], description: The recipient's phone, always masked. }
+        recipientPhoneMasked: { type: [string, 'null'], description: 'The recipient''s phone, always masked.' }
         branch:
           type: object
           required: [branchId, name]
