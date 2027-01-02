@@ -93,7 +93,7 @@ class PromotionUsageService implements PromotionUsage {
 			lock(consumed.promotionId());
 			Promotion promotion = this.promotions.findById(consumed.promotionId()).orElseThrow();
 			if (promotion.config().cancellationUsagePolicy() == PromotionConfig.CancellationUsagePolicy.RESTORE_USAGE) {
-				restore(consumed, now);
+				restore(consumed, now, null, null);
 			}
 		}
 	}
@@ -126,13 +126,14 @@ class PromotionUsageService implements PromotionUsage {
 	/**
 	 * Gives {@code consumed} back, the Promotion's row already locked: a {@code RESTORE} row (unique per Promotion and
 	 * Order, so a second restore inserts nothing and changes nothing), then each counter it moved and its coupon.
+	 * @param restoredBy the Staff restoring it by hand, with their {@code reason}; both {@code null} for a cancel
 	 * @return {@code false} when it was already restored
 	 */
-	boolean restore(Consumed consumed, Instant now) {
+	boolean restore(Consumed consumed, Instant now, UUID restoredBy, String reason) {
 		int inserted = this.jdbc.sql("""
 				INSERT IGNORE INTO prm_promotion_usage (id, promotion_id, coupon_code_id, order_id, customer_id,
-				  branch_id, usage_action, discount_amount, occurred_at)
-				VALUES (:id, :promotion, :code, :order, :customer, :branch, 'RESTORE', :amount, :at)""")
+				  branch_id, usage_action, discount_amount, occurred_at, restored_by_user_id, restore_reason)
+				VALUES (:id, :promotion, :code, :order, :customer, :branch, 'RESTORE', :amount, :at, :by, :reason)""")
 			.param("id", UuidBinary.toBytes(UuidV7.generate()))
 			.param("promotion", UuidBinary.toBytes(consumed.promotionId()))
 			.param("code", (consumed.couponCodeId() != null) ? UuidBinary.toBytes(consumed.couponCodeId()) : null)
@@ -141,6 +142,8 @@ class PromotionUsageService implements PromotionUsage {
 			.param("branch", UuidBinary.toBytes(consumed.branchId()))
 			.param("amount", consumed.discountAmount())
 			.param("at", now)
+			.param("by", (restoredBy != null) ? UuidBinary.toBytes(restoredBy) : null)
+			.param("reason", reason)
 			.update();
 		if (inserted == 0) {
 			return false;
@@ -177,7 +180,8 @@ class PromotionUsageService implements PromotionUsage {
 		return true;
 	}
 
-	private void lock(UUID promotionId) {
+	/** The Promotion's row lock that serializes its usage; unknown → {@code PROMOTION_USAGE_EXHAUSTED}. */
+	void lock(UUID promotionId) {
 		boolean found = this.jdbc.sql("SELECT id FROM prm_promotion WHERE id = ? FOR UPDATE")
 			.param(UuidBinary.toBytes(promotionId))
 			.query(byte[].class)

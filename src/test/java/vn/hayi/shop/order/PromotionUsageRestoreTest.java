@@ -1,21 +1,27 @@
 package vn.hayi.shop.order;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.jayway.jsonpath.JsonPath;
 
+import vn.hayi.shop.identity.BackofficeAuth.Session;
 import vn.hayi.shop.platform.persistence.UuidBinary;
 import vn.hayi.shop.promotion.api.PromotionUsage;
 import vn.hayi.shop.promotion.domain.CouponCode;
@@ -115,7 +121,134 @@ class PromotionUsageRestoreTest extends CustomerOrderTestSupport {
 			.containsEntry("status", "ACTIVE").containsEntry("redeemed_count", 0);
 	}
 
+	// --- manual restore (API 11 §1.2) -------------------------------------------------------------------------------
+
+	@Test
+	void aManualRestoreNeedsAFreshStepUpAReasonAndAUseOfTheOrder() throws Exception {
+		Promotion limited = running(ActivationType.AUTOMATIC, new Limits(5, null, null, null), null);
+		String orderId = placed(this.customer);
+		UUID admin = this.fixtures.storeAdmin("restore-" + UUID.randomUUID() + "@hayi.test");
+
+		assertProblem(perform(this.fixtures.openSession(admin), restoreRequest(limited, orderId, "Lỗi trừ lượt")), 403,
+				"STEP_UP_REQUIRED");
+		Session stepped = this.fixtures.openSteppedUpSession(admin);
+		assertProblem(perform(stepped, restoreRequest(limited, orderId, "  ")), 422, "PROMOTION_REASON_REQUIRED");
+		assertProblem(perform(stepped, restoreRequest(limited, UUID.randomUUID().toString(), "Lỗi")), 404,
+				"PROMOTION_USAGE_NOT_FOUND");
+		assertThat(count("SELECT used_count FROM prm_usage_counter WHERE promotion_id = ? AND counter_scope = 'TOTAL'",
+				UuidBinary.toBytes(limited.getId()))).isEqualTo(1);
+	}
+
+	@Test
+	void aManualRestoreGivesTheUseBackOnceWhateverThePolicyAndALaterCancelGivesNothingMore() throws Exception {
+		Promotion kept = running(ActivationType.AUTOMATIC, new Limits(5, null, null, null),
+				CancellationUsagePolicy.KEEP_USAGE);
+		Promotion restoring = running(ActivationType.AUTOMATIC, new Limits(5, null, null, null), null);
+		add(this.customer, this.branch, 1);
+		MockHttpServletResponse created = create(this.customer,
+				order(this.branch, preview(this.customer, this.branch), null), UUID.randomUUID());
+		assertThat(JsonPath.<Integer>read(created.getContentAsString(), "$.grandTotal")).isEqualTo(60000);
+		String orderId = JsonPath.read(created.getContentAsString(), "$.orderId");
+		UUID admin = this.fixtures.storeAdmin("restore-" + UUID.randomUUID() + "@hayi.test");
+		Session stepped = this.fixtures.openSteppedUpSession(admin);
+
+		MockHttpServletResponse first = perform(stepped, restoreRequest(kept, orderId, "Khách bị trừ nhầm"));
+		MockHttpServletResponse again = perform(stepped, restoreRequest(kept, orderId, "Bấm lại"));
+		MockHttpServletResponse other = perform(stepped, restoreRequest(restoring, orderId, "Trả luôn"));
+		cancel(orderId);
+
+		assertThat(first.getStatus()).as(first.getContentAsString()).isEqualTo(200);
+		assertThat(JsonPath.<String>read(first.getContentAsString(), "$.source")).isEqualTo("MANUAL");
+		assertThat(JsonPath.<String>read(first.getContentAsString(), "$.reason")).isEqualTo("Khách bị trừ nhầm");
+		assertThat(again.getStatus()).isEqualTo(200);
+		assertThat(JsonPath.<String>read(again.getContentAsString(), "$.usageId"))
+			.as("the same entry, not a second restore")
+			.isEqualTo(JsonPath.<String>read(first.getContentAsString(), "$.usageId"));
+		assertThat(other.getStatus()).as(other.getContentAsString()).isEqualTo(200);
+		for (Promotion promotion : List.of(kept, restoring)) {
+			assertThat(count("SELECT used_count FROM prm_usage_counter WHERE promotion_id = ?"
+					+ " AND counter_scope = 'TOTAL'", UuidBinary.toBytes(promotion.getId())))
+				.as("given back once, by hand; the cancel gave nothing more")
+				.isZero();
+			assertThat(count("SELECT COUNT(*) FROM prm_promotion_usage WHERE promotion_id = ? AND usage_action = 'RESTORE'",
+					UuidBinary.toBytes(promotion.getId()))).isEqualTo(1);
+		}
+		assertThat(count("SELECT COUNT(*) FROM aud_audit_log WHERE entity_id = ? AND action = 'PROMOTION_USAGE_RESTORE'",
+				UuidBinary.toBytes(kept.getId()))).isEqualTo(1);
+
+		MockHttpServletResponse log = perform(this.fixtures.openSession(admin),
+				get("/api/backoffice/v1/promotions/" + kept.getId() + "/usages"));
+		assertThat(log.getStatus()).as(log.getContentAsString()).isEqualTo(200);
+		String body = log.getContentAsString();
+		assertThat(JsonPath.<List<String>>read(body, "$.items[*].action")).containsExactly("RESTORE", "CONSUME");
+		assertThat(JsonPath.<List<Boolean>>read(body, "$.items[*].restorable")).containsExactly(false, false);
+		assertThat(JsonPath.<List<String>>read(body, "$.items[*].order.orderCode"))
+			.containsOnly(JsonPath.<String>read(created.getContentAsString(), "$.orderCode"));
+		assertThat(JsonPath.<String>read(body, "$.items[0].customer.phoneMasked")).contains("*")
+			.doesNotContain(this.customer.phone().substring(3));
+		assertThat(JsonPath.<String>read(body, "$.items[0].restoredBy.userId")).isEqualTo(admin.toString());
+		assertThat(JsonPath.<Integer>read(body, "$.page.totalItems")).isEqualTo(2);
+	}
+
+	@Test
+	void aManualRestoreAndACancelAtOnceGiveTheUseBackOnce() throws Exception {
+		Promotion limited = running(ActivationType.AUTOMATIC, new Limits(5, null, null, null), null);
+		String orderId = placed(this.customer);
+		Session stepped = this.fixtures
+			.openSteppedUpSession(this.fixtures.storeAdmin("restore-" + UUID.randomUUID() + "@hayi.test"));
+		CountDownLatch start = new CountDownLatch(1);
+
+		CompletableFuture<Integer> manual = CompletableFuture.supplyAsync(() -> {
+			await(start);
+			return unchecked(() -> perform(stepped, restoreRequest(limited, orderId, "Cùng lúc"))).getStatus();
+		});
+		CompletableFuture<Integer> cancelled = CompletableFuture.supplyAsync(() -> {
+			await(start);
+			return unchecked(() -> perform(this.customer, post("/api/customer/v1/orders/" + orderId + "/cancel")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"reasonCode\": \"CHANGED_MIND\"}"))).getStatus();
+		});
+		start.countDown();
+
+		assertThat(manual.get(30, TimeUnit.SECONDS)).isEqualTo(200);
+		assertThat(cancelled.get(30, TimeUnit.SECONDS)).isBetween(200, 299);
+		assertThat(count("SELECT used_count FROM prm_usage_counter WHERE promotion_id = ? AND counter_scope = 'TOTAL'",
+				UuidBinary.toBytes(limited.getId()))).isZero();
+		assertThat(count("SELECT COUNT(*) FROM prm_promotion_usage WHERE promotion_id = ? AND usage_action = 'RESTORE'",
+				UuidBinary.toBytes(limited.getId()))).isEqualTo(1);
+	}
+
 	// --- helpers --------------------------------------------------------------------------------------------------
+
+	private static MockHttpServletRequestBuilder restoreRequest(Promotion promotion, String orderId, String reason) {
+		return post("/api/backoffice/v1/promotions/" + promotion.getId() + "/usages/" + orderId + "/restore")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"reason\": \"%s\"}".formatted(reason));
+	}
+
+	private interface Call {
+
+		MockHttpServletResponse run() throws Exception;
+
+	}
+
+	private static MockHttpServletResponse unchecked(Call call) {
+		try {
+			return call.run();
+		}
+		catch (Exception ex) {
+			throw new IllegalStateException(ex);
+		}
+	}
+
+	private static void await(CountDownLatch latch) {
+		try {
+			latch.await(10, TimeUnit.SECONDS);
+		}
+		catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+		}
+	}
 
 	/** A 5,000 VND order Promotion running at {@link #branch}. */
 	private Promotion running(ActivationType activation, Limits limits, CancellationUsagePolicy policy) {

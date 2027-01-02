@@ -18,7 +18,11 @@ public enum PromotionErrorCode implements ErrorCode {
 	PROMOTION_LOCKED_BY_USAGE(ErrorKind.CONFLICT),
 
 	/** A limit or a coupon's redemptions ran out between the preview and the Order (API 03 §3). */
-	PROMOTION_USAGE_EXHAUSTED(ErrorKind.BUSINESS_RULE);
+	PROMOTION_USAGE_EXHAUSTED(ErrorKind.BUSINESS_RULE),
+	/** The Order did not use the Promotion: nothing to restore (API 11 §1.2). */
+	PROMOTION_USAGE_NOT_FOUND(ErrorKind.NOT_FOUND),
+	/** A manual restore without a reason (API 11 §1.2). */
+	PROMOTION_REASON_REQUIRED(ErrorKind.BUSINESS_RULE);
 
 	private final ErrorKind kind;
 
