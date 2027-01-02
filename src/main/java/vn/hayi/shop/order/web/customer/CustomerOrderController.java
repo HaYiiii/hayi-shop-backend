@@ -32,6 +32,7 @@ import vn.hayi.shop.platform.web.spec.customer.model.CreateOrderRequestDto;
 import vn.hayi.shop.platform.web.spec.customer.model.CreateOrderRequestFulfillmentDto;
 import vn.hayi.shop.platform.web.spec.customer.model.OrderBranchDto;
 import vn.hayi.shop.platform.web.spec.customer.model.OrderDetailDto;
+import vn.hayi.shop.platform.web.spec.customer.model.OrderDiscountDto;
 import vn.hayi.shop.platform.web.spec.customer.model.OrderFulfillmentDto;
 import vn.hayi.shop.platform.web.spec.customer.model.OrderLineDto;
 import vn.hayi.shop.platform.web.spec.customer.model.OrderLineOptionDto;
@@ -90,7 +91,7 @@ class CustomerOrderController implements OrdersApi {
 		String note = (body.getCustomerNote() != null && !body.getCustomerNote().isBlank())
 				? body.getCustomerNote().strip() : null;
 		CreateOrderService.Command command = new CreateOrderService.Command(body.getBranchId(), body.getCartVersion(),
-				request, note, body.getAcknowledgedFingerprint());
+				request, note, body.getAcknowledgedFingerprint(), body.getExpectedGrandTotal());
 		UUID userId = AuthenticatedSession.require().userId();
 		try {
 			// Cart writes need READ_COMMITTED; the command joins the idempotency transaction, so it is set here.
@@ -161,7 +162,11 @@ class CustomerOrderController implements OrdersApi {
 						OrderFulfillmentDto.TimingEnum.fromValue(order.fulfillmentTiming()), order.requestedDate(),
 						time(order.slotStart()), time(order.slotEnd())),
 				new OrderRecipientDto(order.recipientName(), order.recipientPhone()), order.customerNote(),
-				order.items().stream().map(CustomerOrderController::toDto).toList(), List.of(),
+				order.items().stream().map(CustomerOrderController::toDto).toList(),
+				order.discounts()
+					.stream()
+					.map(one -> new OrderDiscountDto(one.promotionName(), one.scope(), one.amount()))
+					.toList(),
 				new CheckoutTotalsDto(totals.grossProductSubtotal(), totals.productDiscountTotal(),
 						totals.orderDiscountTotal(), totals.deliveryFee(), totals.deliveryDiscountTotal(),
 						totals.grandTotal()),

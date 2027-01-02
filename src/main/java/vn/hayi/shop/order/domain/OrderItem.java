@@ -91,6 +91,18 @@ public class OrderItem {
 		return item;
 	}
 
+	/** What Promotions took off this line (BE #262); never below zero. */
+	void discount(long productDiscount, long orderDiscount) {
+		long net = this.grossLineTotal - productDiscount - orderDiscount;
+		if (productDiscount < 0 || orderDiscount < 0 || net < 0) {
+			throw new IllegalArgumentException("Discounts of " + productDiscount + " + " + orderDiscount
+					+ " do not fit line " + this.lineNo + " of " + this.grossLineTotal);
+		}
+		this.productDiscountAmount = productDiscount;
+		this.orderDiscountAllocated = orderDiscount;
+		this.netLineTotal = net;
+	}
+
 	public UUID getId() {
 		return this.id;
 	}

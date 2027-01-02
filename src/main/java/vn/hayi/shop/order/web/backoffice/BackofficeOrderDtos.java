@@ -9,6 +9,7 @@ import vn.hayi.shop.order.application.CustomerOrderQueries;
 import vn.hayi.shop.payment.api.OrderPayments.PaymentState;
 import vn.hayi.shop.platform.web.spec.backoffice.model.BranchOrderDetailBranchDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.BranchOrderDetailDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.BranchOrderDiscountDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.BranchOrderDetailFulfillmentDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.BranchOrderDetailRecipientDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.ChecklistProgressDto;
@@ -62,7 +63,12 @@ final class BackofficeOrderDtos {
 						order.requestedDate(), time(order.slotStart()), time(order.slotEnd())),
 				new BranchOrderDetailRecipientDto(order.recipientName(),
 						fullPhone ? PhoneMask.national(order.recipientPhone()) : PhoneMask.mask(order.recipientPhone())),
-				order.customerNote(), order.items().stream().map(BackofficeOrderDtos::toDto).toList(), List.of(),
+				order.customerNote(), order.items().stream().map(BackofficeOrderDtos::toDto).toList(),
+				order.discounts()
+					.stream()
+					.map(one -> new BranchOrderDiscountDto(one.promotionName(),
+							BranchOrderDiscountDto.ScopeEnum.fromValue(one.scope()), one.amount()))
+					.toList(),
 				new OrderTotalsDto(totals.grossProductSubtotal(), totals.productDiscountTotal(),
 						totals.orderDiscountTotal(), totals.deliveryFee(), totals.deliveryDiscountTotal(),
 						totals.grandTotal()),

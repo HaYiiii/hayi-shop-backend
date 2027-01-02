@@ -5,6 +5,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import jakarta.persistence.CascadeType;
@@ -132,10 +133,45 @@ public class Order implements Persistable<UUID> {
 	@BatchSize(size = 100)
 	private List<OrderStatusChange> timeline = new ArrayList<>();
 
+	@OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
+	@JoinColumn(name = "order_id", nullable = false, updatable = false)
+	@BatchSize(size = 100)
+	private List<OrderDiscount> discounts = new ArrayList<>();
+
+	private String couponCode;
+
 	@Transient
 	private boolean isNew;
 
 	protected Order() {
+	}
+
+	/**
+	 * Keeps what Promotions took off a new Order (BE #262, ERD 07): each line's product discount and share of the order
+	 * discounts, one {@link OrderDiscount} per Promotion, the coupon used, and the totals that follow.
+	 * @param lineDiscounts per item id: {product discount, order discount}
+	 */
+	public void applyDiscounts(Map<UUID, long[]> lineDiscounts, List<OrderDiscount> applied, String coupon) {
+		if (!this.isNew) {
+			throw new IllegalStateException("Discounts are set when the Order is placed");
+		}
+		for (OrderItem item : this.items) {
+			long[] two = lineDiscounts.getOrDefault(item.getId(), new long[2]);
+			item.discount(two[0], two[1]);
+		}
+		this.discounts.addAll(applied);
+		this.couponCode = coupon;
+		this.productDiscountTotal = this.items.stream().mapToLong(OrderItem::getProductDiscountAmount).sum();
+		this.orderDiscountTotal = this.items.stream().mapToLong(OrderItem::getOrderDiscountAllocated).sum();
+		this.grandTotal = this.grossProductSubtotal - this.productDiscountTotal - this.orderDiscountTotal;
+	}
+
+	public List<OrderDiscount> getDiscounts() {
+		return List.copyOf(this.discounts);
+	}
+
+	public String getCouponCode() {
+		return this.couponCode;
 	}
 
 	/**

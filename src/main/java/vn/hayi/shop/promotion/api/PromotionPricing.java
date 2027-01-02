@@ -65,8 +65,20 @@ public interface PromotionPricing {
 
 	}
 
-	/** @param scope {@code ORDER}, {@code PRODUCT} or {@code CATEGORY} */
-	record Applied(UUID promotionId, String name, String scope, long amount, boolean viaCoupon) {
+	/**
+	 * @param scope {@code ORDER}, {@code PRODUCT} or {@code CATEGORY}
+	 * @param benefitType {@code PERCENTAGE} or {@code FIXED_AMOUNT}
+	 * @param couponCodeId the code that activated it, {@code null} for an automatic one
+	 * @param byRef what it takes off each line it touches
+	 * @param snapshot the rule as it was applied, JSON, for the Order (ERD 07 {@code promotion_snapshot})
+	 */
+	record Applied(UUID promotionId, String name, String scope, long amount, boolean viaCoupon, String benefitType,
+			UUID couponCodeId, Map<UUID, Long> byRef, String snapshot) {
+
+		public Applied {
+			byRef = Map.copyOf(byRef);
+		}
+
 	}
 
 	/**

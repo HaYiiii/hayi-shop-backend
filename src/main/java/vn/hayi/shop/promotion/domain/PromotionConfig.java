@@ -44,6 +44,18 @@ public record PromotionConfig(String code, String name, String description, Acti
 	 */
 	public static final long MAX_AMOUNT = 1_000_000_000;
 
+	/**
+	 * The limits usage is held to, in the preview and when an Order consumes it: a {@code firstOrderOnly} Promotion
+	 * is used at most once per Customer (BU7), so two first orders placed at once cannot both get it.
+	 */
+	public Limits usageLimits() {
+		if (this.eligibility == null || !this.eligibility.firstOrderOnly()) {
+			return this.limits;
+		}
+		Integer perCustomer = (this.limits.perCustomer() != null) ? Math.min(this.limits.perCustomer(), 1) : 1;
+		return new Limits(this.limits.total(), perCustomer, this.limits.daily(), this.limits.perBranch());
+	}
+
 	public PromotionConfig {
 		eligibility = (eligibility != null) ? eligibility : Eligibility.NONE;
 		limits = (limits != null) ? limits : Limits.NONE;

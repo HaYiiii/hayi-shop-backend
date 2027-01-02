@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -12,7 +13,10 @@ import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import tools.jackson.databind.json.JsonMapper;
+
 import vn.hayi.shop.catalog.api.ProductCategories;
+import vn.hayi.shop.promotion.api.CustomerOrderHistory;
 import vn.hayi.shop.promotion.api.PromotionPricing;
 import vn.hayi.shop.promotion.api.PromotionPricing.Line;
 import vn.hayi.shop.promotion.domain.CouponCode;
@@ -51,8 +55,14 @@ class PromotionPricingService implements PromotionPricing {
 
 	private final ProductCategories categories;
 
+	private final JsonMapper json;
+
+	private final CustomerOrderHistory history;
+
 	PromotionPricingService(PromotionRepository promotions, CouponCodeRepository codes, PromotionUsages usages,
-			ProductCategories categories) {
+			ProductCategories categories, JsonMapper json, CustomerOrderHistory history) {
+		this.history = history;
+		this.json = json;
 		this.promotions = promotions;
 		this.codes = codes;
 		this.usages = usages;
@@ -74,7 +84,9 @@ class PromotionPricingService implements PromotionPricing {
 					.map(line -> new PromotionCalculator.Line(line.ref(), line.productId(),
 							categories.getOrDefault(line.productId(), Set.of()), line.quantity(), line.unitPrice(),
 							line.grossLineTotal()))
-					.toList());
+					.toList(),
+				// Without a Customer (a simulation) every order is a first one.
+				request.customerId() == null || !this.history.hasOrdered(request.customerId()));
 
 		List<Candidate> candidates = new ArrayList<>();
 		for (Promotion promotion : this.promotions.findByStatusInAndActivationType(RUNNING,
@@ -88,6 +100,7 @@ class PromotionPricingService implements PromotionPricing {
 		String code = (request.couponCode() != null) ? CouponCode.normalize(request.couponCode()) : null;
 		String couponProblem = null;
 		Candidate couponCandidate = null;
+		UUID couponCodeId = null;
 		if (code != null) {
 			CouponCode found = this.codes.findByCode(code).orElse(null);
 			Promotion promotion = (found != null) ? this.promotions.findById(found.getPromotionId()).orElse(null)
@@ -115,16 +128,21 @@ class PromotionPricingService implements PromotionPricing {
 				}
 				else {
 					couponCandidate = new Candidate(promotion.getId(), config, true);
+					couponCodeId = found.getId();
 					candidates.add(couponCandidate);
 				}
 			}
 		}
 
 		PromotionCalculator.Outcome outcome = PromotionCalculator.apply(candidates, basket);
+		UUID activatingCode = couponCodeId;
 		List<Applied> applied = outcome.applied()
 			.stream()
 			.map(one -> new Applied(one.candidate().promotionId(), one.candidate().config().name(),
-					one.candidate().config().scope().type().name(), one.amount(), one.candidate().viaCoupon()))
+					one.candidate().config().scope().type().name(), one.amount(), one.candidate().viaCoupon(),
+					one.candidate().config().benefit().type().name(),
+					one.candidate().viaCoupon() ? activatingCode : null, one.lines(),
+					snapshot(one.candidate().config())))
 			.toList();
 		Coupon coupon = null;
 		if (code != null) {
@@ -140,12 +158,39 @@ class PromotionPricingService implements PromotionPricing {
 		return new Result(applied, outcome.productDiscounts(), outcome.orderDiscounts(), coupon);
 	}
 
+	/** The rule as it was applied, for the Order's snapshot: Report never re-runs a Promotion (ERD 10). */
+	private String snapshot(PromotionConfig config) {
+		Map<String, Object> rule = new LinkedHashMap<>();
+		rule.put("code", config.code());
+		rule.put("name", config.name());
+		rule.put("activationType", config.activationType().name());
+		rule.put("priority", config.priority());
+		rule.put("startsAt", (config.startsAt() != null) ? config.startsAt().toString() : null);
+		rule.put("endsAt", (config.endsAt() != null) ? config.endsAt().toString() : null);
+		Map<String, Object> benefit = new LinkedHashMap<>();
+		benefit.put("type", config.benefit().type().name());
+		benefit.put("value", config.benefit().value());
+		benefit.put("maxDiscountAmount", config.benefit().maxDiscountAmount());
+		rule.put("benefit", benefit);
+		rule.put("scope", Map.of("type", config.scope().type().name(), "targets",
+				config.scope()
+					.targets()
+					.stream()
+					.map(target -> Map.of("type", target.type().name(), "id", target.id().toString(), "excluded",
+							target.excluded()))
+					.toList()));
+		rule.put("stacking", Map.of("mode", config.stacking().mode().name(), "group",
+				config.stacking().group().name()));
+		return this.json.writeValueAsString(rule);
+	}
+
 	/**
 	 * {@code total}, {@code perCustomer}, {@code perBranch} and {@code daily} (the order day in
 	 * {@code Asia/Ho_Chi_Minh}, Decision BU1) against the net usage so far (BT4).
 	 */
 	private boolean withinLimits(Promotion promotion, PromotionConfig config, Basket request) {
-		PromotionConfig.Limits limits = config.limits();
+		// The same limits the Order consumes against (BU7): never offer what Create Order then refuses.
+		PromotionConfig.Limits limits = config.usageLimits();
 		if (limits.total() == null && limits.perCustomer() == null && limits.perBranch() == null
 				&& limits.daily() == null) {
 			return true;

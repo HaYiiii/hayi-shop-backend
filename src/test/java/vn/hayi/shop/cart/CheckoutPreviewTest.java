@@ -92,7 +92,7 @@ import vn.hayi.shop.shared.time.BranchTime;
  * their modules.
  */
 // Promotions in checkout are on here; they stay off elsewhere until Create Order takes them (BE #262).
-@SpringBootTest(properties = "hayi.promotion.checkout-enabled=true")
+@SpringBootTest
 @AutoConfigureMockMvc
 @Import({ TestcontainersConfiguration.class, CheckoutPreviewTest.FakeSlotsConfiguration.class,
 		MutableClockConfiguration.class, IdentityFixtures.class })

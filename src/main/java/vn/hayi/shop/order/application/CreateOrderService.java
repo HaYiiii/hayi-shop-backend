@@ -1,13 +1,14 @@
 package vn.hayi.shop.order.application;
 
 import java.security.SecureRandom;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.random.RandomGenerator;
 
@@ -27,6 +28,7 @@ import vn.hayi.shop.fulfillment.api.SlotClaims;
 import vn.hayi.shop.fulfillment.api.SlotClaims.SlotClaim;
 import vn.hayi.shop.order.domain.Order;
 import vn.hayi.shop.order.domain.OrderCode;
+import vn.hayi.shop.order.domain.OrderDiscount;
 import vn.hayi.shop.order.domain.OrderErrorCode;
 import vn.hayi.shop.order.domain.OrderItem;
 import vn.hayi.shop.order.domain.OrderItemOption;
@@ -36,6 +38,7 @@ import vn.hayi.shop.payment.api.PaymentMethodConfigs.PaymentQuote;
 import vn.hayi.shop.payment.api.PaymentObligations;
 import vn.hayi.shop.payment.api.PaymentObligations.PaymentSummary;
 import vn.hayi.shop.platform.outbox.OutboxWriter;
+import vn.hayi.shop.promotion.api.PromotionUsage;
 import vn.hayi.shop.shared.error.CommonErrorCode;
 import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.shared.error.RuleViolationsException;
@@ -66,29 +69,30 @@ public class CreateOrderService {
 
 	private final OutboxWriter outbox;
 
-	private final Clock clock;
-
 	private final CustomerProfiles customers;
+
+	private final PromotionUsage usage;
 
 	private final RandomGenerator random = new SecureRandom();
 
 	CreateOrderService(CheckoutForOrders checkout, SlotClaims slots, PaymentObligations payments,
-			OrderRepository orders, OutboxWriter outbox, Clock clock, CustomerProfiles customers) {
+			OrderRepository orders, OutboxWriter outbox, CustomerProfiles customers, PromotionUsage usage) {
+		this.usage = usage;
 		this.checkout = checkout;
 		this.slots = slots;
 		this.payments = payments;
 		this.orders = orders;
 		this.outbox = outbox;
-		this.clock = clock;
 		this.customers = customers;
 	}
 
 	/**
-	 * The Customer's order input, already checked by the web layer (S5: PICKUP {@code SCHEDULED}, no coupon).
+	 * The Customer's order input, already checked by the web layer (PICKUP {@code SCHEDULED}).
 	 * @param acknowledgedFingerprint the preview fingerprint the Customer agreed to, or {@code null}
+	 * @param expectedGrandTotal the preview's total the Customer saw, or {@code null}; only compared (BU8)
 	 */
 	public record Command(UUID branchId, long cartVersion, CheckoutPreview.Request request, String customerNote,
-			String acknowledgedFingerprint) {
+			String acknowledgedFingerprint, Long expectedGrandTotal) {
 	}
 
 	/** What the Customer gets back (API 03 §3 {@code 201}). */
@@ -106,7 +110,10 @@ public class CreateOrderService {
 		OrderCheckout priced = this.checkout.price(userId, command.branchId(), command.cartVersion(),
 				command.request());
 		CheckoutPreview pricing = priced.pricing();
-		boolean ackMissing = pricing.pricingResult() == PricingResult.REQUIRES_ACKNOWLEDGMENT
+		// A total above the one the Customer saw (a Promotion lost since the preview, say) needs their ack too (BU8).
+		boolean raised = command.expectedGrandTotal() != null
+				&& pricing.totals().grandTotal() > command.expectedGrandTotal();
+		boolean ackMissing = (pricing.pricingResult() == PricingResult.REQUIRES_ACKNOWLEDGMENT || raised)
 				&& !pricing.fingerprint().equals(command.acknowledgedFingerprint());
 		return place(priced, ackMissing, command.branchId(), command.request(), command.customerNote(),
 				OrderSource.CUSTOMER_WEB, userId);
@@ -180,7 +187,8 @@ public class CreateOrderService {
 					List.of(new RuleViolationsException.Violation("recipient.phone", "REQUIRED")));
 		}
 
-		Instant now = this.clock.instant();
+		// The instant the checkout was priced at decides the whole create (BU1).
+		Instant now = priced.pricedAt();
 		UUID orderId = UuidV7.generate();
 		LocalDate date = request.requestedDate();
 		int itemCount = priced.lines().stream().mapToInt(OrderLine::quantity).sum();
@@ -192,7 +200,10 @@ public class CreateOrderService {
 		Order order = Order.placePickup(new Order.Placement(orderId, newOrderCode(now), priced.customerId(), branchId,
 				date, request.slotStart(), claim.slotEnd(), slotStart, claim.claimId(), recipient.name(),
 				recipient.phone(), customerNote, items(priced.lines(), now), selfCancelDeadline), source, userId, now);
+		applyPromotions(order, priced);
 		this.orders.saveAndFlush(order);
+		// Usage is consumed in T1: a failed create rolls it back with the Order (Promotion §10.9).
+		this.usage.consume(orderId, priced.customerId(), branchId, now, priced.promotions());
 
 		// The rule Payment quoted for this pricing (and its fingerprint), not a second config read (BE #169, BE3–BE4).
 		CheckoutPreview.PaymentOption quoted = pricing.payment();
@@ -204,6 +215,29 @@ public class CreateOrderService {
 				new OrderCreated(orderId, order.getOrderCode(), priced.customerId(), branchId, order.getGrandTotal(),
 						payment.method(), date, request.slotStart().toString(), now, priced.cartId()));
 		return new Placed(orderId, order.getOrderCode(), order.getStatus().name(), order.getGrandTotal(), payment);
+	}
+
+	/** The lines' discounts and one snapshot per Promotion, mapped from the Cart's items to the Order's. */
+	private static void applyPromotions(Order order, OrderCheckout priced) {
+		Map<UUID, UUID> itemOf = new HashMap<>();
+		Map<UUID, long[]> lineDiscounts = new HashMap<>();
+		List<OrderItem> items = order.getItems();
+		for (int i = 0; i < items.size(); i++) {
+			OrderLine line = priced.lines().get(i);
+			itemOf.put(line.cartItemId(), items.get(i).getId());
+			lineDiscounts.put(items.get(i).getId(),
+					new long[] { line.productDiscountAmount(), line.orderDiscountAllocated() });
+		}
+		List<OrderDiscount> discounts = priced.promotions().stream().map(one -> {
+			Map<UUID, Long> byItem = new HashMap<>();
+			one.byRef().forEach((ref, amount) -> byItem.put(itemOf.get(ref), amount));
+			return OrderDiscount.of(one.promotionId(), one.couponCodeId(), one.name(),
+					"ORDER".equals(one.scope()) ? "ORDER" : "PRODUCT", one.benefitType(), one.amount(), one.snapshot(),
+					byItem);
+		}).toList();
+		CheckoutPreview.Coupon coupon = priced.pricing().coupon();
+		String used = (coupon != null && "APPLIED".equals(coupon.status())) ? coupon.code() : null;
+		order.applyDiscounts(lineDiscounts, discounts, used);
 	}
 
 	/**
