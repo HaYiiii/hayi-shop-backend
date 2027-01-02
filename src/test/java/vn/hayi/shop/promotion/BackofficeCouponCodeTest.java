@@ -29,6 +29,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.jayway.jsonpath.JsonPath;
 import vn.hayi.shop.MutableClock;
 import vn.hayi.shop.MutableClockConfiguration;
+import vn.hayi.shop.StatementCounterConfiguration;
+import vn.hayi.shop.StatementCounterConfiguration.StatementCounter;
 import vn.hayi.shop.TestcontainersConfiguration;
 import vn.hayi.shop.identity.BackofficeAuth;
 import vn.hayi.shop.identity.BackofficeAuth.Session;
@@ -39,7 +41,8 @@ import vn.hayi.shop.promotion.domain.CouponCodeGenerator;
 /** Admins add coupon codes to a COUPON Promotion, typed in or generated, and disable them (API 11 §1). */
 @SpringBootTest
 @AutoConfigureMockMvc
-@Import({ TestcontainersConfiguration.class, MutableClockConfiguration.class, IdentityFixtures.class })
+@Import({ TestcontainersConfiguration.class, MutableClockConfiguration.class, IdentityFixtures.class,
+		StatementCounterConfiguration.class })
 class BackofficeCouponCodeTest {
 
 	static final String PROMOTIONS = "/api/backoffice/v1/promotions";
@@ -55,6 +58,9 @@ class BackofficeCouponCodeTest {
 
 	@Autowired
 	JdbcClient jdbc;
+
+	@Autowired
+	StatementCounter statements;
 
 	BackofficeAuth auth;
 
@@ -208,6 +214,30 @@ class BackofficeCouponCodeTest {
 		assertInvalid(add(promotion, "{\"codes\": [null]}"), "codes[0]", "NOT_NULL");
 		assertProblem(add(promotion, "{\"codes\": [\"a b\"]}"), 400, "VALIDATION_FAILED");
 		assertProblem(add(promotion, "{\"generate\": {\"count\": 1, \"length\": 5}}"), 400, "VALIDATION_FAILED");
+	}
+
+	/** BE #275: a new code is persisted, not merged, so adding codes makes no SELECT per code. */
+	@Test
+	void addingOrGeneratingCodesMakesNoSelectPerCode() throws Exception {
+		String promotion = couponPromotion();
+		StringBuilder typed = new StringBuilder();
+		String prefix = "T" + UUID.randomUUID().toString().replace("-", "").substring(0, 8).toUpperCase();
+		for (int i = 0; i < 50; i++) {
+			typed.append((i == 0) ? "" : ", ").append('"').append(prefix).append(i).append('"');
+		}
+
+		this.statements.reset();
+		MockHttpServletResponse generated = add(promotion,
+				"{\"generate\": {\"count\": 200, \"prefix\": \"Q\", \"length\": 8}}");
+		int forGenerated = this.statements.selects();
+		this.statements.reset();
+		MockHttpServletResponse added = add(promotion, "{\"codes\": [%s]}".formatted(typed));
+		int forTyped = this.statements.selects();
+
+		assertThat(generated.getStatus()).as(generated.getContentAsString()).isEqualTo(201);
+		assertThat(added.getStatus()).as(added.getContentAsString()).isEqualTo(201);
+		assertThat(forGenerated).as("SELECTs for 200 generated codes").isLessThan(30);
+		assertThat(forTyped).as("SELECTs for 50 typed codes").isLessThan(30);
 	}
 
 	@Test

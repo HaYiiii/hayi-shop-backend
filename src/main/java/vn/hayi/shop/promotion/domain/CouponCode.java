@@ -9,8 +9,13 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import jakarta.persistence.Version;
+
+import org.springframework.data.domain.Persistable;
 
 import vn.hayi.shop.shared.id.UuidV7;
 
@@ -20,7 +25,7 @@ import vn.hayi.shop.shared.id.UuidV7;
  */
 @Entity
 @Table(name = "prm_coupon_code")
-public class CouponCode {
+public class CouponCode implements Persistable<UUID> {
 
 	public enum Status {
 
@@ -58,6 +63,10 @@ public class CouponCode {
 	@Version
 	private long version;
 
+	/** Its id is made here: without this, {@code save} merges and reads each new code first (BE #275). */
+	@Transient
+	private boolean isNew;
+
 	protected CouponCode() {
 	}
 
@@ -69,6 +78,7 @@ public class CouponCode {
 		coupon.status = Status.ACTIVE;
 		coupon.createdAt = now;
 		coupon.updatedAt = now;
+		coupon.isNew = true;
 		return coupon;
 	}
 
@@ -87,6 +97,18 @@ public class CouponCode {
 		return true;
 	}
 
+	@Override
+	public boolean isNew() {
+		return this.isNew;
+	}
+
+	@PostPersist
+	@PostLoad
+	void markNotNew() {
+		this.isNew = false;
+	}
+
+	@Override
 	public UUID getId() {
 		return this.id;
 	}

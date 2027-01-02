@@ -50,6 +50,10 @@ public class StatementCounterConfiguration {
 				new Class<?>[] { Connection.class }, (proxy, method, args) -> {
 					if (STATEMENTS.contains(method.getName())) {
 						counter.count.incrementAndGet();
+						if (args != null && args.length > 0 && args[0] instanceof String sql
+								&& sql.stripLeading().regionMatches(true, 0, "select", 0, 6)) {
+							counter.selects.incrementAndGet();
+						}
 					}
 					return invoke(connection, method, args);
 				});
@@ -69,12 +73,20 @@ public class StatementCounterConfiguration {
 
 		private final AtomicInteger count = new AtomicInteger();
 
+		private final AtomicInteger selects = new AtomicInteger();
+
 		public void reset() {
 			this.count.set(0);
+			this.selects.set(0);
 		}
 
 		public int count() {
 			return this.count.get();
+		}
+
+		/** The {@code SELECT}s among {@link #count()}. */
+		public int selects() {
+			return this.selects.get();
 		}
 
 	}
