@@ -33,6 +33,8 @@ import vn.hayi.shop.platform.idempotency.IdempotentCommands;
 import vn.hayi.shop.platform.security.AuthenticatedSession;
 import vn.hayi.shop.platform.security.ClientInfo;
 import vn.hayi.shop.platform.security.Permission;
+import vn.hayi.shop.platform.security.PermissionEvaluator;
+import vn.hayi.shop.platform.security.PermissionScope;
 import vn.hayi.shop.platform.security.RequiresPermission;
 import vn.hayi.shop.platform.web.InvalidFieldsException;
 import vn.hayi.shop.platform.web.MergePatch;
@@ -52,6 +54,12 @@ import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionEligibilityDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionLimitsDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionPageDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionSimulateRequestDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionSimulatedCouponDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionSimulatedLineDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionSimulatedPromotionDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionSimulatedTotalsDto;
+import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionSimulationDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionScopeDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionStackingDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionStackingGroupDto;
@@ -59,10 +67,12 @@ import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionStatusDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionTargetDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionTimeWindowDto;
 import vn.hayi.shop.platform.web.spec.backoffice.model.PromotionUsageDto;
+import vn.hayi.shop.promotion.api.PromotionPricing;
 import vn.hayi.shop.promotion.application.CouponCodeService;
 import vn.hayi.shop.promotion.application.PromotionAdminService;
 import vn.hayi.shop.promotion.application.PromotionAdminService.PromotionView;
 import vn.hayi.shop.promotion.application.PromotionSettings;
+import vn.hayi.shop.promotion.application.PromotionSimulationService;
 import vn.hayi.shop.promotion.application.PromotionSettings.Benefit;
 import vn.hayi.shop.promotion.application.PromotionSettings.Eligibility;
 import vn.hayi.shop.promotion.application.PromotionSettings.Limits;
@@ -70,6 +80,8 @@ import vn.hayi.shop.promotion.application.PromotionSettings.Scope;
 import vn.hayi.shop.promotion.application.PromotionSettings.Stacking;
 import vn.hayi.shop.promotion.application.PromotionSettings.Target;
 import vn.hayi.shop.promotion.application.PromotionSettings.TimeWindow;
+import vn.hayi.shop.shared.error.CommonErrorCode;
+import vn.hayi.shop.shared.error.DomainException;
 import vn.hayi.shop.shared.patch.Change;
 
 /** Backoffice Promotion endpoints (API 11 §1–3). */
@@ -90,9 +102,16 @@ class BackofficePromotionController implements PromotionsApi {
 
 	private final CouponCodeService coupons;
 
+	private final PromotionSimulationService simulations;
+
+	private final PermissionEvaluator permissions;
+
 	BackofficePromotionController(PromotionAdminService promotions, IdempotentCommands idempotent,
-			HttpServletRequest request, JsonMapper json, Validator validator, CouponCodeService coupons) {
+			HttpServletRequest request, JsonMapper json, Validator validator, CouponCodeService coupons,
+			PromotionSimulationService simulations, PermissionEvaluator permissions) {
 		this.promotions = promotions;
+		this.simulations = simulations;
+		this.permissions = permissions;
 		this.coupons = coupons;
 		this.idempotent = idempotent;
 		this.request = request;
@@ -412,6 +431,50 @@ class BackofficePromotionController implements PromotionsApi {
 				CouponCodeStatusDto.fromValue(code.status()), code.assignedCustomerId(), code.maxRedemptions(),
 				code.redeemedCount(), (code.validUntil() != null) ? utc(code.validUntil()) : null,
 				utc(code.createdAt()), utc(code.updatedAt()));
+	}
+
+	@Override
+	@RequiresPermission(Permission.PROMOTION_VIEW)
+	public ResponseEntity<PromotionSimulationDto> simulatePromotions(PromotionSimulateRequestDto body,
+			String xCsrfToken) {
+		// The Branch is in the body, not the path: the handler checks the scope (API README §3.1).
+		PermissionScope scope = this.permissions.scopeOf(AuthenticatedSession.require().userId(),
+				Permission.PROMOTION_VIEW);
+		if (!scope.everyBranch() && !scope.branchIds().contains(body.getBranchId())) {
+			throw new DomainException(CommonErrorCode.BRANCH_SCOPE_DENIED,
+					"Branch " + body.getBranchId() + " is outside the caller's scope");
+		}
+		PromotionSimulationService.Simulation simulation = this.simulations
+			.simulate(new PromotionSimulationService.Request(body.getBranchId(),
+					body.getLines()
+						.stream()
+						.map(line -> new PromotionSimulationService.Item(line.getProductId(), line.getVariantId(),
+								line.getOptionItemIds(), line.getQuantity()))
+						.toList(),
+					body.getFulfillment().getRequestedDate(), LocalTime.parse(body.getFulfillment().getSlotStart()),
+					body.getOrderType().getValue(), body.getCustomerId(),
+					body.getCouponCode(), (body.getAt() != null) ? body.getAt().toInstant() : null));
+		PromotionPricing.Result result = simulation.result();
+		PromotionSimulatedCouponDto coupon = (result.coupon() != null)
+				? new PromotionSimulatedCouponDto(result.coupon().code(),
+						PromotionSimulatedCouponDto.StatusEnum.fromValue(result.coupon().status().name()),
+						(result.coupon().reason() != null)
+								? PromotionSimulatedCouponDto.ReasonEnum.fromValue(result.coupon().reason()) : null)
+				: null;
+		return ResponseEntity.ok(new PromotionSimulationDto(simulation.lines()
+			.stream()
+			.map(line -> new PromotionSimulatedLineDto(line.index(), line.productId(), line.quantity(),
+					line.unitPrice(), line.grossLineTotal(), line.productDiscountAmount(),
+					line.orderDiscountAllocated(), line.netLineTotal(), line.issues()))
+			.toList(),
+				result.applied()
+					.stream()
+					.map(one -> new PromotionSimulatedPromotionDto(one.promotionId(), one.name(),
+							PromotionSimulatedPromotionDto.ScopeEnum.fromValue(one.scope()), one.amount(),
+							one.viaCoupon()))
+					.toList(),
+				coupon, new PromotionSimulatedTotalsDto(simulation.grossProductSubtotal(),
+						result.productDiscountTotal(), result.orderDiscountTotal(), simulation.total())));
 	}
 
 	private PromotionAdminService.Actor actor() {

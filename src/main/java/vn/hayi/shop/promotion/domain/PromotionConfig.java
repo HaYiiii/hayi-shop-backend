@@ -3,6 +3,7 @@ package vn.hayi.shop.promotion.domain;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -27,8 +28,12 @@ public record PromotionConfig(String code, String name, String description, Acti
 	private static final Set<BenefitType> SUPPORTED_BENEFITS = EnumSet.of(BenefitType.PERCENTAGE,
 			BenefitType.FIXED_AMOUNT);
 
-	/** Scopes this slice runs; {@code PRODUCT} and {@code CATEGORY} come with BE #261, the rest with S19. */
-	private static final Set<ScopeType> SUPPORTED_SCOPES = EnumSet.of(ScopeType.ORDER);
+	/** Scopes S11 runs (BE #261); the rest come with S19. */
+	private static final Set<ScopeType> SUPPORTED_SCOPES = EnumSet.of(ScopeType.ORDER, ScopeType.PRODUCT,
+			ScopeType.CATEGORY);
+
+	/** {@code VARIANT} and {@code COLLECTION} targets come with S19. */
+	private static final Set<TargetType> SUPPORTED_TARGETS = EnumSet.of(TargetType.PRODUCT, TargetType.CATEGORY);
 
 	/** Basis points: 10000 = 100% (API 11 §2). */
 	public static final long MAX_PERCENTAGE = 10_000;
@@ -117,8 +122,14 @@ public record PromotionConfig(String code, String name, String description, Acti
 
 	public record Scope(ScopeType type, List<Target> targets) {
 
+		/** Sorted, so the same targets always compare equal whatever order they were sent or stored in. */
+		private static final Comparator<Target> ORDER = Comparator
+			.comparing(Target::type, Comparator.nullsFirst(Comparator.naturalOrder()))
+			.thenComparing(Target::id, Comparator.nullsFirst(Comparator.naturalOrder()))
+			.thenComparing(Target::excluded);
+
 		public Scope {
-			targets = (targets != null) ? List.copyOf(targets) : List.of();
+			targets = (targets != null) ? targets.stream().sorted(ORDER).toList() : List.of();
 		}
 
 	}
@@ -213,6 +224,19 @@ public record PromotionConfig(String code, String name, String description, Acti
 		}
 		else if (this.scope.type() == ScopeType.ORDER && !this.scope.targets().isEmpty()) {
 			violations.add(new Violation("scope.targets", "NOT_ALLOWED"));
+		}
+		else if (this.scope.type() != ScopeType.ORDER) {
+			// PRODUCT / CATEGORY name what they take (Decision BU4): Products and Categories, included or left out.
+			if (this.scope.targets().isEmpty()) {
+				violations.add(new Violation("scope.targets", "NOT_BLANK"));
+			}
+			if (this.scope.targets().stream().anyMatch(target -> !SUPPORTED_TARGETS.contains(target.type()))) {
+				violations.add(new Violation("scope.targets", "NOT_SUPPORTED"));
+			}
+			if (this.scope.targets().stream().map(target -> target.type() + ":" + target.id()).distinct().count()
+					< this.scope.targets().size()) {
+				violations.add(new Violation("scope.targets", "DUPLICATE"));
+			}
 		}
 	}
 

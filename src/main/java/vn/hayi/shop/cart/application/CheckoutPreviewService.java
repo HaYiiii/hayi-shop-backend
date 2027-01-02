@@ -1,5 +1,6 @@
 package vn.hayi.shop.cart.application;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
@@ -75,6 +76,8 @@ public class CheckoutPreviewService {
 
 	private final PromotionPricing pricing;
 
+	private final Clock clock;
+
 	/**
 	 * Off until Create Order gives the same discounts (BE #262): a preview must never show a total lower than the
 	 * Order placed from it (API 03, Decision BT2).
@@ -83,9 +86,10 @@ public class CheckoutPreviewService {
 
 	CheckoutPreviewService(CartRepository carts, CatalogSelectionResolver resolver, PickupSlots slots,
 			CustomerProfiles customers, CustomerContacts contacts, PaymentMethodConfigs paymentMethods,
-			PromotionPricing pricing,
+			PromotionPricing pricing, Clock clock,
 			@Value("${hayi.promotion.checkout-enabled:false}") boolean promotionsInCheckout) {
 		this.pricing = pricing;
+		this.clock = clock;
 		this.promotionsInCheckout = promotionsInCheckout;
 		this.carts = carts;
 		this.resolver = resolver;
@@ -213,14 +217,19 @@ public class CheckoutPreviewService {
 		long gross = lines.stream().map(Line::grossLineTotal).filter(Objects::nonNull).mapToLong(Long::longValue).sum();
 		List<AppliedPromotion> applied = List.of();
 		Coupon coupon = null;
+		long productDiscount = 0;
 		long orderDiscount = 0;
 		String couponCode = (request.couponCode() != null) ? request.couponCode() : promotions.cartCoupon();
 		if (promotions.apply() && at != null) {
-			PromotionPricing.Result priced = this.pricing.price(new PromotionPricing.Basket(branchId, customerId, at,
-					"PICKUP", "INDIVIDUAL",
+			Map<UUID, UUID> products = new HashMap<>();
+			items.forEach(item -> products.put(item.ref(), item.productId()));
+			// Decision BU1: every time rule goes by when the order is placed (now); the slot only prices the items.
+			PromotionPricing.Result priced = this.pricing.price(new PromotionPricing.Basket(branchId, customerId,
+					this.clock.instant(), at, "PICKUP", "INDIVIDUAL",
 					lines.stream()
 						.filter(line -> line.grossLineTotal() != null)
-						.map(line -> new PromotionPricing.Line(line.cartItemId(), line.grossLineTotal()))
+						.map(line -> new PromotionPricing.Line(line.cartItemId(), products.get(line.cartItemId()),
+								line.quantity(), line.unitPrice(), line.grossLineTotal()))
 						.toList(),
 					couponCode));
 			applied = priced.applied()
@@ -228,8 +237,11 @@ public class CheckoutPreviewService {
 				.map(one -> new AppliedPromotion(one.promotionId(), one.name(), one.scope(), one.amount(),
 						one.viaCoupon()))
 				.toList();
+			productDiscount = priced.productDiscountTotal();
 			orderDiscount = priced.orderDiscountTotal();
-			lines = lines.stream().map(line -> discounted(line, priced.orderDiscountByRef())).toList();
+			lines = lines.stream()
+				.map(line -> discounted(line, priced.productDiscountByRef(), priced.orderDiscountByRef()))
+				.toList();
 			if (priced.coupon() != null) {
 				coupon = new Coupon(priced.coupon().code(), priced.coupon().status().name(), priced.coupon().reason());
 				if (priced.coupon().reason() != null) {
@@ -239,7 +251,8 @@ public class CheckoutPreviewService {
 				}
 			}
 		}
-		CheckoutPreview.Totals totals = new CheckoutPreview.Totals(gross, 0, orderDiscount, 0, 0, gross - orderDiscount);
+		CheckoutPreview.Totals totals = new CheckoutPreview.Totals(gross, productDiscount, orderDiscount, 0, 0,
+				gross - productDiscount - orderDiscount);
 
 		// Payment computes what each method asks of this total, as it will when the Order is placed (Payment §9.6).
 		String method = (request.paymentMethod() != null) ? request.paymentMethod() : PAY_AT_STORE;
@@ -270,15 +283,16 @@ public class CheckoutPreviewService {
 				fulfillment, recipient, payment, available, issues), resolved, items);
 	}
 
-	/** The line with its share of the order discounts; a line without a price has none. */
-	private static Line discounted(Line line, Map<UUID, Long> shares) {
+	/** The line with its product discounts and its share of the order discounts; a line without a price has none. */
+	private static Line discounted(Line line, Map<UUID, Long> products, Map<UUID, Long> shares) {
 		if (line.grossLineTotal() == null) {
 			return line;
 		}
+		long product = products.getOrDefault(line.cartItemId(), 0L);
 		long share = shares.getOrDefault(line.cartItemId(), 0L);
 		return new Line(line.cartItemId(), line.quantity(), line.unitPrice(), line.previousUnitPrice(),
-				line.priceChange(), line.grossLineTotal(), line.productDiscountAmount(), share,
-				line.grossLineTotal() - line.productDiscountAmount() - share, line.issues());
+				line.priceChange(), line.grossLineTotal(), product, share, line.grossLineTotal() - product - share,
+				line.issues());
 	}
 
 	private static PaymentOption option(PaymentQuote quote) {

@@ -107,6 +107,11 @@ public class Promotion implements Persistable<UUID> {
 	@Column(name = "branch_id")
 	private Set<UUID> branchIds = new LinkedHashSet<>();
 
+	/** Empty for ORDER scope (ERD 10). */
+	@ElementCollection(fetch = FetchType.EAGER)
+	@CollectionTable(name = "prm_promotion_target", joinColumns = @JoinColumn(name = "promotion_id"))
+	private Set<PromotionTarget> targets = new LinkedHashSet<>();
+
 	private Integer totalLimit;
 
 	private Integer perCustomerLimit;
@@ -289,7 +294,7 @@ public class Promotion implements Persistable<UUID> {
 				: new EligibilityRules(null, null, null, null);
 		return new PromotionConfig(this.code, this.name, this.description, this.activationType, this.priority,
 				this.startsAt, this.endsAt, new Benefit(this.benefitType, this.benefitValue, this.maxDiscountAmount),
-				new Scope(this.scopeType, List.of()),
+				new Scope(this.scopeType, this.targets.stream().map(PromotionTarget::toTarget).toList()),
 				new Stacking(this.stackingMode, this.stackingGroup,
 						(this.compatibleGroups != null) ? this.compatibleGroups.groups() : List.of()),
 				new Eligibility(List.copyOf(this.branchIds), rules.fulfillmentTypes(), rules.orderTypes(),
@@ -330,6 +335,8 @@ public class Promotion implements Persistable<UUID> {
 		this.benefitValue = config.benefit().value();
 		this.maxDiscountAmount = config.benefit().maxDiscountAmount();
 		this.scopeType = config.scope().type();
+		this.targets.clear();
+		config.scope().targets().forEach(target -> this.targets.add(PromotionTarget.of(target)));
 		this.stackingMode = config.stacking().mode();
 		this.stackingGroup = config.stacking().group();
 		this.compatibleGroups = new CompatibleGroups(config.stacking().compatibleGroups());
