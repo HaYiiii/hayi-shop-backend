@@ -190,6 +190,43 @@ class PromotionUsageRestoreTest extends CustomerOrderTestSupport {
 		assertThat(JsonPath.<Integer>read(body, "$.page.totalItems")).isEqualTo(2);
 	}
 
+	/** API README §3.1: the log names recipients and Orders, so a Branch role sees its own Branches' rows only. */
+	@Test
+	void aBranchStaffSeesOnlyTheUsagesOfTheirBranch() throws Exception {
+		UUID other = branchWithPickup(null);
+		Instant now = this.clock.instant();
+		Promotion both = Promotion.draft(new PromotionConfig(
+				"R" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(), "Hai nơi", null,
+				ActivationType.AUTOMATIC, 0, null, null, new Benefit(BenefitType.FIXED_AMOUNT, 5000, null),
+				new Scope(ScopeType.ORDER, null), new Stacking(StackingMode.STACKABLE, StackingGroup.ORDER_DISCOUNT, null),
+				new Eligibility(List.of(this.branch, other), null, null, null, null, null, false), Limits.NONE, null,
+				null), now);
+		both.schedule(now);
+		this.promotions.save(both);
+		String here = placed(this.customer);
+		Customer elsewhere = signIn("Lan");
+		add(elsewhere, other, 1);
+		MockHttpServletResponse there = create(elsewhere, order(other, preview(elsewhere, other), null),
+				UUID.randomUUID());
+		String thereId = JsonPath.read(there.getContentAsString(), "$.orderId");
+		UUID staff = this.fixtures.branchStaff();
+		this.fixtures.assignToBranch(staff, this.branch, "STAFF");
+		Session session = this.fixtures.openSession(staff);
+		String path = "/api/backoffice/v1/promotions/" + both.getId() + "/usages";
+
+		String mine = perform(session, get(path)).getContentAsString();
+		MockHttpServletResponse theirs = perform(session, get(path).param("orderId", thereId));
+		String all = perform(this.fixtures.openSession(this.fixtures.storeAdmin("scope-" + UUID.randomUUID()
+				+ "@hayi.test")), get(path)).getContentAsString();
+
+		assertThat(JsonPath.<List<String>>read(mine, "$.items[*].order.orderId")).containsExactly(here);
+		assertThat(JsonPath.<Integer>read(mine, "$.page.totalItems")).isEqualTo(1);
+		assertThat(theirs.getStatus()).as("another Branch's Order: empty, not an error").isEqualTo(200);
+		assertThat(JsonPath.<List<?>>read(theirs.getContentAsString(), "$.items")).isEmpty();
+		assertThat(JsonPath.<Integer>read(theirs.getContentAsString(), "$.page.totalItems")).isZero();
+		assertThat(JsonPath.<Integer>read(all, "$.page.totalItems")).isEqualTo(2);
+	}
+
 	@Test
 	void aManualRestoreAndACancelAtOnceGiveTheUseBackOnce() throws Exception {
 		Promotion limited = running(ActivationType.AUTOMATIC, new Limits(5, null, null, null), null);

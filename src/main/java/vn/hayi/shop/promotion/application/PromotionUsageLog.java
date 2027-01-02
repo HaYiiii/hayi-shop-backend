@@ -84,25 +84,40 @@ public class PromotionUsageLog {
 	public record Actor(UUID userId, String ipAddress, String userAgent) {
 	}
 
-	/** Newest first; {@code orderId} {@code null} = every Order. */
+	/**
+	 * Newest first; {@code orderId} {@code null} = every Order.
+	 * @param branchIds the caller's Branches, {@code null} = every Branch: rows of other Branches are left out, and
+	 * counted out, so an Order of another Branch gives an empty page (API README §3.1)
+	 */
 	@Transactional(readOnly = true)
-	public Page list(UUID promotionId, UUID orderId, int page, int size) {
+	public Page list(UUID promotionId, UUID orderId, Set<UUID> branchIds, int page, int size) {
 		requirePromotion(promotionId);
+		if (branchIds != null && branchIds.isEmpty()) {
+			return new Page(List.of(), page, size, 0, 0);
+		}
 		byte[] promotion = UuidBinary.toBytes(promotionId);
 		byte[] order = (orderId != null) ? UuidBinary.toBytes(orderId) : null;
+		boolean every = branchIds == null;
+		List<byte[]> branches = every ? List.of(new byte[16])
+				: branchIds.stream().map(UuidBinary::toBytes).toList();
 		long total = this.jdbc
 			.sql("SELECT COUNT(*) FROM prm_promotion_usage WHERE promotion_id = :promotion"
-					+ " AND (:order IS NULL OR order_id = :order)")
+					+ " AND (:order IS NULL OR order_id = :order) AND (:every OR branch_id IN (:branches))")
 			.param("promotion", promotion)
 			.param("order", order)
+			.param("every", every)
+			.param("branches", branches)
 			.query(Long.class)
 			.single();
 		List<Row> rows = this.jdbc.sql(SELECT + """
 				WHERE u.promotion_id = :promotion AND (:order IS NULL OR u.order_id = :order)
+				  AND (:every OR u.branch_id IN (:branches))
 				ORDER BY u.occurred_at DESC, u.id DESC
 				LIMIT :size OFFSET :offset""")
 			.param("promotion", promotion)
 			.param("order", order)
+			.param("every", every)
+			.param("branches", branches)
 			.param("size", size)
 			.param("offset", (long) page * size)
 			.query(PromotionUsageLog::row)

@@ -4909,7 +4909,9 @@ paths:
       summary: The Promotion's consume / restore log
       description: |
         `PROMOTION_VIEW` (API 11 §1.2). Newest first, offset paged (API README §5). `restorable` marks a `CONSUME`
-        with no `RESTORE` yet. Unknown Promotion → `404 PROMOTION_NOT_FOUND`.
+        with no `RESTORE` yet. A caller with `PROMOTION_VIEW` at some Branches only (MANAGER, STAFF) gets only those
+        Branches' rows, and the page counts only them; an `orderId` of another Branch → an empty page (API README
+        §3.1). Unknown Promotion → `404 PROMOTION_NOT_FOUND`.
       parameters:
         - name: orderId
           in: query

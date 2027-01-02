@@ -148,8 +148,11 @@ class BackofficePromotionController implements PromotionsApi {
 	@RequiresPermission(Permission.PROMOTION_VIEW)
 	public ResponseEntity<PromotionUsagePageDto> listPromotionUsages(UUID promotionId, UUID orderId, Integer page,
 			Integer size) {
-		PromotionUsageLog.Page found = this.usages.list(promotionId, orderId, (page != null) ? page : 0,
-				(size != null) ? size : 20);
+		// The log names recipients and Orders: a Branch role sees only its Branches' rows (API README §3.1).
+		PermissionScope scope = this.permissions.scopeOf(AuthenticatedSession.require().userId(),
+				Permission.PROMOTION_VIEW);
+		PromotionUsageLog.Page found = this.usages.list(promotionId, orderId,
+				scope.everyBranch() ? null : scope.branchIds(), (page != null) ? page : 0, (size != null) ? size : 20);
 		return ResponseEntity.ok(new PromotionUsagePageDto(
 				found.items().stream().map(BackofficePromotionController::toDto).toList(), new ProductPagePageDto(
 						found.number(), found.size(), found.totalElements(), found.totalPages())));
