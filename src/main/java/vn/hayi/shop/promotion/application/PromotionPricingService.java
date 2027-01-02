@@ -1,6 +1,5 @@
 package vn.hayi.shop.promotion.application;
 
-import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
@@ -52,15 +51,12 @@ class PromotionPricingService implements PromotionPricing {
 
 	private final ProductCategories categories;
 
-	private final Clock clock;
-
 	PromotionPricingService(PromotionRepository promotions, CouponCodeRepository codes, PromotionUsages usages,
-			ProductCategories categories, Clock clock) {
+			ProductCategories categories) {
 		this.promotions = promotions;
 		this.codes = codes;
 		this.usages = usages;
 		this.categories = categories;
-		this.clock = clock;
 	}
 
 	@Override
@@ -145,8 +141,8 @@ class PromotionPricingService implements PromotionPricing {
 	}
 
 	/**
-	 * {@code total}, {@code perCustomer}, {@code perBranch} and {@code daily} (the day in {@code Asia/Ho_Chi_Minh},
-	 * today: usage is consumed when the Order is placed) against the net usage so far (BT4).
+	 * {@code total}, {@code perCustomer}, {@code perBranch} and {@code daily} (the order day in
+	 * {@code Asia/Ho_Chi_Minh}, Decision BU1) against the net usage so far (BT4).
 	 */
 	private boolean withinLimits(Promotion promotion, PromotionConfig config, Basket request) {
 		PromotionConfig.Limits limits = config.limits();
@@ -154,7 +150,7 @@ class PromotionPricingService implements PromotionPricing {
 				&& limits.daily() == null) {
 			return true;
 		}
-		LocalDate today = LocalDate.ofInstant(this.clock.instant(), BranchTime.DEFAULT_ZONE);
+		LocalDate today = LocalDate.ofInstant(request.orderedAt(), BranchTime.DEFAULT_ZONE);
 		Instant dayStart = today.atStartOfDay(BranchTime.DEFAULT_ZONE).toInstant();
 		Instant dayEnd = today.plusDays(1).atStartOfDay(BranchTime.DEFAULT_ZONE).toInstant();
 		PromotionUsages.Counts counts = this.usages.counts(promotion.getId(), request.customerId(), request.branchId(),

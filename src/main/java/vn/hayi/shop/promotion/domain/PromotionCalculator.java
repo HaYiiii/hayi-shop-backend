@@ -218,7 +218,12 @@ public final class PromotionCalculator {
 			List<Candidate> taken = new ArrayList<>();
 			for (Candidate candidate : ordered) {
 				if (taken.stream().allMatch(other -> combine(other.config(), candidate.config()))) {
-					taken.add(candidate);
+					List<Candidate> with = new ArrayList<>(taken);
+					with.add(candidate);
+					// One that takes nothing here does not block the ones after it.
+					if (evaluate(with, basket).total() > evaluate(taken, basket).total()) {
+						taken = with;
+					}
 				}
 			}
 			best = evaluate(taken, basket);

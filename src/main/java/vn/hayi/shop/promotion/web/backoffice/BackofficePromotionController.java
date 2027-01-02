@@ -437,6 +437,19 @@ class BackofficePromotionController implements PromotionsApi {
 	@RequiresPermission(Permission.PROMOTION_VIEW)
 	public ResponseEntity<PromotionSimulationDto> simulatePromotions(PromotionSimulateRequestDto body,
 			String xCsrfToken) {
+		List<InvalidFieldsException.Violation> nulls = new ArrayList<>();
+		requireWithoutNulls("lines", body.getLines(), nulls);
+		if (body.getLines() != null) {
+			for (int i = 0; i < body.getLines().size(); i++) {
+				if (body.getLines().get(i) != null) {
+					requireWithoutNulls("lines[" + i + "].optionItemIds", body.getLines().get(i).getOptionItemIds(),
+							nulls);
+				}
+			}
+		}
+		if (!nulls.isEmpty()) {
+			throw new InvalidFieldsException(nulls);
+		}
 		// The Branch is in the body, not the path: the handler checks the scope (API README §3.1).
 		PermissionScope scope = this.permissions.scopeOf(AuthenticatedSession.require().userId(),
 				Permission.PROMOTION_VIEW);

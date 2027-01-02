@@ -130,6 +130,23 @@ class PromotionCalculatorTest {
 	}
 
 	@Test
+	void beyondTwelveACandidateThatTakesNothingDoesNotBlockTheOthers() {
+		Basket basket = basket(1000);
+		List<Candidate> many = new java.util.ArrayList<>();
+		// Highest priority and exclusive, but 0.01% of 1,000 floors to 0: it takes nothing.
+		Candidate nothing = candidate(percent(1, null), StackingMode.EXCLUSIVE, 9);
+		many.add(nothing);
+		for (int i = 0; i < PromotionCalculator.EXHAUSTIVE_LIMIT; i++) {
+			many.add(candidate(fixed(10), StackingMode.STACKABLE, 5));
+		}
+
+		Outcome outcome = PromotionCalculator.apply(many, basket);
+
+		assertThat(outcome.total()).isEqualTo(120);
+		assertThat(outcome.skipped()).containsExactly(nothing);
+	}
+
+	@Test
 	void aSelectivePromotionCombinesOnlyWithTheGroupsItNamesBothWays() {
 		Basket basket = basket(100000);
 		Candidate loyalty = new Candidate(UuidV7.generate(), config(fixed(1000),

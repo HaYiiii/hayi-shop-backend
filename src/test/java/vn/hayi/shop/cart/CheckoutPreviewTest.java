@@ -556,6 +556,56 @@ class CheckoutPreviewTest {
 	}
 
 	@Test
+	void simulateRefusesNullLinesAndOptionItems() throws Exception {
+		BackofficeAuth backoffice = new BackofficeAuth(this.mvc, this.clock);
+		Session admin = this.fixtures.openSession(this.fixtures.storeAdmin(IdentityFixtures.uniqueEmail()));
+		String fulfillment = "\"fulfillment\": {\"type\": \"PICKUP\", \"requestedDate\": \"%s\", \"slotStart\": \"09:30\"}"
+			.formatted(DAY);
+
+		MockHttpServletResponse nullLine = backoffice.perform(post("/api/backoffice/v1/promotions/simulate")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"branchId\": \"%s\", \"lines\": [null], %s}".formatted(this.branch, fulfillment)), admin,
+				true);
+		MockHttpServletResponse nullItem = backoffice.perform(post("/api/backoffice/v1/promotions/simulate")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("{\"branchId\": \"%s\", \"lines\": [{\"productId\": \"%s\", \"quantity\": 1, \"optionItemIds\": [null]}], %s}"
+				.formatted(this.branch, this.latte, fulfillment)), admin, true);
+
+		assertThat(nullLine.getStatus()).as(nullLine.getContentAsString()).isEqualTo(400);
+		assertThat(JsonPath.<List<String>>read(nullLine.getContentAsString(), "$.errors[*].field"))
+			.containsExactly("lines[0]");
+		assertThat(nullItem.getStatus()).as(nullItem.getContentAsString()).isEqualTo(400);
+		assertThat(JsonPath.<List<String>>read(nullItem.getContentAsString(), "$.errors[*].field"))
+			.containsExactly("lines[0].optionItemIds[0]");
+	}
+
+	@Test
+	void theDailyLimitCountsTheDayTheOrderIsPlaced() throws Exception {
+		UUID daily = running(config(ActivationType.AUTOMATIC, fixed(5000), StackingMode.STACKABLE, 0,
+				Eligibility.NONE, new Limits(null, null, 1, null)));
+		consumed(daily);
+		BackofficeAuth backoffice = new BackofficeAuth(this.mvc, this.clock);
+		Session admin = this.fixtures.openSession(this.fixtures.storeAdmin(IdentityFixtures.uniqueEmail()));
+		String simulate = """
+				{"branchId": "%s", "lines": [{"productId": "%s", "quantity": 1}],
+				 "fulfillment": {"type": "PICKUP", "requestedDate": "%s", "slotStart": "09:30"}, "at": %s}""";
+
+		String today = backoffice.perform(post("/api/backoffice/v1/promotions/simulate")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content(simulate.formatted(this.branch, this.latte, DAY, "null")), admin, true)
+			.getContentAsString();
+		String later = backoffice.perform(post("/api/backoffice/v1/promotions/simulate")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content(simulate.formatted(this.branch, this.latte, DAY,
+					"\"" + Instant.now().plus(java.time.Duration.ofDays(2)) + "\"")), admin, true)
+			.getContentAsString();
+
+		// Used up today; an order placed two days later counts its own day (Decision BU1).
+		assertThat(JsonPath.<Integer>read(today, "$.totals.orderDiscountTotal")).as(today).isZero();
+		assertThat(JsonPath.<Integer>read(later, "$.totals.orderDiscountTotal")).as(later).isEqualTo(5000);
+	}
+
+	@Test
 	void theWindowGoesByWhenTheOrderIsPlacedNotByTheSlot() throws Exception {
 		add(1);
 		PromotionConfig base = config(ActivationType.AUTOMATIC, fixed(5000), StackingMode.STACKABLE, 0,
