@@ -30,7 +30,7 @@ final class CheckoutDtos {
 	}
 
 	/**
-	 * The checkout input of a request body, checked: no coupon yet (S11, Decision AZ1/BA5), a slot for
+	 * The checkout input of a Create Order body, checked: its coupon is tried as typed (Decision BT), a slot for
 	 * {@code SCHEDULED}, a non-blank recipient name and a Vietnamese phone.
 	 * @throws InvalidFieldsException {@code 400} with one entry per wrong field
 	 */
@@ -38,10 +38,6 @@ final class CheckoutDtos {
 			CheckoutPreviewRequestRecipientDto recipientBody, String couponCode, String paymentMethod,
 			CustomerContacts contacts) {
 		List<InvalidFieldsException.Violation> violations = new ArrayList<>();
-		if (couponCode != null) {
-			// Promotions come in S11: refused rather than ignored.
-			violations.add(new InvalidFieldsException.Violation("couponCode", "NOT_SUPPORTED"));
-		}
 		LocalTime start = null;
 		if (scheduled) {
 			if (requestedDate == null) {
@@ -69,7 +65,7 @@ final class CheckoutDtos {
 		if (!violations.isEmpty()) {
 			throw new InvalidFieldsException(violations);
 		}
-		return new CheckoutPreview.Request(scheduled, requestedDate, start, recipient, paymentMethod);
+		return new CheckoutPreview.Request(scheduled, requestedDate, start, recipient, paymentMethod, couponCode, false);
 	}
 
 	public static CheckoutPricingResultDto toDto(CheckoutPreview preview) {

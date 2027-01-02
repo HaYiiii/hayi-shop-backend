@@ -51,12 +51,19 @@ public final class PromotionCalculator {
 	/**
 	 * @param orderedAt when the order is placed, in the Branch's zone
 	 * @param slotAt when it is picked up (the slot start), in the Branch's zone; prices only, no time rule uses it
+	 * @param firstOrder whether the Customer has no Order but {@code CANCELLED} ones (BU7)
 	 */
 	public record Basket(UUID branchId, ZonedDateTime orderedAt, ZonedDateTime slotAt,
-			FulfillmentType fulfillmentType, OrderType orderType, List<Line> lines) {
+			FulfillmentType fulfillmentType, OrderType orderType, List<Line> lines, boolean firstOrder) {
 
 		public Basket {
 			lines = List.copyOf(lines);
+		}
+
+		/** A first order. */
+		public Basket(UUID branchId, ZonedDateTime orderedAt, ZonedDateTime slotAt, FulfillmentType fulfillmentType,
+				OrderType orderType, List<Line> lines) {
+			this(branchId, orderedAt, slotAt, fulfillmentType, orderType, lines, true);
 		}
 
 		public long grossSubtotal() {
@@ -74,7 +81,13 @@ public final class PromotionCalculator {
 
 	}
 
-	public record Applied(Candidate candidate, long amount) {
+	/** @param lines what it takes off each line it touches (for the Order's allocation, ERD 07) */
+	public record Applied(Candidate candidate, long amount, Map<UUID, Long> lines) {
+
+		public Applied {
+			lines = Map.copyOf(lines);
+		}
+
 	}
 
 	/**
@@ -105,14 +118,16 @@ public final class PromotionCalculator {
 	/**
 	 * Whether {@code config} lets {@code basket} have it: its time (see {@link #inTime}), Branch, fulfillment type,
 	 * order type, at least one line it takes for a product scope, and the minimum on the gross before discounts of the
-	 * lines it takes, or of the whole basket for ORDER scope (BU5). {@code firstOrderOnly} is the Order's to check when
-	 * it consumes the usage (BE #262).
+	 * lines it takes, or of the whole basket for ORDER scope (BU5), and {@code firstOrderOnly} (BU7).
 	 */
 	public static boolean eligible(PromotionConfig config, Basket basket) {
 		if (!inTime(config, basket)) {
 			return false;
 		}
 		PromotionConfig.Eligibility rules = config.eligibility();
+		if (rules.firstOrderOnly() && !basket.firstOrder()) {
+			return false;
+		}
 		if (!rules.branchIds().isEmpty() && !rules.branchIds().contains(basket.branchId())) {
 			return false;
 		}
@@ -317,7 +332,7 @@ public final class PromotionCalculator {
 			Map<UUID, Long> amounts = productAmounts(candidate.config(), basket, left);
 			long amount = amounts.values().stream().mapToLong(Long::longValue).sum();
 			if (amount > 0) {
-				applied.add(new Applied(candidate, amount));
+				applied.add(new Applied(candidate, amount, amounts));
 				amounts.forEach((ref, one) -> {
 					left.merge(ref, -one, Long::sum);
 					productDiscounts.merge(ref, one, Long::sum);
@@ -325,19 +340,25 @@ public final class PromotionCalculator {
 			}
 		}
 		long remaining = left.values().stream().mapToLong(Long::longValue).sum();
-		long orderTotal = 0;
+		Map<UUID, Long> orderDiscounts = new LinkedHashMap<>();
+		basket.lines().forEach(line -> orderDiscounts.put(line.ref(), 0L));
 		for (Candidate candidate : ordered) {
 			if (candidate.scope() != ScopeType.ORDER) {
 				continue;
 			}
 			long amount = discount(candidate.config().benefit(), remaining);
 			if (amount > 0) {
-				applied.add(new Applied(candidate, amount));
+				// Each order discount is split over what the lines have left after the ones before it.
+				Map<UUID, Long> shares = allocate(amount, left);
+				applied.add(new Applied(candidate, amount, shares));
+				shares.forEach((ref, one) -> {
+					left.merge(ref, -one, Long::sum);
+					orderDiscounts.merge(ref, one, Long::sum);
+				});
 				remaining -= amount;
-				orderTotal += amount;
 			}
 		}
-		return new Outcome(List.copyOf(applied), List.of(), productDiscounts, allocate(orderTotal, left));
+		return new Outcome(List.copyOf(applied), List.of(), productDiscounts, orderDiscounts);
 	}
 
 	/**

@@ -15,7 +15,10 @@ public enum PromotionErrorCode implements ErrorCode {
 	/** The lifecycle does not allow the action, or an edit, in the current status (API 11 §1). */
 	PROMOTION_INVALID_TRANSITION(ErrorKind.CONFLICT),
 	/** Used already: only name, description and a later {@code endsAt} may change (API 11 §1). */
-	PROMOTION_LOCKED_BY_USAGE(ErrorKind.CONFLICT);
+	PROMOTION_LOCKED_BY_USAGE(ErrorKind.CONFLICT),
+
+	/** A limit or a coupon's redemptions ran out between the preview and the Order (API 03 §3). */
+	PROMOTION_USAGE_EXHAUSTED(ErrorKind.BUSINESS_RULE);
 
 	private final ErrorKind kind;
 

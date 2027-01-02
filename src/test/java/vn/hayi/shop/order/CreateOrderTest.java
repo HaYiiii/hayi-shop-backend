@@ -1,6 +1,7 @@
 package vn.hayi.shop.order;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 import java.time.Instant;
@@ -31,6 +32,7 @@ import vn.hayi.shop.promotion.domain.PromotionConfig.ActivationType;
 import vn.hayi.shop.promotion.domain.PromotionConfig.Benefit;
 import vn.hayi.shop.promotion.domain.PromotionConfig.BenefitType;
 import vn.hayi.shop.promotion.domain.PromotionConfig.Eligibility;
+import vn.hayi.shop.promotion.domain.PromotionConfig.Limits;
 import vn.hayi.shop.promotion.domain.PromotionConfig.Scope;
 import vn.hayi.shop.promotion.domain.PromotionConfig.ScopeType;
 import vn.hayi.shop.promotion.domain.PromotionConfig.Stacking;
@@ -118,16 +120,16 @@ class CreateOrderTest extends CustomerOrderTestSupport {
 	}
 
 	/**
-	 * Until Create Order gives Promotions (BE #262), the preview shows none either: the Order is never placed at a
-	 * total higher than the preview showed (API 03, Decision BT2).
+	 * Create Order gives the preview's Promotions (BE #262): the same total, one snapshot per Promotion that a later
+	 * edit never changes, and their usage consumed once, even when the create is replayed.
 	 */
 	@Test
-	void thePreviewNeverShowsADiscountTheOrderDoesNotGive() throws Exception {
+	void theOrderGivesThePreviewsDiscountsKeepsThemAndConsumesTheirUsageOnce() throws Exception {
 		Instant now = this.clock.instant();
-		Promotion automatic = Promotion.draft(promotion(ActivationType.AUTOMATIC), now);
+		Promotion automatic = Promotion.draft(promotion(ActivationType.AUTOMATIC, null), now);
 		automatic.schedule(now);
 		this.promotions.save(automatic);
-		Promotion coupon = Promotion.draft(promotion(ActivationType.COUPON), now);
+		Promotion coupon = Promotion.draft(promotion(ActivationType.COUPON, null), now);
 		coupon.schedule(now);
 		this.promotions.save(coupon);
 		String code = "O" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase();
@@ -139,20 +141,176 @@ class CreateOrderTest extends CustomerOrderTestSupport {
 		assertThat(attached.getStatus()).as(attached.getContentAsString()).isEqualTo(200);
 
 		String preview = preview(this.customer, this.branch);
-		MockHttpServletResponse created = create(this.customer, order(this.branch, preview, null), UUID.randomUUID());
+		UUID key = UUID.randomUUID();
+		String json = order(this.branch, preview, null);
+		MockHttpServletResponse created = create(this.customer, json, key);
+		MockHttpServletResponse replayed = create(this.customer, json, key);
 
-		assertThat(JsonPath.<List<?>>read(preview, "$.appliedPromotions")).isEmpty();
-		assertThat(JsonPath.<Integer>read(preview, "$.totals.grandTotal")).isEqualTo(140000);
+		// 10% of 140,000, then 10% of the 126,000 left.
+		assertThat(JsonPath.<List<?>>read(preview, "$.appliedPromotions")).hasSize(2);
+		assertThat(JsonPath.<Integer>read(preview, "$.totals.grandTotal")).isEqualTo(113400);
 		assertThat(created.getStatus()).as(created.getContentAsString()).isEqualTo(201);
-		assertThat(JsonPath.<Integer>read(created.getContentAsString(), "$.grandTotal"))
-			.isEqualTo(JsonPath.<Integer>read(preview, "$.totals.grandTotal"));
+		assertThat(JsonPath.<Integer>read(created.getContentAsString(), "$.grandTotal")).isEqualTo(113400);
+		assertThat(replayed.getContentAsString()).isEqualTo(created.getContentAsString());
+		String orderId = JsonPath.read(created.getContentAsString(), "$.orderId");
+		assertThat(row("SELECT order_discount_total, grand_total, coupon_code FROM ord_order WHERE id = UUID_TO_BIN(?)",
+				orderId))
+			.containsEntry("order_discount_total", 26600L).containsEntry("grand_total", 113400L)
+			.containsEntry("coupon_code", code);
+		assertThat(count("SELECT COUNT(*) FROM ord_order_discount WHERE order_id = UUID_TO_BIN(?)", orderId))
+			.isEqualTo(2);
+		assertThat(count("SELECT SUM(a.amount) FROM ord_order_discount_allocation a JOIN ord_order_discount d"
+				+ " ON d.id = a.order_discount_id WHERE d.order_id = UUID_TO_BIN(?)", orderId)).isEqualTo(26600);
+		assertThat(count("SELECT COUNT(*) FROM prm_promotion_usage WHERE order_id = UUID_TO_BIN(?)"
+				+ " AND usage_action = 'CONSUME'", orderId)).as("consumed once, not again on replay").isEqualTo(2);
+		assertThat(count("SELECT redeemed_count FROM prm_coupon_code WHERE code = ?", code)).isEqualTo(1);
+
+		this.jdbc.sql("UPDATE prm_promotion SET name = 'Đổi tên sau' WHERE id = ?")
+			.params(UuidBinary.toBytes(automatic.getId()))
+			.update();
+		MockHttpServletResponse detail = perform(this.customer, get("/api/customer/v1/orders/" + orderId));
+		assertThat(detail.getStatus()).as(detail.getContentAsString()).isEqualTo(200);
+		assertThat(JsonPath.<List<String>>read(detail.getContentAsString(), "$.discounts[*].promotionName"))
+			.containsExactly("Giảm 10%", "Giảm 10%");
+		assertThat(JsonPath.<List<Integer>>read(detail.getContentAsString(), "$.items[*].orderDiscountAllocated"))
+			.containsExactly(26600);
 	}
 
-	private PromotionConfig promotion(ActivationType activation) {
+	@Test
+	void twoCustomersRacingForTheLastUseGetOneOrderAndOneUsageExhausted() throws Exception {
+		UUID branch = branchWithPickup(5);
+		Instant now = this.clock.instant();
+		Promotion once = Promotion.draft(new PromotionConfig(
+				"O" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(), "Một lần", null,
+				ActivationType.AUTOMATIC, 0, null, null, new Benefit(BenefitType.FIXED_AMOUNT, 5000, null),
+				new Scope(ScopeType.ORDER, null), new Stacking(StackingMode.STACKABLE, StackingGroup.ORDER_DISCOUNT, null),
+				new Eligibility(List.of(branch), null, null, null, null, null, false),
+				new Limits(1, null, null, null), null, null), now);
+		once.schedule(now);
+		this.promotions.save(once);
+		Customer other = signIn("Minh");
+		add(this.customer, branch, 1);
+		add(other, branch, 1);
+		String mine = order(branch, preview(this.customer, branch), null);
+		String theirs = order(branch, preview(other, branch), null);
+		CountDownLatch start = new CountDownLatch(1);
+
+		CompletableFuture<MockHttpServletResponse> one = CompletableFuture.supplyAsync(() -> {
+			await(start);
+			return createUnchecked(this.customer, mine);
+		});
+		CompletableFuture<MockHttpServletResponse> two = CompletableFuture.supplyAsync(() -> {
+			await(start);
+			return createUnchecked(other, theirs);
+		});
+		start.countDown();
+		List<MockHttpServletResponse> responses = new ArrayList<>(
+				List.of(one.get(30, TimeUnit.SECONDS), two.get(30, TimeUnit.SECONDS)));
+
+		assertThat(responses).extracting(MockHttpServletResponse::getStatus).containsExactlyInAnyOrder(201, 422);
+		MockHttpServletResponse loser = responses.stream().filter(response -> response.getStatus() == 422)
+			.findFirst().orElseThrow();
+		assertThat(JsonPath.<String>read(loser.getContentAsString(), "$.code")).isEqualTo("PROMOTION_USAGE_EXHAUSTED");
+		assertThat(count("SELECT COUNT(*) FROM ord_order WHERE branch_id = UUID_TO_BIN(?)", branch.toString()))
+			.as("the failed create consumed nothing and placed nothing").isEqualTo(1);
+		assertThat(count("SELECT COUNT(*) FROM prm_promotion_usage WHERE promotion_id = ?",
+				UuidBinary.toBytes(once.getId()))).isEqualTo(1);
+		assertThat(count("SELECT used_count FROM prm_usage_counter WHERE promotion_id = ? AND counter_scope = 'TOTAL'",
+				UuidBinary.toBytes(once.getId()))).isEqualTo(1);
+	}
+
+	/** Decision BU8: a total above the one the Customer saw needs their ack, even when no price changed. */
+	@Test
+	void aPromotionLostSinceThePreviewNeedsAcknowledgingTheHigherTotal() throws Exception {
+		Instant now = this.clock.instant();
+		Promotion automatic = Promotion.draft(promotion(ActivationType.AUTOMATIC, null), now);
+		automatic.schedule(now);
+		this.promotions.save(automatic);
+		add(this.customer, this.branch, 2);
+		String preview = preview(this.customer, this.branch);
+		assertThat(JsonPath.<Integer>read(preview, "$.totals.grandTotal")).isEqualTo(126000);
+		this.jdbc.sql("UPDATE prm_promotion SET status = 'PAUSED' WHERE id = ?")
+			.params(UuidBinary.toBytes(automatic.getId()))
+			.update();
+
+		MockHttpServletResponse refused = create(this.customer, expecting(order(this.branch, preview, null), 126000),
+				UUID.randomUUID());
+
+		assertProblem(refused, 422, "PRICING_ACK_REQUIRED");
+		assertThat(JsonPath.<Integer>read(refused.getContentAsString(), "$.pricing.totals.grandTotal"))
+			.isEqualTo(140000);
+		assertThat(count("SELECT COUNT(*) FROM ord_order WHERE customer_id = UUID_TO_BIN(?)",
+				this.customer.customerId().toString())).isZero();
+		String fingerprint = JsonPath.read(refused.getContentAsString(), "$.pricing.fingerprint");
+		MockHttpServletResponse agreed = create(this.customer,
+				expecting(order(this.branch, preview, fingerprint), 126000), UUID.randomUUID());
+		assertThat(agreed.getStatus()).as(agreed.getContentAsString()).isEqualTo(201);
+		assertThat(JsonPath.<Integer>read(agreed.getContentAsString(), "$.grandTotal")).isEqualTo(140000);
+	}
+
+	@Test
+	void aTotalNoHigherThanTheCustomerSawIsPlacedWithoutAck() throws Exception {
+		add(this.customer, this.branch, 2);
+		String preview = preview(this.customer, this.branch);
+
+		MockHttpServletResponse created = create(this.customer, expecting(order(this.branch, preview, null), 140000),
+				UUID.randomUUID());
+
+		assertThat(created.getStatus()).as(created.getContentAsString()).isEqualTo(201);
+	}
+
+	/** Decision BU7: a first order is one with no other Order but CANCELLED ones, in the preview and in T1. */
+	@Test
+	void onlyOneOfTwoFirstOrdersPlacedAtOnceGetsTheFirstOrderDiscount() throws Exception {
+		UUID second = branchWithPickup(null);
+		Instant now = this.clock.instant();
+		Promotion first = Promotion.draft(new PromotionConfig(
+				"O" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(), "Đơn đầu", null,
+				ActivationType.AUTOMATIC, 0, null, null, new Benefit(BenefitType.FIXED_AMOUNT, 20000, null),
+				new Scope(ScopeType.ORDER, null), new Stacking(StackingMode.STACKABLE, StackingGroup.ORDER_DISCOUNT, null),
+				new Eligibility(List.of(this.branch, second), null, null, null, null, null, true), null, null, null),
+				now);
+		first.schedule(now);
+		this.promotions.save(first);
+		add(this.customer, this.branch, 1);
+		add(this.customer, second, 1);
+		String here = preview(this.customer, this.branch);
+		String there = preview(this.customer, second);
+		assertThat(JsonPath.<Integer>read(here, "$.totals.orderDiscountTotal")).isEqualTo(20000);
+		assertThat(JsonPath.<Integer>read(there, "$.totals.orderDiscountTotal")).isEqualTo(20000);
+		String mine = order(this.branch, here, null);
+		String theirs = order(second, there, null);
+		CountDownLatch start = new CountDownLatch(1);
+
+		CompletableFuture<MockHttpServletResponse> one = CompletableFuture.supplyAsync(() -> {
+			await(start);
+			return createUnchecked(this.customer, mine);
+		});
+		CompletableFuture<MockHttpServletResponse> two = CompletableFuture.supplyAsync(() -> {
+			await(start);
+			return createUnchecked(this.customer, theirs);
+		});
+		start.countDown();
+		List<MockHttpServletResponse> responses = List.of(one.get(30, TimeUnit.SECONDS), two.get(30, TimeUnit.SECONDS));
+
+		// The later one either lost the race for the use (422) or was priced as a second order, without it.
+		assertThat(responses).extracting(MockHttpServletResponse::getStatus).contains(201).isSubsetOf(201, 422);
+		assertThat(count("SELECT COUNT(*) FROM ord_order_discount d JOIN ord_order o ON o.id = d.order_id"
+				+ " WHERE o.customer_id = UUID_TO_BIN(?) AND d.promotion_id = ?",
+				this.customer.customerId().toString(), UuidBinary.toBytes(first.getId()))).isEqualTo(1);
+		String after = preview(this.customer, this.branch);
+		assertThat(JsonPath.<List<?>>read(after, "$.appliedPromotions")).as("no longer a first order").isEmpty();
+	}
+
+	private static String expecting(String json, long grandTotal) {
+		return json.replace("}}", "}, \"expectedGrandTotal\": " + grandTotal + "}");
+	}
+
+	private PromotionConfig promotion(ActivationType activation, Limits limits) {
 		return new PromotionConfig("O" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(),
 				"Giảm 10%", null, activation, 0, null, null, new Benefit(BenefitType.PERCENTAGE, 1000, null),
 				new Scope(ScopeType.ORDER, null), new Stacking(StackingMode.STACKABLE, StackingGroup.ORDER_DISCOUNT, null),
-				new Eligibility(List.of(this.branch), null, null, null, null, null, false), null, null, null);
+				new Eligibility(List.of(this.branch), null, null, null, null, null, false), limits, null, null);
 	}
 
 	@Test
@@ -356,9 +514,6 @@ class CreateOrderTest extends CustomerOrderTestSupport {
 		assertProblem(qr, 422, "CHECKOUT_BLOCKED");
 		assertThat(JsonPath.<List<String>>read(qr.getContentAsString(), "$.issues[*].code"))
 			.containsExactly("PAYMENT_METHOD_NOT_AVAILABLE");
-		MockHttpServletResponse coupon = create(this.customer,
-				order(this.branch, fresh, null).replace("}}", "}, \"couponCode\": \"HAYI10\"}"), UUID.randomUUID());
-		assertProblem(coupon, 400, "VALIDATION_FAILED");
 		assertThat(count("SELECT COUNT(*) FROM ord_order WHERE customer_id = UUID_TO_BIN(?)",
 				this.customer.customerId().toString())).isZero();
 		assertThat(usedOrders()).isZero();

@@ -1,8 +1,11 @@
 package vn.hayi.shop.cart.api;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+
+import vn.hayi.shop.promotion.api.PromotionPricing;
 
 /**
  * What Create Order needs from Cart & Pricing (API 03 §3, AGGREGATE-MAP T1): the caller's Cart priced exactly like the
@@ -56,11 +59,15 @@ public interface CheckoutForOrders {
 	 * @param cartId {@code null} for an order on behalf
 	 * @param pricing the priced checkout; when it is {@code BLOCKED} the {@code lines} may lack prices
 	 * @param lines one per Cart item (or typed line), in order, with the Catalog's snapshot for the Order
+	 * @param pricedAt the one instant the whole create was decided at: Promotion time rules and usage (BU1)
+	 * @param promotions the Promotions applied, keyed by {@code cartItemId}; empty when none
 	 */
-	record OrderCheckout(UUID cartId, UUID customerId, CheckoutPreview pricing, List<OrderLine> lines) {
+	record OrderCheckout(UUID cartId, UUID customerId, CheckoutPreview pricing, List<OrderLine> lines,
+			Instant pricedAt, List<PromotionPricing.Applied> promotions) {
 
 		public OrderCheckout {
 			lines = List.copyOf(lines);
+			promotions = List.copyOf(promotions);
 		}
 
 	}
@@ -68,9 +75,12 @@ public interface CheckoutForOrders {
 	/**
 	 * One Cart item as the Catalog resolved it at the slot's start.
 	 * @param unitPrice base + options; {@code null} when the Product or size is unknown
+	 * @param productDiscountAmount what product Promotions took off it
+	 * @param orderDiscountAllocated its share of the order Promotions
 	 */
 	record OrderLine(UUID cartItemId, UUID productId, UUID variantId, String productName, String variantName,
-			int quantity, Long unitPrice, long unitOptionsPrice, String note, List<OrderLineOption> options) {
+			int quantity, Long unitPrice, long unitOptionsPrice, String note, List<OrderLineOption> options,
+			long productDiscountAmount, long orderDiscountAllocated) {
 
 		public OrderLine {
 			options = List.copyOf(options);

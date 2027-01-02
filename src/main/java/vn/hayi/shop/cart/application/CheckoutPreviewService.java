@@ -12,7 +12,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -82,15 +81,12 @@ public class CheckoutPreviewService {
 	 * Off until Create Order gives the same discounts (BE #262): a preview must never show a total lower than the
 	 * Order placed from it (API 03, Decision BT2).
 	 */
-	private final boolean promotionsInCheckout;
 
 	CheckoutPreviewService(CartRepository carts, CatalogSelectionResolver resolver, PickupSlots slots,
 			CustomerProfiles customers, CustomerContacts contacts, PaymentMethodConfigs paymentMethods,
-			PromotionPricing pricing, Clock clock,
-			@Value("${hayi.promotion.checkout-enabled:false}") boolean promotionsInCheckout) {
+			PromotionPricing pricing, Clock clock) {
 		this.pricing = pricing;
 		this.clock = clock;
-		this.promotionsInCheckout = promotionsInCheckout;
 		this.carts = carts;
 		this.resolver = resolver;
 		this.slots = slots;
@@ -109,20 +105,18 @@ public class CheckoutPreviewService {
 		CustomerProfiles.Summary profile = profile(userId);
 		Cart cart = this.carts.findActive(profile.customerId(), branchId).orElse(null);
 		List<Item> items = (cart != null) ? cart.getItems().stream().map(Item::of).toList() : List.of();
-		// Promotions apply in the preview (Decision BT) once Create Order takes them with its usage (BE #262).
+		// The same Promotions Create Order applies, as if the order were placed now (Decisions BT, BU1).
 		return evaluate(profile.customerId(), (cart != null) ? cart.getId() : null,
 				(cart != null) ? cart.getVersion() : 0, items, branchId, request, defaultRecipient(userId, profile),
-				new Promotions(this.promotionsInCheckout, (cart != null) ? cart.getCouponCode() : null))
+				new Promotions((cart != null) ? cart.getCouponCode() : null, this.clock.instant()))
 			.preview();
 	}
 
 	/**
-	 * Whether to apply Promotions, and the Cart's coupon, used when the request names none (BT1).
+	 * The Cart's coupon, used when the request names none (BT1), and the instant the order is placed at: every
+	 * Promotion time rule goes by it (BU1), and Create Order decides the whole request at one instant.
 	 */
-	record Promotions(boolean apply, String cartCoupon) {
-
-		static final Promotions NONE = new Promotions(false, null);
-
+	record Promotions(String cartCoupon, Instant orderedAt) {
 	}
 
 	/** Without a {@code recipient}, the Customer's profile name and login phone (API 03 §2). */
@@ -151,19 +145,21 @@ public class CheckoutPreviewService {
 	}
 
 	/**
-	 * Prices {@code cart} (or no Cart) for {@code request}, without Promotions (Create Order, until BE #262); the
+	 * Prices {@code cart} (or no Cart) for {@code request} with its coupon, as placed at {@code orderedAt} (Create Order); the
 	 * caller decides how the Cart was loaded.
 	 */
-	Evaluation evaluate(Cart cart, UUID branchId, Request request, Recipient defaultRecipient) {
+	Evaluation evaluate(Cart cart, UUID branchId, Request request, Recipient defaultRecipient, Instant orderedAt) {
 		List<Item> items = (cart != null) ? cart.getItems().stream().map(Item::of).toList() : List.of();
 		return evaluate((cart != null) ? cart.getCustomerId() : null, (cart != null) ? cart.getId() : null,
-				(cart != null) ? cart.getVersion() : 0, items, branchId, request, defaultRecipient, Promotions.NONE);
+				(cart != null) ? cart.getVersion() : 0, items, branchId, request, defaultRecipient,
+				new Promotions((cart != null) ? cart.getCouponCode() : null, orderedAt));
 	}
 
-	/** As {@link #evaluate(UUID, UUID, long, List, UUID, Request, Recipient, Promotions)}, without Promotions. */
+	/** As {@link #evaluate(UUID, UUID, long, List, UUID, Request, Recipient, Promotions)}, without a Cart coupon. */
 	Evaluation evaluate(UUID customerId, UUID cartId, long cartVersion, List<Item> items, UUID branchId,
-			Request request, Recipient defaultRecipient) {
-		return evaluate(customerId, cartId, cartVersion, items, branchId, request, defaultRecipient, Promotions.NONE);
+			Request request, Recipient defaultRecipient, Instant orderedAt) {
+		return evaluate(customerId, cartId, cartVersion, items, branchId, request, defaultRecipient,
+				new Promotions(null, orderedAt));
 	}
 
 	/** The Customer profile of {@code userId}, else {@code CUSTOMER_PROFILE_NOT_FOUND}. */
@@ -174,7 +170,9 @@ public class CheckoutPreviewService {
 	}
 
 	/** A priced checkout, with what the Catalog resolved for each item (for the Order's snapshot). */
-	record Evaluation(CheckoutPreview preview, Map<UUID, ResolvedLine> resolved, List<Item> items) {
+	/** @param promotions what the Promotions took off, {@code null} when they were not priced (no slot) */
+	record Evaluation(CheckoutPreview preview, Map<UUID, ResolvedLine> resolved, List<Item> items,
+			PromotionPricing.Result promotions) {
 	}
 
 	/**
@@ -220,12 +218,13 @@ public class CheckoutPreviewService {
 		long productDiscount = 0;
 		long orderDiscount = 0;
 		String couponCode = (request.couponCode() != null) ? request.couponCode() : promotions.cartCoupon();
-		if (promotions.apply() && at != null) {
+		PromotionPricing.Result promoted = null;
+		if (at != null) {
 			Map<UUID, UUID> products = new HashMap<>();
 			items.forEach(item -> products.put(item.ref(), item.productId()));
 			// Decision BU1: every time rule goes by when the order is placed (now); the slot only prices the items.
 			PromotionPricing.Result priced = this.pricing.price(new PromotionPricing.Basket(branchId, customerId,
-					this.clock.instant(), at, "PICKUP", "INDIVIDUAL",
+					promotions.orderedAt(), at, "PICKUP", "INDIVIDUAL",
 					lines.stream()
 						.filter(line -> line.grossLineTotal() != null)
 						.map(line -> new PromotionPricing.Line(line.cartItemId(), products.get(line.cartItemId()),
@@ -237,6 +236,7 @@ public class CheckoutPreviewService {
 				.map(one -> new AppliedPromotion(one.promotionId(), one.name(), one.scope(), one.amount(),
 						one.viaCoupon()))
 				.toList();
+			promoted = priced;
 			productDiscount = priced.productDiscountTotal();
 			orderDiscount = priced.orderDiscountTotal();
 			lines = lines.stream()
@@ -280,7 +280,7 @@ public class CheckoutPreviewService {
 		String fingerprint = fingerprint(customerId, cartId, cartVersion, items, lines, applied, coupon, totals,
 				fulfillment, recipient, payment, issues);
 		return new Evaluation(new CheckoutPreview(result, fingerprint, cartVersion, lines, applied, coupon, totals,
-				fulfillment, recipient, payment, available, issues), resolved, items);
+				fulfillment, recipient, payment, available, issues), resolved, items, promoted);
 	}
 
 	/** The line with its product discounts and its share of the order discounts; a line without a price has none. */

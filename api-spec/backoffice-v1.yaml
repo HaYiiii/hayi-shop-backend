@@ -5590,8 +5590,8 @@ components:
           items: { $ref: '#/components/schemas/OrderLine' }
         discounts:
           type: array
-          description: Applied promotions (S11); empty for now.
-          items: { type: object }
+          description: The Promotions applied, as the Order kept them (BE #262); never re-run.
+          items: { $ref: '#/components/schemas/BranchOrderDiscount' }
         totals: { $ref: '#/components/schemas/OrderTotals' }
         payment: { $ref: '#/components/schemas/OrderPayment' }
         timeline:
@@ -6789,6 +6789,13 @@ components:
           maxItems: 500
           items: { type: string, pattern: '^[A-Za-z0-9_-]{3,64}$' }
         generate: { $ref: '#/components/schemas/CouponCodeGenerate' }
+    BranchOrderDiscount:
+      type: object
+      required: [promotionName, scope, amount]
+      properties:
+        promotionName: { type: string }
+        scope: { type: string, enum: [PRODUCT, ORDER], description: '`PRODUCT` for a PRODUCT or CATEGORY Promotion.' }
+        amount: { type: integer, format: int64 }
     PromotionSimulateRequest:
       type: object
       required: [branchId, lines, fulfillment]

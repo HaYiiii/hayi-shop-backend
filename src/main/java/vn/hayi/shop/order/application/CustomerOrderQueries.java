@@ -72,8 +72,12 @@ public class CustomerOrderQueries {
 	public record Detail(UUID orderId, String orderCode, String orderType, String source, BranchLabel branch,
 			String status, String fulfillmentType, String fulfillmentTiming, LocalDate requestedDate,
 			LocalTime slotStart, LocalTime slotEnd, String recipientName, String recipientPhone, String customerNote,
-			List<Line> items, Totals totals, PaymentState payment, List<Step> timeline, List<String> allowedActions,
-			Instant selfCancelDeadline, long version) {
+			List<Line> items, List<Discount> discounts, Totals totals, PaymentState payment, List<Step> timeline,
+			List<String> allowedActions, Instant selfCancelDeadline, long version) {
+	}
+
+	/** A Promotion as the Order kept it (BE #262): it never changes when the Promotion is edited later. */
+	public record Discount(String promotionName, String scope, long amount) {
 	}
 
 	public record Line(UUID orderItemId, int lineNo, String productName, String variantName, List<LineOption> options,
@@ -150,6 +154,10 @@ public class CustomerOrderQueries {
 				order.getRequestedDate(), order.getSlotStart(), order.getSlotEnd(), order.getRecipientName(),
 				order.getRecipientPhone(), order.getCustomerNote(),
 				order.getItems().stream().map(CustomerOrderQueries::line).toList(),
+				order.getDiscounts()
+					.stream()
+					.map(one -> new Discount(one.getPromotionName(), one.getScope(), one.getAmount()))
+					.toList(),
 				new Totals(order.getGrossProductSubtotal(), order.getProductDiscountTotal(),
 						order.getOrderDiscountTotal(), order.getDeliveryFee(), order.getDeliveryDiscountTotal(),
 						order.getGrandTotal()),
