@@ -1,6 +1,7 @@
 package vn.hayi.shop.promotion.domain;
 
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -9,8 +10,13 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import jakarta.persistence.Version;
+
+import org.springframework.data.domain.Persistable;
 
 import vn.hayi.shop.shared.id.UuidV7;
 
@@ -20,7 +26,7 @@ import vn.hayi.shop.shared.id.UuidV7;
  */
 @Entity
 @Table(name = "prm_coupon_code")
-public class CouponCode {
+public class CouponCode implements Persistable<UUID> {
 
 	public enum Status {
 
@@ -58,6 +64,10 @@ public class CouponCode {
 	@Version
 	private long version;
 
+	/** Its id is made here: without this, {@code save} merges and reads each new code first (BE #275). */
+	@Transient
+	private boolean isNew;
+
 	protected CouponCode() {
 	}
 
@@ -69,7 +79,33 @@ public class CouponCode {
 		coupon.status = Status.ACTIVE;
 		coupon.createdAt = now;
 		coupon.updatedAt = now;
+		coupon.isNew = true;
 		return coupon;
+	}
+
+	/**
+	 * The order of the unique key on stored codes ({@code utf8mb4_0900_ai_ci}, ERD 10): {@code _}, then {@code -}, then
+	 * digits, then letters, a shorter prefix first. Java's own String order differs on {@code _} and {@code -}.
+	 * Inserting a batch in this order takes its unique-key locks in the same order as any other batch, so two
+	 * requests sharing codes cannot deadlock (BE #275). Only for normalized codes ({@code [A-Z0-9_-]}).
+	 */
+	public static final Comparator<String> INDEX_ORDER = (left, right) -> {
+		int shared = Math.min(left.length(), right.length());
+		for (int i = 0; i < shared; i++) {
+			int byRank = Integer.compare(rank(left.charAt(i)), rank(right.charAt(i)));
+			if (byRank != 0) {
+				return byRank;
+			}
+		}
+		return Integer.compare(left.length(), right.length());
+	};
+
+	private static int rank(char c) {
+		return switch (c) {
+			case '_' -> 0;
+			case '-' -> 1;
+			default -> (c >= '0' && c <= '9') ? 2 + (c - '0') : 12 + c;
+		};
 	}
 
 	/** The stored form of a code: upper case (ERD 10). */
@@ -87,6 +123,18 @@ public class CouponCode {
 		return true;
 	}
 
+	@Override
+	public boolean isNew() {
+		return this.isNew;
+	}
+
+	@PostPersist
+	@PostLoad
+	void markNotNew() {
+		this.isNew = false;
+	}
+
+	@Override
 	public UUID getId() {
 		return this.id;
 	}

@@ -5668,7 +5668,7 @@ components:
           items: { $ref: '#/components/schemas/OrderLine' }
         discounts:
           type: array
-          description: The Promotions applied, as the Order kept them (BE #262); never re-run.
+          description: 'The Promotions applied, as the Order kept them (BE #262); never re-run.'
           items: { $ref: '#/components/schemas/BranchOrderDiscount' }
         totals: { $ref: '#/components/schemas/OrderTotals' }
         payment: { $ref: '#/components/schemas/OrderPayment' }

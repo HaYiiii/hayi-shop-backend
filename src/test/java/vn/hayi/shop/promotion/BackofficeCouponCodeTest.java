@@ -7,6 +7,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -29,17 +31,21 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.jayway.jsonpath.JsonPath;
 import vn.hayi.shop.MutableClock;
 import vn.hayi.shop.MutableClockConfiguration;
+import vn.hayi.shop.StatementCounterConfiguration;
+import vn.hayi.shop.StatementCounterConfiguration.StatementCounter;
 import vn.hayi.shop.TestcontainersConfiguration;
 import vn.hayi.shop.identity.BackofficeAuth;
 import vn.hayi.shop.identity.BackofficeAuth.Session;
 import vn.hayi.shop.identity.IdentityFixtures;
 import vn.hayi.shop.platform.persistence.UuidBinary;
+import vn.hayi.shop.promotion.domain.CouponCode;
 import vn.hayi.shop.promotion.domain.CouponCodeGenerator;
 
 /** Admins add coupon codes to a COUPON Promotion, typed in or generated, and disable them (API 11 §1). */
 @SpringBootTest
 @AutoConfigureMockMvc
-@Import({ TestcontainersConfiguration.class, MutableClockConfiguration.class, IdentityFixtures.class })
+@Import({ TestcontainersConfiguration.class, MutableClockConfiguration.class, IdentityFixtures.class,
+		StatementCounterConfiguration.class })
 class BackofficeCouponCodeTest {
 
 	static final String PROMOTIONS = "/api/backoffice/v1/promotions";
@@ -55,6 +61,9 @@ class BackofficeCouponCodeTest {
 
 	@Autowired
 	JdbcClient jdbc;
+
+	@Autowired
+	StatementCounter statements;
 
 	BackofficeAuth auth;
 
@@ -108,7 +117,8 @@ class BackofficeCouponCodeTest {
 		for (int round = 0; round < 3; round++) {
 			String first = couponPromotion();
 			String second = couponPromotion();
-			List<String> codes = IntStream.range(0, 300).mapToObj(i -> unique("race")).toList();
+			// `_` and `-` sort apart in Java and in the unique key: mixed in, they show the insert order is the key's.
+			List<String> codes = IntStream.range(0, 300).mapToObj(BackofficeCouponCodeTest::withPunctuation).toList();
 			List<String> reversed = new ArrayList<>(codes);
 			Collections.reverse(reversed);
 
@@ -208,6 +218,30 @@ class BackofficeCouponCodeTest {
 		assertInvalid(add(promotion, "{\"codes\": [null]}"), "codes[0]", "NOT_NULL");
 		assertProblem(add(promotion, "{\"codes\": [\"a b\"]}"), 400, "VALIDATION_FAILED");
 		assertProblem(add(promotion, "{\"generate\": {\"count\": 1, \"length\": 5}}"), 400, "VALIDATION_FAILED");
+	}
+
+	/** BE #275: a new code is persisted, not merged, so adding codes makes no SELECT per code. */
+	@Test
+	void addingOrGeneratingCodesMakesNoSelectPerCode() throws Exception {
+		String promotion = couponPromotion();
+		StringBuilder typed = new StringBuilder();
+		String prefix = "T" + UUID.randomUUID().toString().replace("-", "").substring(0, 8).toUpperCase();
+		for (int i = 0; i < 50; i++) {
+			typed.append((i == 0) ? "" : ", ").append('"').append(prefix).append(i).append('"');
+		}
+
+		this.statements.reset();
+		MockHttpServletResponse generated = add(promotion,
+				"{\"generate\": {\"count\": 200, \"prefix\": \"Q\", \"length\": 8}}");
+		int forGenerated = this.statements.selects();
+		this.statements.reset();
+		MockHttpServletResponse added = add(promotion, "{\"codes\": [%s]}".formatted(typed));
+		int forTyped = this.statements.selects();
+
+		assertThat(generated.getStatus()).as(generated.getContentAsString()).isEqualTo(201);
+		assertThat(added.getStatus()).as(added.getContentAsString()).isEqualTo(201);
+		assertThat(forGenerated).as("SELECTs for 200 generated codes").isLessThan(30);
+		assertThat(forTyped).as("SELECTs for 50 typed codes").isLessThan(30);
 	}
 
 	@Test
@@ -321,6 +355,45 @@ class BackofficeCouponCodeTest {
 					""".formatted(unique("P"), activationType)), this.admin, true);
 		assertThat(created.getStatus()).as(created.getContentAsString()).isEqualTo(201);
 		return JsonPath.read(created.getContentAsString(), "$.promotionId");
+	}
+
+	/**
+	 * A unique code whose second character is {@code _}, {@code -}, a digit or a letter in turn: where codes first
+	 * differ, Java's String order ({@code - 0 A _}) and the unique key's ({@code _ - 0 A}) disagree.
+	 */
+	private static String withPunctuation(int i) {
+		return "R" + "_-0A".charAt(i % 4) + unique("").toUpperCase(Locale.ROOT);
+	}
+
+	/** BE #275: batches are inserted in {@link CouponCode#INDEX_ORDER}, which must be the order of the unique key. */
+	@Test
+	void theInsertOrderIsTheOrderOfTheUniqueKey() {
+		String collation = this.jdbc
+			.sql("SELECT collation_name FROM information_schema.columns WHERE table_schema = DATABASE()"
+					+ " AND table_name = 'prm_coupon_code' AND column_name = 'code'")
+			.query(String.class)
+			.single();
+		List<String> samples = new ArrayList<>(List.of("_", "-", "0", "9", "A", "Z", "__", "_-", "-_", "--", "A_", "A-",
+				"A0", "AA", "AB_", "AB-9", "AB-A", "AB9", "ABA", "Z_Z", "Z-Z", "9_", "9-", "90", "9A", "X1_2", "X1-2",
+				"X12", "X1A"));
+		Random random = new Random(275);
+		String alphabet = "_-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+		for (int i = 0; i < 300; i++) {
+			StringBuilder code = new StringBuilder();
+			for (int n = 1 + random.nextInt(8); n > 0; n--) {
+				code.append(alphabet.charAt(random.nextInt(alphabet.length())));
+			}
+			samples.add(code.toString());
+		}
+		List<String> distinct = samples.stream().distinct().toList();
+		String union = distinct.stream().map(code -> "SELECT ? AS c").collect(Collectors.joining(" UNION ALL "));
+		List<String> byMysql = this.jdbc
+			.sql("SELECT c FROM (" + union + ") t ORDER BY CONVERT(c USING utf8mb4) COLLATE " + collation)
+			.params(distinct.toArray())
+			.query(String.class)
+			.list();
+
+		assertThat(distinct.stream().sorted(CouponCode.INDEX_ORDER).toList()).as(collation).isEqualTo(byMysql);
 	}
 
 	private static String unique(String prefix) {
