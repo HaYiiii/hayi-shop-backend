@@ -3,6 +3,7 @@ package vn.hayi.shop.promotion.application;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
@@ -45,19 +46,22 @@ class PromotionUsageService implements PromotionUsage {
 	public void consume(UUID orderId, UUID customerId, UUID branchId, Instant orderedAt,
 			List<PromotionPricing.Applied> applied) {
 		String day = LocalDate.ofInstant(orderedAt, BranchTime.DEFAULT_ZONE).toString();
-		for (PromotionPricing.Applied one : applied) {
+		// Sorted by Promotion id, so two Orders lock the same Promotions in the same order.
+		List<PromotionPricing.Applied> sorted = applied.stream()
+			.sorted(Comparator.comparing(PromotionPricing.Applied::promotionId))
+			.toList();
+		for (PromotionPricing.Applied one : sorted) {
+			// The Promotion's row lock serializes its usage: without it two Orders inserting the same new counter row
+			// (every day's first DAILY row, say) deadlock on INSERT IGNORE (as in BE #269).
+			lock(one.promotionId());
 			Promotion promotion = this.promotions.findById(one.promotionId())
 				.orElseThrow(() -> exhausted(one.promotionId()));
-			PromotionConfig.Limits limits = promotion.config().limits();
+			PromotionConfig.Limits limits = promotion.config().usageLimits();
 			List<Counter> counters = new ArrayList<>();
 			counters.add(new Counter("TOTAL", "*", limits.total()));
 			counters.add(new Counter("DAILY", day, limits.daily()));
 			counters.add(new Counter("BRANCH", hex(branchId), limits.perBranch()));
-			// A first-order Promotion is used once per Customer: two first orders at once cannot both get it (BU7).
-			Integer perCustomer = promotion.config().eligibility().firstOrderOnly()
-					? Integer.valueOf((limits.perCustomer() != null) ? Math.min(limits.perCustomer(), 1) : 1)
-					: limits.perCustomer();
-			counters.add(new Counter("CUSTOMER", hex(customerId), perCustomer));
+			counters.add(new Counter("CUSTOMER", hex(customerId), limits.perCustomer()));
 			for (Counter counter : counters) {
 				if (counter.limit() != null && !take(one.promotionId(), counter, orderedAt)) {
 					throw exhausted(one.promotionId());
@@ -79,6 +83,17 @@ class PromotionUsageService implements PromotionUsage {
 				.param("amount", one.amount())
 				.param("at", orderedAt)
 				.update();
+		}
+	}
+
+	private void lock(UUID promotionId) {
+		boolean found = this.jdbc.sql("SELECT id FROM prm_promotion WHERE id = ? FOR UPDATE")
+			.param(UuidBinary.toBytes(promotionId))
+			.query(byte[].class)
+			.optional()
+			.isPresent();
+		if (!found) {
+			throw exhausted(promotionId);
 		}
 	}
 

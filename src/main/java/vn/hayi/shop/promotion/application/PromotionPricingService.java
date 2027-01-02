@@ -189,7 +189,8 @@ class PromotionPricingService implements PromotionPricing {
 	 * {@code Asia/Ho_Chi_Minh}, Decision BU1) against the net usage so far (BT4).
 	 */
 	private boolean withinLimits(Promotion promotion, PromotionConfig config, Basket request) {
-		PromotionConfig.Limits limits = config.limits();
+		// The same limits the Order consumes against (BU7): never offer what Create Order then refuses.
+		PromotionConfig.Limits limits = config.usageLimits();
 		if (limits.total() == null && limits.perCustomer() == null && limits.perBranch() == null
 				&& limits.daily() == null) {
 			return true;

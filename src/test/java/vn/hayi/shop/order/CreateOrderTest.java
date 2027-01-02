@@ -302,6 +302,88 @@ class CreateOrderTest extends CustomerOrderTestSupport {
 		assertThat(JsonPath.<List<?>>read(after, "$.appliedPromotions")).as("no longer a first order").isEmpty();
 	}
 
+	/**
+	 * Review of PR #277: a cancelled first order used the first-order Promotion once; until its usage is restored
+	 * (BE #263) the preview offers it no more, so Create Order never refuses what the preview showed.
+	 */
+	@Test
+	void afterACancelledFirstOrderThePreviewAndTheOrderAgreeOnTheFirstOrderDiscount() throws Exception {
+		Instant now = this.clock.instant();
+		Promotion first = Promotion.draft(new PromotionConfig(
+				"O" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(), "Đơn đầu", null,
+				ActivationType.AUTOMATIC, 0, null, null, new Benefit(BenefitType.FIXED_AMOUNT, 20000, null),
+				new Scope(ScopeType.ORDER, null), new Stacking(StackingMode.STACKABLE, StackingGroup.ORDER_DISCOUNT, null),
+				new Eligibility(List.of(this.branch), null, null, null, null, null, true), null, null, null), now);
+		first.schedule(now);
+		this.promotions.save(first);
+		add(this.customer, this.branch, 1);
+		MockHttpServletResponse placed = create(this.customer, order(this.branch, preview(this.customer, this.branch),
+				null), UUID.randomUUID());
+		assertThat(JsonPath.<Integer>read(placed.getContentAsString(), "$.grandTotal")).isEqualTo(50000);
+		String orderId = JsonPath.read(placed.getContentAsString(), "$.orderId");
+		convertCart(orderId);
+		this.jdbc.sql("UPDATE ord_order SET status = 'CANCELLED' WHERE id = UUID_TO_BIN(?)").params(orderId).update();
+
+		add(this.customer, this.branch, 1);
+		String again = preview(this.customer, this.branch);
+		MockHttpServletResponse created = create(this.customer, order(this.branch, again, null), UUID.randomUUID());
+
+		assertThat(JsonPath.<List<?>>read(again, "$.appliedPromotions")).isEmpty();
+		assertThat(created.getStatus()).as(created.getContentAsString()).isEqualTo(201);
+		assertThat(JsonPath.<Integer>read(created.getContentAsString(), "$.grandTotal")).isEqualTo(70000);
+	}
+
+	/**
+	 * Review of PR #277: Orders at different Branches (no shared slot row) creating the same new counter rows at once
+	 * are serialized by the Promotion's row lock, never deadlocked.
+	 */
+	@Test
+	void ordersAtDifferentBranchesUsingOneLimitedPromotionAtOnceAreAllPlaced() throws Exception {
+		int n = 4;
+		List<UUID> branches = new ArrayList<>();
+		for (int i = 0; i < n; i++) {
+			branches.add(branchWithPickup(null));
+		}
+		Instant now = this.clock.instant();
+		Promotion limited = Promotion.draft(new PromotionConfig(
+				"O" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(), "Có giới hạn", null,
+				ActivationType.AUTOMATIC, 0, null, null, new Benefit(BenefitType.FIXED_AMOUNT, 5000, null),
+				new Scope(ScopeType.ORDER, null), new Stacking(StackingMode.STACKABLE, StackingGroup.ORDER_DISCOUNT, null),
+				new Eligibility(branches, null, null, null, null, null, false), new Limits(100, null, 100, null), null,
+				null), now);
+		limited.schedule(now);
+		this.promotions.save(limited);
+		List<Customer> customers = new ArrayList<>();
+		List<String> bodies = new ArrayList<>();
+		for (int i = 0; i < n; i++) {
+			Customer customer = signIn("Khách " + i);
+			add(customer, branches.get(i), 1);
+			customers.add(customer);
+			bodies.add(order(branches.get(i), preview(customer, branches.get(i)), null));
+		}
+		CountDownLatch start = new CountDownLatch(1);
+		List<CompletableFuture<MockHttpServletResponse>> calls = new ArrayList<>();
+		for (int i = 0; i < n; i++) {
+			Customer customer = customers.get(i);
+			String body = bodies.get(i);
+			calls.add(CompletableFuture.supplyAsync(() -> {
+				await(start);
+				return createUnchecked(customer, body);
+			}));
+		}
+		start.countDown();
+		List<MockHttpServletResponse> responses = new ArrayList<>();
+		for (CompletableFuture<MockHttpServletResponse> call : calls) {
+			responses.add(call.get(30, TimeUnit.SECONDS));
+		}
+
+		assertThat(responses).extracting(MockHttpServletResponse::getStatus).containsOnly(201);
+		assertThat(count("SELECT used_count FROM prm_usage_counter WHERE promotion_id = ? AND counter_scope = 'TOTAL'",
+				UuidBinary.toBytes(limited.getId()))).isEqualTo(n);
+		assertThat(count("SELECT used_count FROM prm_usage_counter WHERE promotion_id = ? AND counter_scope = 'DAILY'",
+				UuidBinary.toBytes(limited.getId()))).isEqualTo(n);
+	}
+
 	private static String expecting(String json, long grandTotal) {
 		return json.replace("}}", "}, \"expectedGrandTotal\": " + grandTotal + "}");
 	}
